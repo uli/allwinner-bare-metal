@@ -11,7 +11,14 @@
 #include "util.h"
 #include "system.h"
 
+#ifdef AWBM_PLATFORM_h616
+// The H616 driver is emac_h616.c (self-contained: CCU gates, pin multiplex,
+// syscon, MDIO, rings); it exports the same entry points as lib-h3's H3
+// driver and declares them all in its header.
+#include "emac_h616.h"
+#else
 #include <device/emac.h>
+#endif
 
 #include <string.h>
 
@@ -64,7 +71,9 @@ static err_t _netif_init(struct netif *netif)
   netif->flags      = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_IGMP | NETIF_FLAG_MLD6;
 
   // NB: This reads the MAC from the EMAC's registers and thus only works if
-  // the EMAC is clocked and unresetted.
+  // the EMAC is clocked and unresetted. On the H616 the driver's version
+  // (emac_h616.c) does the same, falling back to the SID e-fuses and to a
+  // locally administered address, and it is clocked by emac_init() before.
   hardware_get_mac_address(mac);
   //printf("==mac %02X %02X %02X %02X %02X %02X\n", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
@@ -79,6 +88,31 @@ struct netif netif_eth0 = {};
 void network_task(void)
 {
   struct pbuf *p = NULL;
+
+#ifdef AWBM_PLATFORM_h616
+  // lwIP is configured NO_SYS=1 with LWIP_NETIF_LOOPBACK=1, so a packet
+  // destined for our own address is queued by netif_loop_output() and has to
+  // be fed back into the stack from here; netif_poll_all() walks every
+  // interface (the loop interface included, which has no link state), so it
+  // runs before the link check below.
+  netif_poll_all();
+
+  // Keep the interface's link state in step with the hardware: the H616
+  // driver evaluates the PHY on demand (emac_get_link_state() reads the MII
+  // status registers, programs the MAC's speed/duplex and reports the link),
+  // so a cable that is plugged in after boot, a PHY reset and auto-negotiation
+  // finishing late are all picked up here. Every call costs a handful of MDIO
+  // transactions (tens of microseconds), which is acceptable in the main loop.
+  bool link = emac_get_link_state();
+  bool link_was_up = netif_is_link_up(&netif_eth0) != 0;
+
+  if (link != link_was_up) {
+    if (link)
+      netif_set_link_up(&netif_eth0);
+    else
+      netif_set_link_down(&netif_eth0);
+  }
+#endif
 
   if (!netif_is_link_up(&netif_eth0))
     return;
@@ -129,8 +163,14 @@ void network_init(void)
   // fast initialization bits that do not delay boot
 
   // turn on hardware
+#ifdef AWBM_PLATFORM_h3
+  // H3: the EMAC sits on AHBS2; its gate and soft reset are the CCU's
+  // BUS_CLK_GATING0 / BUS_SOFT_RST0 bit 17. These registers do not exist on
+  // the H616 (the H3 CCU base is not even mapped there), and its driver
+  // opens its own gates (EPHY_25M_CLK_REG, EMAC_BGR_REG) in emac_init().
   BUS_CLK_GATING0 |= BIT(17);
   BUS_SOFT_RST0 |= BIT(17);
+#endif
   emac_init();
   printf("emac inited\n");
 

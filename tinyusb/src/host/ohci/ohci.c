@@ -55,7 +55,12 @@
 // MACRO CONSTANT TYPEDEF
 //--------------------------------------------------------------------+
 #if CFG_TUSB_MCU == OPT_MCU_H3
-#define OHCI_REG               ((ohci_registers_t *) (USB0_BASE + 0x400 + USB * 0x1000))
+/* The host controllers are instantiated once per port: "USB" is defined to
+ * 1, 2 or 3 by ohci1.c .. ohci3.c, and AWBM_OHCI_BASE_FOR() pastes it onto
+ * the per-port base address from usb.h (included via chip.h). The H3
+ * formula "USB0_BASE + 0x400 + USB*0x1000" cannot be used in general: on
+ * the H616 the port modules are not uniformly spaced. */
+#define OHCI_REG               ((ohci_registers_t *) AWBM_OHCI_BASE_FOR(USB))
 #else
 #define OHCI_REG               ((ohci_registers_t *) LPC_USB_BASE)
 #endif

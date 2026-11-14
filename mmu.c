@@ -16,7 +16,17 @@
 #else
 
 #define DRAM_START 0x40000000
+
+#ifdef AWBM_PLATFORM_h616
+// H616 boards carry 1-2 GB of DRAM; accesses beyond the installed memory
+// generate bus errors, and the page tables map write-back up to 0xc0000000,
+// so probing stops at 1 GB. The wraparound test at DRAM_STEP granularity
+// detects the smaller boards (512 MB).
+#define DRAM_MAX   0x80000000
+#else
 #define DRAM_MAX   0xc0000000
+#endif
+
 #define DRAM_STEP  0x02000000
 
 #endif
@@ -88,6 +98,108 @@ uint32_t cache_line_size;
 #define DCCMVAC               SYSREG_32(0, c7, c10, 1)
 #define DCCIMVAC      SYSREG_32(0, c7, c14, 1)
 
+#if defined(AWBM_PLATFORM_h616) && !defined(JAILHOUSE)
+
+void mmu_flush_dcache(void); // clean + invalidate by set/way (cache.S)
+extern uint32_t _ivt;        // exception vectors (boot.S)
+
+// First-level page table (section mappings). Lives in .bss; H616 has no
+// writable memory at 0x0000c000 (that is the BROM), unlike H3, where the
+// table can be placed in SRAM A1 at 0xc000.
+uint32_t pagetable[4096] __attribute__((aligned(16384)));
+
+void mmu_init()
+{
+    uint32_t ctr;
+    arm_read_sysreg(CTR_EL0, ctr);
+    /* Extract the minimal cache line size */
+    cache_line_size = 4 << (ctr >> 16 & 0xf);
+
+    // Section descriptor bits common to all mappings: domain 3 (DACR marks
+    // domain 3 as client), section type. The descriptor format and the
+    // TEX/C/B encodings are identical to the H3 code above - ARMv7
+    // short-descriptor, TEX remap disabled (SCTLR.TRE = 0), so MAIR is not
+    // used and the memory type is derived directly from TEX[2:0], C, B:
+    //   Strongly-ordered: TEX=000, C=0, B=0   (MMIO)
+    //   Normal WB:        TEX2=1,   C=1, B=1  (inner WB, outer NC)
+    //   Normal NC:        TEX2=1,   C=0, B=0  (non-cacheable, for DMA)
+    const uint32_t common = (3 << 10) | 2;
+    const uint32_t device = 0;
+    const uint32_t wb     = (1 << 16) | (1 << 12) | (3 << 2);
+    const uint32_t nc     = (1 << 16) | (1 << 12);
+
+    for (uint32_t n = 0; n < 0x1000; n++) {
+      uint32_t type;
+      if (n == 0)
+        type = wb;         // BROM + SRAM A1 (initial stack at 0x27f00)
+      else if (n >= 0x010 && n < 0x020)
+        type = device;     // DE, DI, G2D, GPU, VE
+      else if (n >= 0x030 && n < 0x0c0)
+        type = device;     // SYS_CFG, CCU, DMA, HSTIMER, SID, WDOG, PWM,
+                           // GPIO, GIC, IOMMU, SMHC, EMAC, UART, TWI, SPI,
+                           // USB, HDMI, TCON_TV, TVE, RTC, PRCM, R_PIO,
+                           // CPU_SUBSYS, C0_CPUX
+      else if (n >= 0x400 && n < 0x4a0)
+        type = wb;         // DRAM up to and including the app at 0x49000000
+      else if (n >= 0x4a0 && n < 0x4b0)
+        type = nc;         // .uncached / DMA buffers (AWBM_UNCACHED_ADDR)
+      else if (n >= 0x4b0 && n < 0xc00)
+        type = wb;         // heap and the rest of DRAM
+      else
+        type = device;     // everything else: strictly non-cached
+      pagetable[n] = (n << 20) | common | type;
+    }
+
+    // U-Boot runs with its AArch64 page tables and the caches enabled; all
+    // dirty cache lines (including our freshly written page table) must
+    // reach DRAM before the new tables go live.
+    mmu_flush_dcache();
+
+    // Disable MMU and caches, then set up the new translation regime.
+    // NOTE: each instruction needs an explicit "\n\t" - adjacent string
+    // literals are concatenated *without* a separator, which yields
+    // "mcr ... c10, c0, 0ldr r8, =..." and the assembler rejects it
+    // ("garbage following instruction").
+    asm volatile(
+      "ldr r8, =0x0; mcr p15, 0, r8, c1, c0, 0\n\t"  // SCTLR: M=C=I=0
+      :
+      :
+      : "r8");
+
+    asm volatile(
+      // MAIR0/1 only matter for long descriptors / TEX remap; with
+      // short descriptors and SCTLR.TRE = 0 the attributes come from
+      // TEX/C/B directly. Program them anyway (harmless, future-proof).
+      "ldr r8, =0x0000ff00; mcr p15, 0, r8, c10, c0, 0\n\t" // MAIR0: attr0=NC, attr1=WB
+      "ldr r8, =0x00000044; mcr p15, 0, r8, c10, c0, 1\n\t" // MAIR1: attr4=Device-nGnRE
+      "ldr r8, =0x0;        mcr p15, 0, r8, c2, c0, 2\n\t"  // TTBCR: 4096 first-level entries
+      "ldr r8, =0x3;        mcr p15, 0, r8, c3, c0, 0"      // DACR: domain 0+3 client, rest trapped
+      :
+      :
+      : "r8");
+
+    asm volatile(
+      "ldr r8, =pagetable; mcr p15, 0, r8, c2, c0, 0\n\t"   // TTBR0
+      "ldr r8, =0x0;       mcr p15, 0, r8, c2, c0, 1"       // TTBR1
+      :
+      :
+      : "r8");
+
+    asm volatile(
+      "ldr r8, =0x0; mcr p15, 0, r8, c8, c7, 0\n\t"   // invalidate all TLB entries
+      "mcr p15, 0, r8, c7, c5, 0\n\t"                 // invalidate I-cache
+      "dsb\n\t"
+      "isb\n\t"
+      "ldr r8, =_ivt; mcr p15, 0, r8, c12, c0, 0\n\t" // VBAR (BROM at 0 is read-only)
+      "ldr r8, =0x1005; mcr p15, 0, r8, c1, c0, 0\n\t" // SCTLR: M | C | I
+      "isb"
+      :
+      :
+      : "r8");
+}
+
+#else	// JAILHOUSE: MMU setup is done by the loader program. H3: legacy code.
+
 void mmu_init()
 {
     uint32_t ctr;
@@ -155,6 +267,8 @@ void mmu_init()
     : "r8");
 #endif
 }
+
+#endif	// platform-specific mmu_init
 
 void mmu_flush_dcache_range(void *addr, unsigned long size, int flush)
 {

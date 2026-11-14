@@ -3,7 +3,12 @@
 #include "system.h"
 #include "interrupts.h"
 #include <stdio.h>
+#ifdef AWBM_PLATFORM_h3
+// The H3 codec (and its DMA-fed driver) lives in lib-h3, which is not part
+// of the H616 build; the H616 codec is driven by the register definitions in
+// audio.h.
 #include <h3_codec.h>
+#endif
 
 int sample_count;
 
@@ -26,24 +31,44 @@ void audio_queue_samples(void)
 	}
 	// TXEI clears itself when the FIFO is full again
 #elif defined(AWBM_PLATFORM_h616)
-	while ((AHUB_APBIF_TXFIFO_STS(1) & 0x7f) > 2) {
+	if (audio_hdmi_enabled) {
+		// HDMI audio: refill the audio hub APBIF_TXDIF0 TX FIFO. That
+		// FIFO holds 128 words and AHUB_APBIF_TXFIFO_STS[6:0] counts
+		// the *free* words, so the loop keeps a margin of a few words
+		// to be safe against overrunning it.
+		// AHUB_APBIF_TXFIFO_CTRL.IM = 0, i.e. the sample is taken from
+		// the MSB of the FIFO word: the 16 bit sample goes into bits
+		// 31:16 of the 32 bit FIFO word, left channel first
+		// (manual 8.1.6, APBIF_TXDIFn_FIFODATA).
+		while ((AHUB_APBIF_TXFIFO_STS(0) &
+			AHUB_APBIF_TXFIFO_STS_CNT) > 4) {
+			int16_t l, r;
+			hook_audio_get_sample(&l, &r);
+			AHUB_APBIF_TXFIFO(0) = (uint32_t)(uint16_t)l << 16;
+			AHUB_APBIF_TXFIFO(0) = (uint32_t)(uint16_t)r << 16;
+		}
+		// The handler (interrupts.c) acknowledges the audio hub FIFO
+		// empty interrupt (SPI 56) by writing 1 to its status bits.
+		return;
+	}
+	// Refill the codec TX FIFO: AC_DAC_FIFOS[22:8] TXE_CNT counts the free
+	// words of the FIFO, and one word is one 16 bit sample. The loop stops
+	// with a small margin so that hook_audio_get_sample() cannot overrun
+	// the FIFO (AC_DAC_FIFOS bit 1 TXO_INT would be the result).
+	while (((AC_DAC_FIFOS >> 8) & 0x7fff) > 2) {
 		int16_t l, r;
 		hook_audio_get_sample(&l, &r);
 
-		// Feed AHUB and analog codec FIFOs.
-		// We are running this off the AHUB interrupt. We can do
-		// that because the AHUB and the codec run off clocks
-		// derived from the same source (they are, aren't they?).
-		// The audio codec also has a larger FIFO than the AHUB (128
-		// vs. 64 samples).
-
-		// XXX: find out the TXDIF no. instead of hardcoding it
-		AHUB_APBIF_TXFIFO(1) = l;
-		AC_DAC_TXDATA = l;
-		AHUB_APBIF_TXFIFO(1) = r;
-		AC_DAC_TXDATA = r;
+		// AC_DAC_FIFOC.FIFO_MODE = 01: the 16 bit sample is taken from
+		// TXDATA[15:0]. Left channel first, then right (manual 8.4.6.4
+		// "The left channel sample data is first and then the right
+		// channel sample").
+		AC_DAC_TXDATA = (uint32_t)(uint16_t)l;
+		AC_DAC_TXDATA = (uint32_t)(uint16_t)r;
 	}
-	// TXnE clears itself when the FIFO is no longer empty.
+	// AC_DAC_FIFOS bit 3 TXE_INT is cleared by the interrupt handler
+	// (interrupts.c) before this function is called; it clears itself
+	// automatically when the FIFO is above the trigger level again.
 #else
 #warning unimplemented
 #endif
@@ -51,35 +76,108 @@ void audio_queue_samples(void)
 
 #ifdef AWBM_PLATFORM_h616
 
-#define DMA_BASE		0x3002000
-#define DMA_CHAN_BASE(n)	(DMA_BASE + (n) * 0x40)
-#define DMA_PAUSE(n)		MEM(DMA_CHAN_BASE(n) + 0x104)
-#define DMA_CUR_DEST_REG(n)	MEM(DMA_CHAN_BASE(n) + 0x114)
-
-void audio_ahub_init(void)
+// PLL_AUDIO bring-up (24.576 MHz = 512 * 48 kHz): the digital part of the
+// codec is clocked directly by PLL_AUDIO(1X) (manual 8.4.3.2 "The clock of
+// digital part is from PLL_AUDIO(1X)"), and the audio hub uses PLL_AUDIO(1X)
+// as its clock source (AUDIO_HUB_CLK_REG source 00), so this is shared by
+// both audio paths. 24.576 MHz = 512 * 48 kHz is the documented rate for
+// 48 kHz. The factor/pattern pair is the recommendation of manual 3.3.5.12
+// (N = 16, M0 = 2, M1 = 1, P = 2 -> 24 MHz, and the sigma-delta pattern of
+// PLL_AUDIO_PAT0_CTRL_REG dithers it to the fractional 24.576 MHz).
+// Programming order per manual 3.3.2: factors, pattern, restart the lock
+// detector, wait for LOCK, enable.
+void audio_pll_init(void)
 {
-	// Hijack AHUB and codec by pausing DMA.
+	PLL_AUDIO_CTRL_REG = 0x08010f01;	// factors + OUT_EN + LOCK_EN, off
+	PLL_AUDIO_PAT0_CTRL_REG = 0xe000c49b;	// sigma-delta pattern
+	PLL_AUDIO_CTRL_REG &= ~BIT(29);		// LOCK_ENABLE 0 ...
+	PLL_AUDIO_CTRL_REG |= BIT(29);		// ... -> 1, restart lock detect
+	for (int i = 0; i < 100000 && !(PLL_AUDIO_CTRL_REG & BIT(28)); i++)
+		;				// LOCK (bit 28); bounded on
+						// purpose - a clock that never
+						// locks must not hang the boot
+	PLL_AUDIO_CTRL_REG |= BIT(31);		// PLL_ENABLE
+}
 
-	// We assume that the Linux cell has brought the devices up and
-	// keeps them running.
-	// Linux uses DMA to feed the AHUB and codec FIFOs. We cannot hijack
-	// the DMA controller because Linux needs it for other things.
-	// Instead, we pause the DMA channels that are feeding the FIFOs and
-	// use the AHUB's unused IRQ to feed them manually.
+// Audio codec (0x05096000) bring-up for bare metal, following the playback
+// sequence of the H616 manual 8.4.4.1:
+//   (1) bus clock/reset (AUDIO_CODEC_BGR_REG) + PLL_AUDIO (PLL_AUDIO_CTRL_REG)
+//   (2) configure the MIX path
+//   (3) set the sample rate and the data transfer format, enable the DAC
+//   (4)/(5) "DMA configure and DMA request" - deliberately not used here: the
+//           TX FIFO is fed by the CPU from the FIFO-empty interrupt
+//           (SPI 90 "AudioCodec_DAC"), so no DMA channel is needed and the
+//           audio hub stays out of the path (AC_DAC_DPC.HUB_EN = 0).
+//           That also removes the Jailhouse-era hack of this file, which
+//           scanned the DMA channel descriptors to *pause* the DMA transfers
+//           of the running Linux cell that served the AHUB and the codec
+//           FIFOs; on bare metal the DMA controller is ours and nothing has
+//           to be hijacked.
+static void audio_codec_init(void)
+{
+	// (1) PLL_AUDIO: see audio_pll_init().
+	audio_pll_init();
 
-	for (int ch = 0; ch < 16; ++ch) {
-		if ((DMA_CUR_DEST_REG(ch) & 0xfffff000) == AHUB_BASE_BASE) {
-			DMA_PAUSE(ch) |= 1;
-			// XXX: find out the TXDIF no. instead of hardcoding it
-		}
-		if ((DMA_CUR_DEST_REG(ch) & 0xfffff000) == AC_BASE) {
-			DMA_PAUSE(ch) |=1;
-		}
-	}
+	// Codec module clock: source PLL_AUDIO(1X), FACTOR_M = 0 -> M = 1, so
+	// 24.576 MHz; SCLK_GATING = 1 lets it through.
+	AUDIO_CODEC_1X_CLK_REG = 0x80000000;
 
-	AHUB_APBIF_TXIRQ_CTRL(1) |= 1;	// enable TXnEI_EN (FIFO empty interrupt)
+	// Bus clock and reset: the gate has to be open before the register
+	// file is touched (a gated Allwinner block can stall the bus).
+	AUDIO_CODEC_BGR_REG |= BIT(0);		// AUDIO_CODEC_GATING: pass
+	udelay(10);
+	AUDIO_CODEC_BGR_REG |= BIT(16);		// AUDIO_CODEC_RST: de-assert
+	udelay(10);
 
+	// (2) MIX path (manual 8.4.3.4, figure 8-23): left output mixer <-
+	// left DAC (MIXER_REG[23:20] bit 21), right output mixer <- right DAC
+	// (MIXER_REG[19:16] bit 17), both mixers enabled. Read-modify-write
+	// keeps the analog bias currents (reset value 0x133).
+	AC_DAC_MIXER_REG |= AC_DAC_LMIXMUTE(2) | AC_DAC_RMIXMUTE(2) |
+			   AC_DAC_LMIXEN | AC_DAC_RMIXEN;
+
+	// (3) 48 kHz, 16 bit samples taken from AC_DAC_TXDATA[15:0]
+	// (FIFO_MODE = 01), TX FIFO empty trigger level at the reset value
+	// (0x40), FIFO-empty IRQ on (SPI 90). Stereo, no DMA request.
+	AC_DAC_FIFOC = AC_DAC_FIFOC_DAC_FS(0) |
+		       AC_DAC_FIFOC_FIFO_MODE(1) |
+		       AC_DAC_FIFOC_TXTL(0x40) |
+		       AC_DAC_FIFOC_DAC_IRQ_EN;
+
+	// Digital part on, DC blocking high-pass filter on, digital volume at
+	// 0 dB (DVOL is an attenuation: ATT = DVOL * -1.16 dB) and HUB_EN = 0,
+	// i.e. the DAC is fed from its own TX FIFO, not from the audio hub.
+	AC_DAC_DPC = AC_DAC_DPC_EN_DA | AC_DAC_DPC_HPF_EN | AC_DAC_DPC_DVOL(0);
+
+	// Analog part: both DACs and both LINEOUT buffers enabled, unmuted,
+	// 0 dB (the field runs from 0x1f = 0 dB down to 0x02 = -43.5 dB,
+	// 0 and 1 are mute). Read-modify-write keeps the bias currents
+	// (reset value 0x150000).
+	AC_DAC_DAC_REG |= AC_DAC_DACLEN | AC_DAC_DACREN |
+			  AC_DAC_LINEOUTLEN | AC_DAC_LINEOUTREN |
+			  AC_DAC_LMUTE | AC_DAC_RMUTE |
+			  AC_DAC_LINEOUT_VOL(0x1f);
+
+	irq_enable(AUDIO_CODEC_DAC_IRQ);
+
+	// Prime the FIFO so that playback starts right away.
+	audio_queue_samples();
+}
+
+// Start the HDMI audio stream: the samples produced by
+// hook_audio_get_sample() are written to the audio hub APBIF_TXDIF0 TX FIFO
+// (see audio_queue_samples()), from where the I2S1 transmitter sends them to
+// the HDMI transmitter (I2Sn_RXDIF_CONT bit 26 names that interface
+// "I2S1_TXDIF(HDMI)"). The FIFO trigger level stays at the reset value
+// (0x20 words) and IM stays 0 (sample at the MSB of the FIFO word).
+static void audio_ahub_start(void)
+{
+	AHUB_APBIF_TXFIFO_CTRL(0) = AHUB_APBIF_TXFIFO_CTRL_TL(0x20);
+	// Prime the FIFO before starting the stream.
+	audio_queue_samples();
+	AHUB_APBIF_TXIRQ_CTRL(0) = AHUB_APBIF_TXIRQ_CTRL_EI_EN;
 	irq_enable(HDMI_AUDIO_IRQ);
+	AHUB_APBIF_TX_CTRL(0) |= AHUB_APBIF_TX_CTRL_START;
 }
 #endif
 
@@ -180,7 +278,15 @@ void audio_start(int buf_len)
   audio_i2s2_on();
   h3_codec_start();
 #elif defined(AWBM_PLATFORM_h616)
-  audio_ahub_init();
+  // buf_len is the DMA buffer length of the H3 path; the H616 codec is fed
+  // from the FIFO-empty interrupt, so there is no buffer to configure.
+  (void)buf_len;
+  if (audio_hdmi_enabled)
+    // The audio hub and the HDMI frame composer are already up
+    // (audio_hdmi_init() ran during display setup): only start streaming.
+    audio_ahub_start();
+  else
+    audio_codec_init();
 #else
 #warning unimplemented
 #endif

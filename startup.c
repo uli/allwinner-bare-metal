@@ -17,8 +17,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#ifdef AWBM_PLATFORM_h3
 #include <h3_i2c.h>
 #include <h3_spi.h>
+#endif
 
 #ifdef GDBSTUB
 #include "gdb/gdbstub.h"
@@ -38,11 +40,15 @@ void main(int argc, char **argv);
 
 void h3_timer_init(void);
 void h3_hs_timer_init(void);
+void h616_hs_timer_init(void);
 
 void startup()
 {
 #ifdef JAILHOUSE
   // SP_irq set up by loader
+#elif defined(AWBM_PLATFORM_h616)
+  // IRQ stack: SRAM A1 (0x00020000-0x00027fff), below the SVC stack (0x27f00)
+  init_sp_irq(0x25000);
 #else
   init_sp_irq(0x2000);
 #endif
@@ -100,6 +106,15 @@ void startup()
 
 #endif	// AWBM_PLATFORM_h3
 
+#ifdef AWBM_PLATFORM_h616
+  // DMA controller: the clock/reset gate has to be opened before any driver
+  // touches the register file (a gated Allwinner block can stall the AHB), so
+  // this is done here once for the whole life of the program. dma.c's
+  // dma_init() enables DMA_BGR_REG (CCU + 0x70c) RST/GATING and programs the
+  // channel security bits.
+  dma_init();
+#endif
+
   __libc_init_array();
 
   // Configure display; try HDMI/DVI first, fall back to analog if it fails to initialize
@@ -109,12 +124,41 @@ void startup()
     tve_init(TVE_NORM_NTSC);
   else
     audio_hdmi_init();
+#ifdef AWBM_PLATFORM_h3
   irq_enable(127);	// DE (for writeback)
+#endif
+
+#ifdef AWBM_PLATFORM_h616
+  // The tick counter is driven by the display vblank interrupt (LCD0_IRQ,
+  // enabled by display_init(); interrupts.c turns it into the 60 Hz tick)
+  // when the display pipeline came up. HSTIMER0 is the fallback for the
+  // "no display" case only: running both would double the tick rate, and
+  // sys_init_timer() (which assumes 60 Hz) would then compute a generic
+  // timer frequency that is twice the real one.
+  if (!display_is_digital)
+    h616_hs_timer_init();
+#endif
 
   sys_init_timer();
 
-#ifndef JAILHOUSE
+#if !defined(JAILHOUSE) && defined(AWBM_PLATFORM_h3)
   // USB
+  usb_init();
+
+  network_init();
+#endif
+
+// The USB host stack and the network stack are brought up on the H616 too:
+// usb.c has an H616 clock / reset / PHY / VBUS sequence (OHCI on ports 1-3)
+// and configure.sh builds usb.c + tinyusb + fatfs + network.c + lwIP for
+// that platform, so HID devices, USB mass storage and TCP/IP are available
+// there as well. lwIP is in its cooperative NO_SYS=1 mode, i.e. it needs no
+// OS layer; on the H616 it is driven by emac_h616.c (the driver does its own
+// clock / reset / pin setup). The EMAC's link comes up in
+// network_if_start(), which an application calls, and network_task() has to
+// be called from the main loop - exactly as on the H3.
+// JAILHOUSE has no H616 variant, the guard is for symmetry only.
+#if defined(AWBM_PLATFORM_h616) && !defined(JAILHOUSE)
   usb_init();
 
   network_init();

@@ -4,7 +4,13 @@ extern "C" {
 
 #include <stdint.h>
 
-#define TIMER_BASE        0x01C20C00
+#ifdef AWBM_PLATFORM_h3
+  #define TIMER_BASE        0x01C20C00
+#elif defined(AWBM_PLATFORM_h616)
+  #define TIMER_BASE        0x03009000
+#else
+#error unknown platform
+#endif
 #define WDOG0_MODE    *(volatile uint32_t *)(TIMER_BASE + 0xB8)
 void udelay(uint32_t d);
 

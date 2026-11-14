@@ -36,6 +36,116 @@ void __attribute__((weak)) hook_display_vblank(void)
 // analog audio codec interrupt handler
 extern void codec_fiq_handler(void);
 
+#ifdef AWBM_PLATFORM_h616
+
+// H616 (Cortex-A53): the GIC-400 legacy CPU interface at 0x03022000 is not
+// reachable from AArch32 EL1; the GICv2 system registers (CP15) have to be
+// used instead. The distributor at 0x03021000 is normal MMIO.
+// Also, the GIC keeps a "running priority" from the moment the interrupt is
+// acknowledged by reading ICC_IAR1 until the priority drop / deactivation
+// performed by writing ICC_EOIR1 (ICC_CTLR.EOImode = 0 does both), so the
+// handler must do the IAR/EOI handshake (the H3 variant below never does
+// this, which works only because the H3 device drivers silence their
+// interrupts at the source).
+
+static inline uint32_t gic_read_iar(void)
+{
+  uint32_t vector;
+  asm volatile("mrc p15, 0, %0, c12, c12, 0" : "=r"(vector)); // ICC_IAR1
+  return vector;
+}
+
+static inline void gic_write_eoir(uint32_t vector)
+{
+  asm volatile("mcr p15, 0, %0, c12, c12, 1" : : "r"(vector) : "memory"); // ICC_EOIR1
+}
+
+#define HSTIMER_BASE       0x03005000
+#define HS_TMR_IRQ_STAS    (*(volatile uint32_t *)(HSTIMER_BASE + 0x04))
+
+// External interrupt hook: called with the port base address of the port
+// that has a pending pin interrupt (the Pn_INT_STA bits are already
+// acknowledged). The framework has no per-pin dispatch yet.
+void __attribute__((weak)) hook_gpio_irq(uint32_t port_addr)
+{
+}
+
+// Called when an interrupt is triggered
+void __attribute__((interrupt("IRQ"))) interrupt(void)
+{
+  uint32_t vector = gic_read_iar();  // acknowledge, drops the running priority
+  uint32_t eint_port = 0;            // port index of a pending pin interrupt
+
+  switch (vector) {
+  case HSTIMER0_IRQ: // system tick
+    HS_TMR_IRQ_STAS = BIT(0); // W1C
+    tick_counter++;
+    break;
+
+  case AUDIO_CODEC_DAC_IRQ: // codec TX FIFO empty (manual 3.8.1: 90)
+    // Acknowledge the codec FIFO interrupts first (AC_DAC_FIFOS bits 3:1 are
+    // W1C): TXE_INT also clears itself when the FIFO is above the trigger
+    // level again, but writing the clear makes sure the handler does not
+    // re-enter immediately when the refill below cannot lift the FIFO above
+    // TXTL (which happens when no audio source is running).
+    AC_DAC_FIFOS = AC_DAC_FIFOS_TXE_INT | AC_DAC_FIFOS_TXU_INT |
+		   AC_DAC_FIFOS_TXO_INT;
+    audio_queue_samples();
+    break;
+
+  case HDMI_AUDIO_IRQ: // audio hub (SPI 56): the APBIF_TXDIF0 TX FIFO of the
+		       // HDMI audio stream fell to its empty trigger level
+		       // (only enabled by audio_ahub_start(), audio_i2s.c).
+    // Acknowledge first: APBIF_TXnIRQ_STS bits 1:0 are W1C (manual 8.1.7.5);
+    // the empty interrupt also clears itself once the FIFO is above the
+    // trigger level again, so a refill that keeps the FIFO above the level
+    // cannot re-trigger this handler immediately.
+    AHUB_APBIF_TXIRQ_STS(0) = AHUB_APBIF_TXIRQ_STS_OI |
+			      AHUB_APBIF_TXIRQ_STS_EI;
+    if (audio_hdmi_enabled)
+      audio_queue_samples();
+    // The codec path (case 90) is not active while the HDMI stream runs:
+    // audio_start() picks exactly one of the two paths.
+    break;
+
+  case LCD0_IRQ:
+  case LCD1_IRQ:
+    tick_counter++;
+    LCD0_GINT0 &= ~(1 << 14);
+    LCD1_GINT0 &= ~(1 << 14);
+    hook_display_vblank();
+    break;
+
+  // USB OHCI host controllers (one per port). The tinyusb handler
+  // acknowledges the source itself (it writes HcInterruptStatus back), so
+  // the ICC_EOIR1 at the end of this function is all the GIC needs.
+  case USB1_OHCI_IRQ: usb1_hal_hcd_isr(0); break;
+  case USB2_OHCI_IRQ: usb2_hal_hcd_isr(0); break;
+  case USB3_OHCI_IRQ: usb3_hal_hcd_isr(0); break;
+
+  case GPIOC_IRQ: eint_port = 2; break;
+  case GPIOF_IRQ: eint_port = 5; break;
+  case GPIOG_IRQ: eint_port = 6; break;
+  case GPIOH_IRQ: eint_port = 7; break;
+  case GPIOI_IRQ: eint_port = 8; break;
+
+  case 1023: // spurious
+  default:
+    break;
+  }
+
+  if (eint_port) {
+    uint32_t port = PIO_PORT(eint_port);
+    gpio_irq_ack(port);
+    hook_gpio_irq(port);
+  }
+
+  // deactivate again (EOImode = 0: priority drop and deactivation)
+  gic_write_eoir(vector);
+}
+
+#else	// H3 / Jailhouse
+
 // Called when an interrupt is triggered
 void
 #ifndef JAILHOUSE
@@ -59,7 +169,7 @@ void
     codec_fiq_handler();
 #endif
 
-#ifndef JAILHOUSE
+#if !defined(JAILHOUSE) && defined(AWBM_PLATFORM_h3)
   // USB controllers
   if (irq_pending(107))
     usb1_hal_hcd_isr(0);
@@ -93,6 +203,8 @@ void
 #endif
 }
 
+#endif	// AWBM_PLATFORM_h616
+
 // XXX: Something is really wrong here.
 // Enabling _any_ interrupt enables all of them, and disabling them does not
 // seem to have any effect. This is not much of a problem in practice
@@ -103,12 +215,24 @@ void irq_enable(uint32_t irq)
 {
   volatile struct gicd_reg *gicd = (volatile struct gicd_reg *)GICD_BASE;
 #ifndef JAILHOUSE
+#ifdef AWBM_PLATFORM_h616
+  // The GIC-400 reset value of GICD_CTLR is 0x38 (ARE_S = ARE_NS = 1).
+  // ARE_NS (bit 5) selects the mode in which Group 1 (Non-secure) interrupts
+  // are forwarded to the CPU interface. The bare "ctlr = BIT(1)" of the H3
+  // variant is a read-write access that clears it, switching the distributor into
+  // GICv1-compatible mode (every interrupt becomes a Secure Group 0
+  // interrupt) and no interrupt is ever delivered to this Non-secure EL1
+  // again. install_ivt() sets the same value; do it here as well so that
+  // irq_enable() does not undo it.
+  gicd->ctlr = BIT(5) | BIT(2) | BIT(1);
+#else
 #ifdef GDBSTUB
   gicd->ctlr = BIT(1) | BIT(0);
 #else
   gicd->ctlr = BIT(1);
 #endif
-#endif
+#endif	// AWBM_PLATFORM_h616
+#endif	// !JAILHOUSE
   gicd->igroupr[irq / 32] |= 1UL << (irq % 32);  // set to group 1
   gicd->isenabler[irq / 32] = 1UL << (irq % 32);
 #ifndef JAILHOUSE
@@ -167,7 +291,117 @@ void __attribute__((no_sanitize("all"))) install_ivt()
 }
 #endif	// JAILHOUSE
 
-#ifndef JAILHOUSE
+#if defined(AWBM_PLATFORM_h616) && !defined(JAILHOUSE)
+// H616: the exception vectors cannot be copied to 0x0 (the BROM is
+// read-only there); VBAR points to _ivt. The GIC CPU interface must be
+// driven through the CP15 system registers (the memory-mapped one at
+// 0x03022000 is a Group-1 secure page that AArch32 EL1 cannot reach on
+// ARMv8), and it is *banked by interrupt group*: the framework runs
+// Non-secure (SCR_EL3.NS = 1), so it owns group 1 and every access goes to
+// the *_1 / group-1 instance (ICC_IAR1, ICC_EOIR1, ICC_BPR1, ICC_CTLR,
+// ICC_IGRPEN1). The group-0 (Secure) instances must not be touched from
+// Non-secure state.
+
+// The CRm / op2 fields of an MRC/MCR must be assembler literals, so the
+// encoding is built by the preprocessor and not in a register operand.
+// Group-1 CPU interface (all CRn = c12):
+//   ICC_BPR1   c12, c12, 3
+//   ICC_CTLR   c12, c12, 4
+//   ICC_SRE    c12, c12, 5
+//   ICC_IGRPEN1 c12, c12, 7
+// (ICC_IGRPEN0 c12, c12, 6 and the CRm = c8 bank - ICC_IAR0 c12, c8, 0,
+//  ICC_EOIR0 c12, c8, 1, ICC_BPR0 c12, c8, 3 - belong to the Secure group 0
+//  and are left alone by Non-secure code. ICC_PMR (c4, c6, 0) is common to
+//  both groups.)
+#define GIC_WRITE_ICC_C12(op2, value)                                        \
+  asm volatile("mcr p15, 0, %0, c12, c12, " #op2 : : "r"(value) : "memory")
+#define GIC_WRITE_ICC_PMR(value)                                             \
+  asm volatile("mcr p15, 0, %0, c4, c6, 0" : : "r"(value) : "memory")
+
+void __attribute__((no_sanitize("all"))) install_ivt()
+{
+  asm volatile("mcr p15, 0, %0, c12, c0, 0" : : "r"(&_ivt) : "memory"); // VBAR
+
+  // GICv2.1: the CPU interface system registers generate an Undefined
+  // Instruction exception until ICC_SRE.SRE is set (boot.S does this, do it
+  // again here so that install_ivt() is self-contained). The master switch
+  // ICC_SRE_EL3.{SRE,DFB,Enable} is programmed by aarch64_shim.S (primary
+  // core) and by _smp_trampoline_a64 (secondary cores); without the Enable
+  // bit there, the write below reads back as 0 and no interrupt will ever be
+  // delivered.
+  uint32_t sre;
+  asm volatile("mrc p15, 0, %0, c12, c12, 5" : "=r"(sre)); // ICC_SRE
+  sre |= 3;                                                 // SRE | DFB
+  asm volatile("mcr p15, 0, %0, c12, c12, 5" : : "r"(sre) : "memory");
+  asm volatile("mrc p15, 0, %0, c12, c12, 5" : "=r"(sre));
+  if (!(sre & 1)) {
+    // ICC_SRE_EL3.Enable (bit 4) is 0 -> the ICC_* registers stay
+    // inaccessible and no interrupt will ever be delivered. Nothing can be
+    // reported here: install_ivt() runs before uart_init(), and touching the
+    // UART registers with its clock gate still closed is not safe on H616.
+    // aarch64_shim.S / _smp_trampoline_a64 have to set ICC_SRE_EL3.
+  }
+
+  volatile struct gicd_reg *gicd = (volatile struct gicd_reg *)GICD_BASE;
+
+  // The GIC-400 comes out of reset with GICD_CTLR = 0x38, i.e. ARE_S (bit 4)
+  // and ARE_NS (bit 5) set: multiple security state, group 0 = Secure, group
+  // 1 = Non-secure. All interrupts are put into group 1, the group this
+  // Non-secure software owns.
+  // U-Boot leaves its own interrupt sources enabled (EMAC, MMC, ...), so
+  // disable everything first; the drivers of this framework enable what they
+  // need. GICD_ICENABLER clears (W1C), GICD_ISENABLER sets, writing all 1s
+  // to GICD_IGROUPR selects group 1 for SPIs, PPIs and SGIs (bank 0 covers
+  // SGIs/PPIs).
+  for (int i = 0; i < 32; ++i) {
+    gicd->icenabler[i]  = 0xffffffff;
+    gicd->igroupr[i]    = 0xffffffff;
+  }
+  // Lowest priority and CPU 0 as the target for every interrupt; writes to
+  // unimplemented interrupt IDs are ignored by the GIC. ipriorityr /
+  // itargetsr are byte-wide registers, the struct uses uint8_t for them.
+  for (int i = 0; i < 1024; ++i) {
+    gicd->ipriorityr[i] = 0x80;
+    gicd->itargetsr[i]  = 1;
+  }
+  // GICD_CTLR. The GIC-400 reset value is 0x38 (ARE_S = ARE_NS = 1, i.e.
+  // "asymmetric/multiple security state"). Bits, from a Non-secure access:
+  //   bit 0 EnableGrp0   RAZ/WI (the Secure group enable)
+  //   bit 1 EnableGrp1NS the only real enable for this CPU interface
+  //   bit 2 EnableGrp1S  RAZ/WI (Secure view)
+  //   bit 4 ARE_S        RAZ/WI (Secure view)
+  //   bit 5 ARE_NS       writable - MUST be kept set: clearing it puts the
+  //                      distributor into GICv1-compatible mode, in which
+  //                      every interrupt is a *Secure Group 0* interrupt
+  //                      that a Non-secure EL1 using the Group-1 CPU
+  //                      interface can never see. A plain "ctlr = BIT(1)"
+  //                      (as irq_enable() used to do) destroys it.
+  gicd->ctlr = BIT(5) | BIT(2) | BIT(1);
+
+  // CPU interface (group 1) through the system registers.
+  GIC_WRITE_ICC_C12(4, 0);    // ICC_CTLR:   EOImode = 0 -> writing ICC_EOIR1
+                              // does the priority drop *and* the
+                              // deactivation; APU = 0, PMR drop disabled
+  GIC_WRITE_ICC_C12(3, 7);    // ICC_BPR1:   all priority bits are preemption
+                              // bits, no subpriority split
+  GIC_WRITE_ICC_C12(7, 1);    // ICC_IGRPEN1: enable the group-1 CPU
+                              // interface - THIS is what makes interrupts
+                              // arrive at all. The H3/Jailhouse code enables
+                              // the memory-mapped GICC_CTLR instead; writing
+                              // 0 here (as an earlier version of this file
+                              // did, the write was mislabeled as ICC_CTLR)
+                              // disables the interface, and nothing ever
+                              // fired.
+  GIC_WRITE_ICC_PMR(0xff);    // ICC_PMR: signal every interrupt with a
+                              // priority < 0xff (the framework uses 1-2, the
+                              // distributor default set above is 0x80)
+  asm volatile("isb" ::: "memory");
+
+  asm("cpsie if;");  // Enable interrupts
+}
+#endif	// H616 bare metal
+
+#if !defined(JAILHOUSE) && !defined(AWBM_PLATFORM_h616)
 // Copy the interrupt table from _ivt to 0x0
 void __attribute__((no_sanitize("all"))) install_ivt()
 {
@@ -193,4 +427,4 @@ void __attribute__((no_sanitize("all"))) install_ivt()
 
   asm("cpsie if;");  // Enable interrupts
 }
-#endif	// !JAILHOUSE
+#endif	// H3 bare metal

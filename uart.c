@@ -11,7 +11,18 @@ void uart_init(int n)
 {
   if (n == 0) {
     // Configure port
+#ifdef AWBM_PLATFORM_h3
+    // UART0: PA4 = TX, PA5 = RX, mux 2
     set_pin_mode(PORTA, 4, 2);
+    set_pin_mode(PORTA, 5, 2);
+#elif defined(AWBM_PLATFORM_h616)
+    // UART0: PH0 = TX, PH1 = RX, mux 2 (H616 has no port A)
+    set_pin_mode(PORTH, 0, 2);
+    set_pin_mode(PORTH, 1, 2);
+    set_pin_pull(PORTH, 1, PIO_PULL_UP);
+#else
+#error unknown platform
+#endif
   }
 
   // Enable clock

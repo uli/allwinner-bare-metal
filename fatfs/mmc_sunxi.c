@@ -41,12 +41,30 @@
 #endif
 
 // Base address of SDMMC controllers
+#ifdef AWBM_PLATFORM_h3
 #define SUNXI_SD_BASE_BASE	0x01c0f000
+#elif defined(AWBM_PLATFORM_h616)
+// H616: SMHC0/1/2 at 0x04020000 / +0x1000 (manual 3.1, 5.3.6). The
+// register layout is the same as on the H3 for everything this driver
+// uses: CTRL 0x00 (bit31 FIFO_AC_MOD, bit1 FIFO_RST, bit0 SOFT_RST),
+// CLKDIV 0x04 (bit16 CCLK_ENB, bits7:0: card clock = SCLK/(2*n)),
+// TMOUT 0x08, CTYPE 0x0c, BLKSIZ 0x10, BYTCNT 0x14, CMD 0x18 (bit31 LOAD,
+// bit21 change-clock, bit15 init-sequence, bit13 wait-pre-over, bit12
+// auto-stop, bit11 stream, bit10 write, bit9 data, bit8 CRC check, bit7
+// long response, bit6 response, bits5:0 index), CMDARG 0x1c, RESP0 0x20,
+// INTMASK 0x30, RINTSTS 0x38 (bit2 CMD_DONE, bit3 DATA_OVER, bit14
+// AUTO_CMD_DONE), STATUS 0x3c (bit2 FIFO_EMPTY, bit3 FIFO_FULL, bit9
+// CARD_BUSY, bit10 FSM_BUSY), FIFO 0x200.
+#define SUNXI_SD_BASE_BASE	0x04020000
+#else
+#error "unsupported platform"
+#endif
 // Base address of SDMMC controller n
 #define SUNXI_SD_BASE(n)	(SUNXI_SD_BASE_BASE + 0x1000 * (n))
 
 #define SUNXI_SD_CTRL(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x000)
 #define SUNXI_SD_CLKDIV(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x004)
+#define SUNXI_SD_TMOUT(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x008)
 #define SUNXI_SD_CTYPE(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x00c)
 #define SUNXI_SD_BLKSIZ(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x010)
 #define SUNXI_SD_BYTCNT(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x014)
@@ -81,11 +99,32 @@
 #define MMC_VDD_32_33	0x00100000
 #define MMC_VDD_33_34	0x00200000
 
-// Clock register bits
+// The SD/MMC card-clock source register:
+//   bit31  SCLK_GATING  (1 = clock on)
+//   25:24  CLK_SRC_SEL  (0 = OSC24M, 1 = PLL_PERI0(2X), 2 = PLL_PERI1(2X))
+//   N      divider 1/2/4/8
+//   M      divider 1..16 (M = field + 1)
+// -> SCLK = 24 MHz / M / N, and SMHC_CLKDIV divides that again by 2 * div.
+// The H3 has N at bits 17:16 and M at bits 5:4, the H616 has N at bits 9:8
+// and M at bits 3:0 (H616 manual 3.3.5.77, H3 datasheet 4.5.2.10) - so the
+// shifts are platform-specific.
+#ifdef AWBM_PLATFORM_h3
+#define SDMMC_CLK_REG		SDMMC0_CLK		// CCU + 0x088
 #define CCU_MMC_CLK_ENABLE		BIT(31)
 #define CCU_MMC_CLK_SRC(n)		((n) << 24)
 #define CCU_MMC_CLK_DIV_N(n)		((n) << 16)
 #define CCU_MMC_CLK_DIV_M(n)		((n) << 0)
+// 24 MHz / 15 / 4 = 400 kHz, the SD initialization-mode limit
+#define SDMMC_CLK_INIT		0x8002000e
+#elif defined(AWBM_PLATFORM_h616)
+#define SDMMC_CLK_REG		SMHC0_CLK_REG		// CCU + 0x830
+#define CCU_MMC_CLK_ENABLE		BIT(31)
+#define CCU_MMC_CLK_SRC(n)		((n) << 24)
+#define CCU_MMC_CLK_DIV_N(n)		((n) << 8)
+#define CCU_MMC_CLK_DIV_M(n)		((n) << 0)
+// 24 MHz / 15 / 4 = 400 kHz
+#define SDMMC_CLK_INIT		0x8000020e
+#endif
 
 static void sd_change_clock(DWORD div)
 {
@@ -104,7 +143,10 @@ static void sd_change_clock(DWORD div)
 
 	// Set clock source and dividers
 	// 24 MHz ought to be enough for everyone.
-	SDMMC0_CLK = CCU_MMC_CLK_ENABLE |
+	// (The H3 uses this 400 kHz state as the initialization clock; see
+	//  init_port() - the H616 branch switches to a higher clock once the
+	//  card has been identified.)
+	SDMMC_CLK_REG = CCU_MMC_CLK_ENABLE |
 		     CCU_MMC_CLK_SRC(0) |	// OSC24M
 		     CCU_MMC_CLK_DIV_N(0) |
 		     CCU_MMC_CLK_DIV_M(0);	// dividers 1/1
@@ -120,24 +162,94 @@ static void sd_change_clock(DWORD div)
 	SUNXI_SD_RINTSTS(0) = SUNXI_SD_RINTSTS(0);	// clear interrupts
 }
 
+#ifdef AWBM_PLATFORM_h616
+// Program the SMHC card clock:
+//   clkreg -> SMHC0_CLK_REG (SCLK = 24 MHz / M / N, bit31 = SCLK_GATING)
+//   div    -> SMHC_CLKDIV (card clock = SCLK / (2 * div), 0 = no division;
+//            bit16 = CCLK_ENB turns the card clock on)
+// Writing the "change clock" command (bit 21 of SMHC_CMD) is what makes the
+// controller apply the new divider; the clock is off while the source is
+// changed (this mirrors what sd_change_clock() above does, with the clock
+// source left under software control).
+static void sd_set_clock(DWORD clkreg, DWORD div)
+{
+	debug("%s clkreg %08X div %d\n", __FUNCTION__, clkreg, div);
+
+	SUNXI_SD_CLKDIV(0) = 0;		// card clock off
+	SUNXI_SD_CMD(0) = 0x80202000;	// apply, no command sent
+	while (SUNXI_SD_CMD(0) & 0x80000000)	// XXX: timeout!
+		;
+
+	SDMMC_CLK_REG = clkreg;
+
+	SUNXI_SD_CLKDIV(0) = 0x10000 | div;	// CCLK_ENB | divider
+	SUNXI_SD_CMD(0) = 0x80202000;
+	while (SUNXI_SD_CMD(0) & 0x80000000)
+		;
+	SUNXI_SD_RINTSTS(0) = 0xffffffff;	// clear interrupts
+}
+
+// Initialization clock: OSC24M / 15 / 4 = 400 kHz, which is the SD spec
+// limit for the identification commands (CMD0 ... CMD5).
+#define SD_CLK_INIT		SDMMC_CLK_INIT, 0
+// Operating clock once the card is known to respond: OSC24M / 1 / 1 = 24 MHz,
+// divided by 4 -> 6 MHz. (No sample-delay tuning is done, so stay slow.)
+#define SD_CLK_FAST		0x80000000, 2
+#endif
+
 void init_port(void) {
 	debug("%s\n", __FUNCTION__);
+#ifdef AWBM_PLATFORM_h3
 	BUS_CLK_GATING0 |= BIT(8);	// pass clock
 	BUS_SOFT_RST0 &= ~BIT(8);
 	udelay(200);
 	BUS_SOFT_RST0 |= BIT(8);	// de-assert reset
+#endif
+#ifdef AWBM_PLATFORM_h616
+	// SMHC_BGR_REG (CCU + 0x84c): bit0 = SMHC0_GATING (the AHB clock
+	// passes to the register file), bit16 = SMHC0_RST (1 = de-assert).
+	// U-Boot has already used the SD card, so both are set - do it again,
+	// the writes are idempotent, and touching the SMHC registers with the
+	// gate closed would stall the bus.
+	SMHC_BGR_REG |= BIT(0);
+	SMHC_BGR_REG |= BIT(16);
+	udelay(10);
+#endif
 	for (int i = 0; i <= 5; ++i) {
 		set_pin_mode(PORTF, i, 2);
 		set_pin_pull(PORTF, i, PIO_PULL_UP);
 		set_pin_drive(PORTF, i, 2);
 	}
+#ifdef AWBM_PLATFORM_h616
+	// PF0..PF5 function 2 = SDC0_D1, D0, CLK, CMD, D3, D2 (H616 manual
+	// 9.6.5.9). PF6 is the card-detect line, which fs.c sd_detect()
+	// reads: the PF muxes come up as 7 ("IO Disable"), so it has to be
+	// turned into a pull-up input here to be readable at all.
+	set_pin_mode(PORTF, 6, 0);		// 0 = input
+	set_pin_pull(PORTF, 6, PIO_PULL_UP);
+#endif
 
-	// no FIFO DMA, SDR, IRQ/global DMA/debounce off, DMA/FIFO/soft reset
+	// FIFO access via the AHB bus (no IDMAC), SDR, interrupts off,
+	// de-bounce off, then a DMA/FIFO/soft reset (bits 2..0 self-clear)
 	SUNXI_SD_CTRL(0) = 0x80000007;
 	SUNXI_SD_CTYPE(0) = 0;		// bus width 1 bit
-	SDMMC0_CLK = 0x8002000e;
+#ifdef AWBM_PLATFORM_h616
+	// response / data timeout counters to the maximum (SMHC_TMOUT 0x08:
+	// bits31:8 DTO_LMT, bits7:0 RTO_LMT, reset value 0xffffff40)
+	SUNXI_SD_TMOUT(0) = 0xffffff40;
+#endif
 
+	SDMMC_CLK_REG = SDMMC_CLK_INIT;
+#ifdef AWBM_PLATFORM_h3
+	// sd_change_clock() reprograms the source to OSC24M with both
+	// dividers 1 and applies div = 0, i.e. the H3 has always run the card
+	// at 24 MHz, initialization included. That is how this driver has
+	// always behaved, so it is kept.
 	sd_change_clock(0);
+#endif
+#ifdef AWBM_PLATFORM_h616
+	sd_set_clock(SD_CLK_INIT);	// 400 kHz for the identification phase
+#endif
 }
 
 void sd_send_init(void)
@@ -381,6 +493,18 @@ DSTATUS mmc_disk_initialize (
 		} else
 			ty = 0;
 	}
+#ifdef AWBM_PLATFORM_h616
+	if (ty) {
+		// The identification commands ran at 400 kHz; the card is
+		// alive, so switch to the operating clock (6 MHz).
+		// The 1-bit bus (SMHC_CTYPE = 0) is kept on purpose: ACMD6
+		// (4-bit mode), the SD high-speed mode and the SDR/DDR modes
+		// of the H616 SMHC need sample-delay tuning (SMHC_SAMP_DL
+		// 0x144, SMHC_NTSR 0x5c), which this driver does not
+		// implement.
+		sd_set_clock(SD_CLK_FAST);
+	}
+#endif
 	CardType = ty;
 	s = ty ? 0 : STA_NOINIT;
 	Stat = s;

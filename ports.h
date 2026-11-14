@@ -36,12 +36,31 @@ struct port_irq_registers {
 #error unknown platform
 #endif
 
+// Port indices (Pn_xxx = index * 0x24):
+//   H3:   PA=0 PB=1 PC=2 PD=3 PE=4 PF=5 PG=6 PH=7 PI=8 PJ=9 PK=10 PL=11
+//         (PL is in the R_PIO block at 0x01F02C00)
+//   H616: PC=2 PF=5 PG=6 PH=7 PI=8 (no PA/PB/PD/PE/PJ/PK), PL is in the
+//         R_PIO block at 0x07022000.  Verified in H616_User_Manual_V1.0:
+//         PC_CFG0 = 0x0048 = 2*0x24, PF_CFG0 = 0x00B4 = 5*0x24,
+//         PG_CFG0 = 0x00D8 = 6*0x24, PH_CFG0 = 0x00FC = 7*0x24,
+//         PI_CFG0 = 0x0120 = 8*0x24 and PI_EINT_CFG0 = 0x0300 =
+//         0x200 + 8*0x20.  The prose in the manual's PIO register list
+//         says "n = 2,5,6,7,9", which contradicts the offsets listed in
+//         that same table; the offsets are authoritative (they match
+//         mainline Linux's sun50i-616 pinctrl driver).
+#ifdef AWBM_PLATFORM_h3
 #define PORTA             PIO_BASE + 0 * 0x24
-#define PORTC             PIO_BASE + 2 * 0x24
 #define PORTD             PIO_BASE + 3 * 0x24
 #define PORTE             PIO_BASE + 4 * 0x24
+#define PORTI             PIO_BASE + 8 * 0x24
+#endif
+#define PORTC             PIO_BASE + 2 * 0x24
 #define PORTF             PIO_BASE + 5 * 0x24
 #define PORTG             PIO_BASE + 6 * 0x24
+#define PORTH             PIO_BASE + 7 * 0x24
+#ifdef AWBM_PLATFORM_h616
+#define PORTI             PIO_BASE + 8 * 0x24
+#endif
 
 #ifdef AWBM_PLATFORM_h3
   #define PORTL		  0x01F02C00
@@ -49,7 +68,19 @@ struct port_irq_registers {
   #define PORTL		  0x07022000
 #endif
 
+// Index -> port base address.
+// H3: the historical convention "index 7 == the PORTL block" (the R_PIO
+// registers at 0x01F02C00) is kept, index 7 also being PH in the PIO block;
+// the framework's H3 code uses PIO_PORT(7) for PORTL and PORTH by name.
+// H616: every index is the PIO port with that index (index 2 = PC, index 5
+// = PF, index 8 = PI); the R_PIO block (PL) has its own base and its own
+// registers, so it is reachable through RPIO_PORT() only.
+#ifdef AWBM_PLATFORM_h3
 #define PIO_PORT(n)	  ((n) == 7 ? PORTL : PIO_BASE + (n) * 0x24)
+#elif defined(AWBM_PLATFORM_h616)
+#define PIO_PORT(n)	  (PIO_BASE + (n) * 0x24)
+#define RPIO_PORT(n)	  (PORTL + (n) * 0x24)
+#endif
 
 #define PIO_PULL_OFF	0
 #define PIO_PULL_UP	1

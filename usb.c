@@ -3,6 +3,7 @@
 #include "ccu.h"
 #include "ports.h"
 #include "system.h"
+#include "mmu.h"
 
 /*
  * This uses tinyusb in an especially hacky way. Tinyusb only supports one
@@ -46,6 +47,12 @@ bool usb3_tuh_hidh_interface_set_report(uint8_t dev_addr, uint8_t data);
 void usb1_tusb_task(void);
 void usb2_tusb_task(void);
 void usb3_tusb_task(void);
+// The clock, reset and PHY bring-up differs completely between the two
+// SoCs: the H3 has one bus gating register plus a SYSCON USBPHY_CFG, the
+// H616 has one clock register per port in the CCU. Only the bring-up is
+// split; the tinyusb / diskio init, the interrupt plumbing, the class
+// callbacks and the mass storage dispatch below are shared.
+#ifdef AWBM_PLATFORM_h3
 
 // BUS_CLK gating bits
 #define USBEHCI1_GATING (1 << 25)
@@ -68,7 +75,7 @@ void usb3_tusb_task(void);
 #define SCLK_GATING_OHCI2 (1 << 18)
 #define SCLK_GATING_OHCI3 (1 << 19)
 
-void usb_init() {
+static void h3_usb_bringup(void) {
   // Disable clocks and wait a moment. This helps with devices not connecting on boot.
   BUS_CLK_GATING0 &= ~(USBOHCI3_GATING | USBOHCI2_GATING | USBOHCI1_GATING |
                        USBEHCI3_GATING | USBEHCI2_GATING | USBEHCI1_GATING);
@@ -96,6 +103,95 @@ void usb_init() {
   USB3_HCI_ICR  = 0x00000701;
   USB3_HCI_UNK1 = 0;
 
+}
+
+#else	/* AWBM_PLATFORM_h616 */
+
+// Base addresses of the three host port modules. They are *not* uniformly
+// spaced on the H616 (0x05200000, 0x05310000, 0x05311000), so the H3
+// arithmetic "USB0_BASE + n * 0x1000" is replaced by this table.
+static const uint32_t h616_port_base[3] = { USB1_BASE, USB2_BASE, USB3_BASE };
+
+// Bring-up of one host port (port = 1..3); the H616 equivalent of the H3
+// sequence above:
+//  - open the bus gates and de-assert the resets of the port in
+//    USB_BGR_REG: OHCI gate bit port-1, OHCI reset bit 16+port-1, EHCI gate
+//    bit 4+port-1, EHCI reset bit 20+port-1. Reading a gated block stalls
+//    the AHB, so this has to happen before any module register is touched.
+//    The EHCI block is opened although no EHCI driver is built (high-speed
+//    devices do not enumerate on either platform): the module's gates are
+//    interdependent - mainline's sun50i-h616.dtsi gives the *ehci* nodes
+//    CLK_BUS_OHCIn as a clock they need - and the PHY / HCI control window
+//    at module +0x800 sits outside both the EHCI (0x000) and OHCI (0x400)
+//    register files. The H3 sequence likewise opens all six gates.
+//  - in USBn_CLK_REG: enable the PHY clock (bit 29, osc24M), de-assert the
+//    PHY reset (bit 30) and enable the 12 MHz OHCI function clock
+//    (bit 31, parent osc12M = OSC24M/2; the OHCI frame counter runs off
+//    it), and force OHCI_12M_SRC_SEL (bits 25:24) to 0 as mainline's
+//    ccu-sun50i-h616.c does at probe ("12M divided from 48M").
+//  - power the PHY: bit 3 SIDDQ of the PHY control register (module
+//    +0x810) resets to 1. Clearing the whole register on *every* port also
+//    covers mainline's "needs_phy2_siddq" quirk, in which the other ports
+//    need PHY2's SIDDQ cleared as well.
+//  - configure the AHB master (INCR8, INCR4, INCRX align) and select the
+//    UTMI (non-ULPI) PHY interface in the HCI interface register
+//    (module +0x800), exactly as the H3 code does.
+// The PHY has to be running before the OHCI core is reset, and tinyusb's
+// ohci init() performs that reset right after usb_init().
+static void h616_usb_port_init(int port)
+{
+  uint32_t base = h616_port_base[port - 1];
+  uint32_t clk;
+
+  USB_BGR_REG |= BIT(port - 1) | BIT(4 + port - 1) |
+                 BIT(16 + port - 1) | BIT(20 + port - 1);
+
+  clk = USBn_CLK_REG(port);
+  clk &= ~(BIT(24) | BIT(25));
+  clk |= BIT(29) | BIT(30) | BIT(31);
+  USBn_CLK_REG(port) = clk;
+
+  udelay(1000);
+
+  *(volatile uint32_t *)(base + 0x810) = 0;	// PHY control: clear SIDDQ
+  *(volatile uint32_t *)(base + 0x800) = 0x701;	// bursts + UTMI PHY
+
+  // Diagnostic, and the first thing to look at when the bring-up does not
+  // work: a gated / unclocked Allwinner block reads 0, so HcRevision 0x00
+  // means the gates, the resets or the clocks are missing (tinyusb's
+  // ohci_init() would then hang in its "controller_reset" loop). A module
+  // that is alive reports the OHCI revision (reset value 0x10 = 1.0a,
+  // manual 9.5.5.1) and the host-controller functional state in
+  // HcCommandStatus bits 2:0 (0 = suspended, 2 = operational; tinyusb's
+  // reset sequence puts it into the reset state 6 first).
+  printf("usb%d: HcRevision 0x%02x HcCommandStatus 0x%08x\n", port,
+         *(volatile uint8_t *)(base + 0x400),
+         *(volatile uint32_t *)(base + 0x408));
+}
+
+static void h616_usb_bringup(void)
+{
+  for (int port = 1; port <= 3; port++) {
+    h616_usb_port_init(port);
+    // VBUS of a host port is a board regulator. The weak default below
+    // drives PC16 (active high) for port 1, which is the only port wired
+    // to a socket on the H616 boards supported here (OrangePi Zero2 and
+    // friends); applications on other boards override it.
+    usb_vbus_enable(port);
+  }
+}
+#endif	/* AWBM_PLATFORM_h3 / AWBM_PLATFORM_h616 */
+
+void usb_init() {
+  // clock, reset, PHY power-up of all three host ports (plus VBUS on the
+  // H616, where the ports are not hard-wired on)
+#ifdef AWBM_PLATFORM_h3
+  h3_usb_bringup();
+#else
+  h616_usb_bringup();
+#endif
+
+  // tinyusb core + classes and the fatfs glue, all compiled once per port
   usb1_tusb_init();
   usb2_tusb_init();
   usb3_tusb_init();
@@ -109,40 +205,75 @@ void usb_init() {
 #include <common/tusb_types.h>
 #include "interrupts.h"
 
+// The OHCI interrupt of each host port: the H3 numbers come from the H3
+// datasheet interrupt table (107, 109, 111), the H616 ones from
+// interrupts.h (user manual 3.8.1: 61, 63, 65).
+#ifdef AWBM_PLATFORM_h616
+#define USB1_OHCI_INT USB1_OHCI_IRQ
+#define USB2_OHCI_INT USB2_OHCI_IRQ
+#define USB3_OHCI_INT USB3_OHCI_IRQ
+#else
+#define USB1_OHCI_INT 107
+#define USB2_OHCI_INT 109
+#define USB3_OHCI_INT 111
+#endif
+
+/*
+ * VBUS of a host port is switched by a board regulator, so the pin is board
+ * data. This is the weak default: on the H616 it drives PC16 high, the
+ * "usb1-vbus" enable gpio of mainline's sun50i-h616-orangepi-zero2.dts (and
+ * of the other H616 boards), which is the only port wired to a USB-A socket
+ * there. On the H3 the Type-A ports of the supported boards are hard-wired
+ * on, so the default is a no-op. An application on a different board
+ * overrides it by defining its own usb_vbus_enable().
+ */
+void __attribute__((weak)) usb_vbus_enable(int port)
+{
+#ifdef AWBM_PLATFORM_h616
+  if (port == 1) {
+    set_pin_mode(PORTC, 16, 1);		// 1 = output
+    set_pin_drive(PORTC, 16, 1);
+    set_pin_data(PORTC, 16, 1);		// active-high regulator enable
+  }
+#else
+  (void)port;
+#endif
+}
+
 void usb1_hcd_int_enable(uint8_t rhport)
 {
   (void)rhport;		// bogus, always zero
-  irq_enable(107);
+  irq_enable(USB1_OHCI_INT);
 }
 
 void usb1_hcd_int_disable(uint8_t rhport)
 {
   (void)rhport;
-  irq_disable(107);
+  irq_disable(USB1_OHCI_INT);
 }
 
 void usb2_hcd_int_enable(uint8_t rhport)
 {
   (void)rhport;
-  irq_enable(109);
+  irq_enable(USB2_OHCI_INT);
 }
 
 void usb2_hcd_int_disable(uint8_t rhport)
 {
   (void)rhport;
-  irq_disable(109);
+  irq_disable(USB2_OHCI_INT);
 }
 
 void usb3_hcd_int_enable(uint8_t rhport)
 {
   (void)rhport;
-  irq_enable(111);
+  irq_enable(USB3_OHCI_INT);
 }
 
 void usb3_hcd_int_disable(uint8_t rhport)
 {
   (void)rhport;
-  irq_disable(111);
+  irq_disable(USB3_OHCI_INT);
 }
 
 uint32_t tusb_hal_millis(void)
@@ -509,9 +640,39 @@ DRESULT usb1_disk_read ( BYTE pdrv, BYTE *buff, DWORD sector, UINT count );
 DRESULT usb2_disk_read ( BYTE pdrv, BYTE *buff, DWORD sector, UINT count );
 DRESULT usb3_disk_read ( BYTE pdrv, BYTE *buff, DWORD sector, UINT count );
 
+/*
+ * The OHCI data stage of a SCSI read10 / write10 uses the caller's address
+ * as the transfer buffer (tinyusb's gtd_init() stores it in the TD), and
+ * fatfs passes an ordinary application buffer here - write-back cached DRAM
+ * that the USB master does not snoop. The cache therefore has to be
+ * maintained by hand:
+ *   - before a read: clean + invalidate, so the CPU sees what the controller
+ *     writes (the clean keeps the data of neighbours sharing the first and
+ *     the last cache line of the range),
+ *   - before a write: clean, so the controller reads the CPU's data.
+ * "count" counts fatfs sectors, which are 512 bytes here (FF_MIN_SS ==
+ * FF_MAX_SS == 512 in fatfs/ffconf.h), and the MSC backend transfers
+ * 512-byte blocks. mmu_flush_dcache_range() is the MVA-to-PoC maintenance
+ * mmu.c provides (its cache line size comes from CTR_EL0), the same call
+ * display.c uses for the framebuffers.
+ * Only the H616 build does this. The H3 build is kept exactly as it always
+ * behaved - the structure is identical there (AGENT_PROGRESS.txt 4.4).
+ */
+#ifdef AWBM_PLATFORM_h616
+#define USB_STORAGE_FLUSH_READ(buff, count) \
+  mmu_flush_dcache_range((void *)(buff), (count) * 512, MMU_DCACHE_CLEAN_INVALIDATE)
+#define USB_STORAGE_FLUSH_WRITE(buff, count) \
+  mmu_flush_dcache_range((void *)(buff), (count) * 512, MMU_DCACHE_CLEAN)
+#else
+#define USB_STORAGE_FLUSH_READ(buff, count)
+#define USB_STORAGE_FLUSH_WRITE(buff, count)
+#endif
+
 DRESULT usb_disk_read ( BYTE pdrv, BYTE *buff, DWORD sector, UINT count )
 {
   struct usb_drive_t *dr = &usb_drives[pdrv - 2];
+
+  USB_STORAGE_FLUSH_READ(buff, count);
 
   switch (dr->hcd) {
     case 1: return usb1_disk_read(dr->dev_addr - 1, buff, sector, count);
@@ -529,6 +690,8 @@ DRESULT usb3_disk_write ( BYTE pdrv, const BYTE *buff, DWORD sector, UINT count 
 DRESULT usb_disk_write ( BYTE pdrv, const BYTE *buff, DWORD sector, UINT count )
 {
   struct usb_drive_t *dr = &usb_drives[pdrv - 2];
+
+  USB_STORAGE_FLUSH_WRITE(buff, count);
 
   switch (dr->hcd) {
     case 1: return usb1_disk_write(dr->dev_addr - 1, buff, sector, count);
