@@ -1,0 +1,19 @@
+# Sources of the "test" example, one path per line, relative to this
+# directory; '#' starts a comment.
+#
+# configure.sh globs examples/*/sources and emits the ninja rules for every
+# example it finds: the objects go to $OBJDIR/examples/<name>/, the
+# artifacts ($OBJDIR/<name>.elf, .bin, .uimg, .sdimg) to $OBJDIR, and the
+# phony targets examples/<name>/<name> (the packaging chain, opt-in),
+# examples/<name>/<name>.upload (a phony on the .bin - NO edge uses the
+# upload rule, flashing a board is an explicit host command) and "examples"
+# are added; every example's .bin is part of the default target "all".
+# An example directory without this file (examples/demo) is not built.
+#
+# The sources are compiled with -I$OSDIR ahead of the lib-h3 include
+# directories, so a quoted #include "uart.h" / "rtc.h" resolves to the
+# framework header in the repository root and not to lib-h3's incompatible
+# copy.
+
+test.c
+
