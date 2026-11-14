@@ -104,8 +104,11 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
 			      AHUB_APBIF_TXIRQ_STS_EI;
     if (audio_hdmi_enabled)
       audio_queue_samples();
-    // The codec path (case 90) is not active while the HDMI stream runs:
-    // audio_start() picks exactly one of the two paths.
+    // Both outputs run together (see audio_start(), audio_i2s.c): this
+    // handler keeps the HDMI stream's audio hub FIFO full, the codec case
+    // above (SPI 90) keeps the analog DAC FIFO full, and each refill writes
+    // the samples hook_audio_get_sample() produces to *both* FIFOs, so the
+    // analog and the HDMI output stay sample-locked.
     break;
 
   case LCD0_IRQ:

@@ -184,9 +184,14 @@ void audio_queue_samples(void);
 #define AHUB_I2S_SDOUT_SLOT_EN(n)	(n)		// bit map of enabled slots
 
 // Set by audio_hdmi_init() when the HDMI audio stream (audio hub I2S1 ->
-// HDMI_TX audio sampler) is up: audio_start()/audio_queue_samples() then feed
-// the audio hub FIFO instead of the analog codec DAC, and the interrupt
-// handler services the audio hub FIFO-empty interrupt (SPI 56).
+// HDMI_TX audio sampler) is up. On the H616 it selects the *HDMI half* of the
+// two outputs: audio_start() always brings up the analog codec, and
+// audio_queue_samples() feeds the codec TX FIFO and - when this flag is set -
+// the audio hub APBIF_TXDIF0 TX FIFO with the same sample, so both the
+// 3.5 mm jack and the HDMI stream play the same tone, like the H3 build, which
+// runs its DMA-fed codec and its I2S2 -> HDMI stream side by side. The
+// interrupt handler services the audio hub FIFO-empty interrupt (SPI 56) in
+// addition to the codec's (SPI 90).
 extern int audio_hdmi_enabled;
 // PLL_AUDIO (24.576 MHz = 512 * 48 kHz) bring-up; shared by the codec and the
 // HDMI/audio hub path (defined in audio_i2s.c).
