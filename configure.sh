@@ -203,9 +203,23 @@ cat <<EOT >>build.ninja.common
 # unattended build that ever reaches it hangs (and the command retries 5
 # times). "sudo" also makes it non-reproducible. Uploading to a board is
 # therefore a deliberate host command, exactly like build.mk's separate
-# "install" target (build.mk: all = $(TARGET).bin, install = this loop):
-#   sudo sunxi-fel -v -p spl $OSDIR/sunxi-spl.bin write $AWBM_LOAD_ADDR \
+# "install" target (build.mk: all = \$(TARGET).bin, install = this loop):
+#   sudo sunxi-fel -v -p spl $OSDIR/sunxi-spl.bin write $AWBM_LOAD_ADDR \\
 #        $OBJDIR/<name>.bin exe $AWBM_LOAD_ADDR
+# NOTE about the two escapes above: this is an UNQUOTED heredoc, so bash
+# performs parameter expansion, command substitution and line continuation
+# inside its body. The backslash in front of the "\$(" above keeps make's
+# TARGET reference literal: unescaped, that reference is executed as a shell
+# command, configure.sh reports "TARGET: command not found" (at the line of
+# the "cat" that owns the heredoc, not at the reference) and writes
+# "all = .bin" into build.ninja.common. The doubled backslash of the
+# sunxi-fel example above keeps the line break in the comment - a single
+# trailing backslash continues the heredoc line and merges the two comment
+# lines. The three variables of the sunxi-fel example above are escaped in
+# THIS note only, so that the note can name them: \$OSDIR, \$AWBM_LOAD_ADDR
+# and \$OBJDIR. In the example they are deliberately unescaped, i.e. they
+# expand to the values of this script, because the example documents the
+# rule below with the paths this configuration really uses.
 rule upload
   command = for i in 1 2 3 4 5 ; do sudo sunxi-fel -v -p spl $OSDIR/sunxi-spl.bin write $AWBM_LOAD_ADDR \$
             \$in exe $AWBM_LOAD_ADDR && break ; sleep .5 ; done

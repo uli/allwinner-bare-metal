@@ -277,7 +277,20 @@ void audio_i2s2_off(void)
 }
 
 #else	// AWBM_PLATFORM_h3
-#warning unimplemented
+// NO I2S2 BLOCK FOR THE H616, on purpose (this used to be a
+// "#warning unimplemented", i.e. a build-time diagnostic on every H616
+// compile; the information is kept here, in the same place):
+//  - audio_i2s2_init()/on()/off() program the H3 I2S2 block through the H3
+//    CCU registers (I2S_PCM2_CLK, BUS_CLK_GATING2, BUS_SOFT_RST3) and the H3
+//    I2S2 register set; the H616 has no I2S2 at the H3 offsets and its CCU
+//    uses the BGR gating scheme, so there is nothing to port line by line,
+//  - the H616 HDMI audio stream does not use an I2S controller wired to the
+//    HDMI transmitter at all: audio_hdmi.c's h616_ahub_i2s_init() programs
+//    the audio hub's I2S1 (APBIF_TXDIF0 -> I2S1 -> HDMI_TX, manual 8.1.4.2,
+//    8.1.4.3, 8.1.7.18..26) and audio_start() below starts it through
+//    audio_ahub_start(),
+//  - I2S *capture* is not implemented for either platform (see the "NOT
+//    IMPLEMENTED" list in AGENT_PROGRESS.txt 13).
 #endif	// AWBM_PLATFORM_h3
 
 void audio_start(int buf_len)

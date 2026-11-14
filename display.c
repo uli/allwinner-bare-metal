@@ -814,12 +814,21 @@ void display_clear_active_buffer(void)
 // using semi-planar output formats, even if input and output are the same
 // size.
 // XXX: different coefficients are used for downscaling.
+//
+// H3-only: the table is referenced exclusively by the H3 writeback code in
+// display_capture_init() below (the DE_WB_CH*_HCOEF loop). The DE33 of the
+// H616 has no writeback block wired up in this framework and
+// display_capture_init() has no H616 body, so compiling the table for the
+// H616 adds an unused object and a -Wunused-const-variable warning. The H3
+// build sees exactly the table it always saw.
+#ifdef AWBM_PLATFORM_h3
 static const uint32_t wb_fs_coeffs[] = {
   0x00004000, 0x00033FFE, 0x00063EFC, 0x000A3BFB,
   0xFF0F37FB, 0xFE1433FB, 0xFD192FFB, 0xFD1F29FB,
   0xFC2424FC, 0xFB291FFD, 0xFB2F19FD, 0xFB3314FE,
   0xFB370FFF, 0xFB3B0A00, 0xFC3E0600, 0xFE3F0300,
 };
+#endif	// AWBM_PLATFORM_h3
 
 void display_capture_set_out_bufs(void *luma_buf, void *chroma_buf)
 {
@@ -828,6 +837,12 @@ void display_capture_set_out_bufs(void *luma_buf, void *chroma_buf)
   DE_WB_B_CH0_ADDR = (uint32_t)luma_buf;
   DE_WB_A_CH1_ADDR = (uint32_t)chroma_buf;
   DE_WB_B_CH1_ADDR = (uint32_t)chroma_buf;
+#else
+  // The DE33 of the H616 has no writeback block wired up here, so this stub
+  // has no H616 body at all and the two buffers are simply not used (the
+  // casts silence -Wunused-parameter without changing codegen).
+  (void)luma_buf;
+  (void)chroma_buf;
 #endif
 }
 
@@ -876,6 +891,13 @@ void display_capture_init(int x, int y)
   // deassert reset, clear IRQ flag
   DE_WB_GCTRL = BIT(29) | BIT(28);
   DE_WB_STATUS = BIT(0);
+#else
+  // No writeback on the H616 DE33 in this framework (the DE33 has no
+  // writeback block wired up, see AGENT_PROGRESS.txt 13), so this stub is
+  // empty there and the requested capture size is not used. The casts
+  // silence -Wunused-parameter; they generate no code.
+  (void)x;
+  (void)y;
 #endif
 }
 
@@ -894,6 +916,11 @@ int display_capture_frame_ready(void **luma, void **chroma)
     *chroma = (void *)DE_WB_A_CH1_ADDR;
     return 1;
   }
+#else
+  // H616: nothing is ever captured, so the two out-pointers stay untouched
+  // and the function always reports "no frame" (see display_capture_init()).
+  (void)luma;
+  (void)chroma;
 #endif
 
   return 0;

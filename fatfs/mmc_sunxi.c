@@ -153,6 +153,16 @@
 #define SDMMC_CLK_INIT		0x8000010e
 #endif
 
+// The "turn the card clock off, reprogram source + dividers, turn it back
+// on" helper. H3-ONLY on purpose: its single call site is the
+// "#ifdef AWBM_PLATFORM_h3" block of init_port() below (the H3 has always
+// run the card at 24 MHz, initialization included), while the H616 branch
+// drives the SMHC card clock through sd_set_clock() underneath, which keeps
+// the clock source under software control and applies the divider with the
+// "update clock" command. Compiling this helper for the H616 therefore
+// leaves it unreferenced (-Wunused-function) and puts dead code in the
+// image; the H3 build sees exactly what it always saw.
+#ifdef AWBM_PLATFORM_h3
 static void sd_change_clock(DWORD div)
 {
 	debug("%s\n", __FUNCTION__);
@@ -188,6 +198,7 @@ static void sd_change_clock(DWORD div)
 	}
 	SUNXI_SD_RINTSTS(0) = SUNXI_SD_RINTSTS(0);	// clear interrupts
 }
+#endif	// AWBM_PLATFORM_h3
 
 #ifdef AWBM_PLATFORM_h616
 // Program the SMHC card clock:
@@ -196,8 +207,9 @@ static void sd_change_clock(DWORD div)
 //            bit16 = CCLK_ENB turns the card clock on)
 // Writing the "change clock" command (bit 21 of SMHC_CMD) is what makes the
 // controller apply the new divider; the clock is off while the source is
-// changed (this mirrors what sd_change_clock() above does, with the clock
-// source left under software control).
+// changed (this mirrors what sd_change_clock() above - compiled for the H3
+// only, see the guard there - does, with the clock source left under
+// software control).
 static void sd_set_clock(DWORD clkreg, DWORD div)
 {
 	debug("%s clkreg %08X div %d\n", __FUNCTION__, clkreg, div);

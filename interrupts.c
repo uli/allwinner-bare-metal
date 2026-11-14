@@ -65,9 +65,14 @@ static inline void gic_write_eoir(uint32_t vector)
 
 // External interrupt hook: called with the port base address of the port
 // that has a pending pin interrupt (the Pn_INT_STA bits are already
-// acknowledged). The framework has no per-pin dispatch yet.
+// acknowledged). The framework has no per-pin dispatch yet, so this default
+// implementation is deliberately empty - an application overrides it with a
+// strong definition of its own, and that one is the user of port_addr. The
+// (void) keeps -Wunused-parameter quiet in the framework build (it discards
+// nothing: the body has no statement that could use the argument).
 void __attribute__((weak)) hook_gpio_irq(uint32_t port_addr)
 {
+  (void)port_addr;
 }
 
 // Called when an interrupt is triggered
