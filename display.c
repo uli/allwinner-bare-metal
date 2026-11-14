@@ -211,11 +211,13 @@ static void h616_display_clocks_init(void)
 //   - GATE_SRC bit 20 is the clock gate of the TCON_TV0 path; the reference
 //     kernel registers it as the "tcon-ch1" clock of the tcon_tv node, i.e.
 //     the TCON's channel 1 has no clock until it is set.
-//   - GATE_SRC bits 29:28 select the TCON driving the HDMI input. Both the
-//     reference kernel (whose DT lookup fails on the H616, leaving the reset
-//     value) and the working vendor trace use 0 here, so 0 is kept;
-//     TCON_TOP_HDMI_SRC(1) is the value mainline's set_hdmi_src() would
-//     compute for TCON index 2, if that ever has to be tried.
+//   - GATE_SRC bits 29:28 select the TCON driving the HDMI input. The
+//     reference kernel computes "TCON index - 1" here (its DT lookup
+//     succeeds on the H616: tcon_tv is TCON index 2, see the TCON_TOP_*
+//     comment in display.h), i.e. mainline writes 1, while the working
+//     vendor trace leaves the field at its reset value 0 - the vendor
+//     value is kept here. TCON_TOP_HDMI_SRC(1) is the mainline setting,
+//     try it if the HDMI input stays black.
 static void h616_tcon_top_init(void)
 {
   TCON_TOP_PORT_SEL = TCON_TOP_PORT_DE0_TV0;

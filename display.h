@@ -181,10 +181,16 @@ extern int display_is_pal;
   // (TCON_TOP_HDMI_SRC_MSK; sun8i_tcon_top_set_hdmi_src() writes
   // "TCON index - 1"), bits 24/20/16 = clock gate of the
   // TCON_TV1/TCON_TV0/DSI path (TCON_TOP_TCON_*_GATE). mainline enables
-  // the TCON_TV0 gate as the tcon_tv "tcon-ch1" clock; the HDMI source
-  // field stays 0 on the H616 (the DT of the reference kernel has no
-  // endpoint "reg" properties, so set_hdmi_src() rejects the lookup and
-  // the reset value 0 is kept - the working vendor trace also uses 0).
+  // the TCON_TV0 gate as the tcon_tv "tcon-ch1" clock.
+  // The reference kernel does NOT leave the HDMI source field at its reset
+  // value: tcon_tv's input port (port@0, endpoint tcon_tv_in_tcon_top_mixer0)
+  // is reached from tcon_top_mixer0_out_tcon_tv = endpoint@2 with reg = <2>
+  // in sun50i-h616.dtsi, so sun4i_tcon_of_get_id_from_port() returns 2 and
+  // sun8i_r40_tcon_tv_set_mux() calls sun8i_tcon_top_set_hdmi_src(2), which
+  // writes HDMI_SRC = 2-1 = 1. The hardware-verified vendor trace
+  // (attic/hdmi_h616.c) leaves the field at 0, which is what the framework
+  // writes. If the picture stays black, try TCON_TOP_HDMI_SRC(1), the
+  // mainline setting.
   #define TCON_TOP_HDMI_SRC_MSK     (0x3 << 28)
   #define TCON_TOP_HDMI_SRC(v)      (((v) & 3) << 28)
   #define TCON_TOP_TCON_TV0_GATE    BIT(20)
