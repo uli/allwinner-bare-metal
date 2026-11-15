@@ -239,8 +239,15 @@ void startup()
     boot_progress("falling back to analog: tve_init(NTSC)");
     tve_init(TVE_NORM_NTSC);
   } else {
+#if AWBM_BOARD_HAS_HDMI_AUDIO
+    // BOARD-SPECIFIC (board.h): the HDMI transmitter's audio input is wired
+    // to the connector on this board, so the audio hub stream that feeds it
+    // is brought up here (it sets audio_hdmi_enabled, which selects the HDMI
+    // half of audio_start()'s two outputs). A board whose connector has no
+    // audio leaves this out and plays from the analog codec only.
     boot_progress("audio_hdmi_init()");
     audio_hdmi_init();
+#endif
   }
 #else
   if (display_init(NULL) != 0)

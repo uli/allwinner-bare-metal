@@ -1,6 +1,7 @@
 #include "audio.h"
 #include "ccu.h"
 #include "system.h"
+#include "board.h"  // BOARD-SPECIFIC: AWBM_BOARD_HAS_ANALOG_CODEC
 #include "interrupts.h"
 #include <stdio.h>
 #ifdef AWBM_PLATFORM_h3
@@ -9,6 +10,12 @@
 // audio.h.
 #include <h3_codec.h>
 #endif
+
+// AUDIO_ANALOG_CODEC, the knob that takes the analog codec out of this file,
+// is defined in audio.h from AWBM_BOARD_HAS_ANALOG_CODEC (board.h): a board
+// with no codec output wired out (the X96Q) must not touch the codec's
+// registers at all, because opening its clock gate is what audio_codec_init()
+// below does and a gated Allwinner block can stall the bus.
 
 int sample_count;
 
@@ -19,6 +26,44 @@ void __attribute__((weak)) hook_audio_get_sample(int16_t *l, int16_t *r)
 	*r = ((sample_count / 50) & 1) * 0x007f;
 	sample_count++;
 }
+
+#ifdef AWBM_PLATFORM_h616
+// ROOM in the two TX FIFOs that audio_queue_samples() feeds. Both status
+// registers count *free* words, and the sample loop has to stop as soon as
+// the fuller of the two has (nearly) no room left, so that neither can be
+// overrun (AC_DAC_FIFOS bit 1 TXO_INT, APBIF_TXnIRQ_STS bit 1 OI).
+#if AUDIO_ANALOG_CODEC
+static int audio_codec_has_room(void)
+{
+	// AC_DAC_FIFOS[22:8] TXE_CNT, the codec's DAC TX FIFO (manual
+	// 8.4.6.3). Only readable once audio_codec_init() has opened the
+	// codec's clock gate - see AUDIO_ANALOG_CODEC above.
+	return ((AC_DAC_FIFOS >> 8) & 0x7fff) > 2;
+}
+#endif
+
+static int audio_ahub_has_room(void)
+{
+	// AHUB_APBIF_TXFIFO_STS(0)[6:0], the audio hub's APBIF_TXDIF0 TX FIFO
+	// (manual 8.1.7.7).
+	return (AHUB_APBIF_TXFIFO_STS(0) & AHUB_APBIF_TXFIFO_STS_CNT) > 4;
+}
+
+static int audio_stream_has_room(void)
+{
+#if AUDIO_ANALOG_CODEC
+	// The analog codec paces the stream; the audio hub joins the
+	// condition only while an HDMI stream is up.
+	return audio_codec_has_room() &&
+	       (!audio_hdmi_enabled || audio_ahub_has_room());
+#else
+	// BOARD-SPECIFIC (board.h): this board has no analog codec, so the
+	// audio hub alone paces the stream - and with no HDMI stream up, the
+	// loop consumes no samples at all.
+	return audio_hdmi_enabled && audio_ahub_has_room();
+#endif
+}
+#endif  // AWBM_PLATFORM_h616
 
 void audio_queue_samples(void)
 {
@@ -50,18 +95,20 @@ void audio_queue_samples(void)
 	//    the 32 bit FIFO word, i.e. bits 31:16 (manual 8.1.6,
 	//    APBIF_TXDIFn_FIFODATA), again left channel first.
 	//
-	// The condition stops the loop as soon as the *fuller* of the two
-	// FIFOs has (nearly) no room left, so neither can be overruns
-	// (AC_DAC_FIFOS bit 1 TXO_INT, APBIF_TXnIRQ_STS bit 1 OI).
-	while (((AC_DAC_FIFOS >> 8) & 0x7fff) > 2 &&
-	       (!audio_hdmi_enabled ||
-		(AHUB_APBIF_TXFIFO_STS(0) & AHUB_APBIF_TXFIFO_STS_CNT) > 4)) {
+	// audio_stream_has_room() stops the loop as soon as the *fuller* of
+	// the two FIFOs has (nearly) no room left, so neither can be overrun
+	// (AC_DAC_FIFOS bit 1 TXO_INT, APBIF_TXnIRQ_STS bit 1 OI); on a board
+	// without an analog codec it is the audio hub alone (see
+	// AUDIO_ANALOG_CODEC above).
+	while (audio_stream_has_room()) {
 		int16_t l, r;
 
 		hook_audio_get_sample(&l, &r);
 
-		AC_DAC_TXDATA = (uint32_t)(uint16_t)l;
-		AC_DAC_TXDATA = (uint32_t)(uint16_t)r;
+		if (AUDIO_ANALOG_CODEC) {
+			AC_DAC_TXDATA = (uint32_t)(uint16_t)l;
+			AC_DAC_TXDATA = (uint32_t)(uint16_t)r;
+		}
 		if (audio_hdmi_enabled) {
 			AHUB_APBIF_TXFIFO(0) = (uint32_t)(uint16_t)l << 16;
 			AHUB_APBIF_TXFIFO(0) = (uint32_t)(uint16_t)r << 16;
@@ -103,6 +150,7 @@ void audio_pll_init(void)
 	PLL_AUDIO_CTRL_REG |= BIT(31);		// PLL_ENABLE
 }
 
+#if AUDIO_ANALOG_CODEC
 // Audio codec (0x05096000) bring-up for bare metal, following the playback
 // sequence of the H616 manual 8.4.4.1:
 //   (1) bus clock/reset (AUDIO_CODEC_BGR_REG) + PLL_AUDIO (PLL_AUDIO_CTRL_REG)
@@ -166,6 +214,7 @@ static void audio_codec_init(void)
 	// (AC_DAC_FIFOS resets to "empty"), so the SPI 90 handler refills the
 	// FIFO on its own right after irq_enable() above.
 }
+#endif  // AUDIO_ANALOG_CODEC
 
 // Start the HDMI audio stream: the samples produced by
 // hook_audio_get_sample() are written to the audio hub APBIF_TXDIF0 TX FIFO
@@ -307,7 +356,13 @@ void audio_start(int buf_len)
   // AC_DAC_DPC.HUB_EN stays 0, i.e. the DAC is fed from its own TX FIFO and
   // not from the audio hub - the two paths are independent and share only
   // the sample producer (hook_audio_get_sample()) and PLL_AUDIO.
+  //
+  // BOARD-SPECIFIC (board.h): AWBM_BOARD_HAS_ANALOG_CODEC = 0 (the X96Q, no
+  // &codec node) skips the codec entirely; PLL_AUDIO is then still brought up
+  // by audio_hdmi_init() (audio_hdmi.c), which is the only path left.
+#if AUDIO_ANALOG_CODEC
   audio_codec_init();
+#endif
 
   if (audio_hdmi_enabled)
     // The audio hub and the HDMI frame composer are already up

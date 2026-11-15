@@ -2,6 +2,7 @@
 extern "C" {
 #endif
 
+#include "board.h"  // AWBM_BOARD_HAS_ANALOG_CODEC (see AUDIO_ANALOG_CODEC below)
 #include "display.h"
 
 #ifdef AWBM_PLATFORM_h3
@@ -104,6 +105,18 @@ void audio_queue_samples(void);
 #endif
 
 #ifdef AWBM_PLATFORM_h616
+
+// BOARD-SPECIFIC (board.h): AWBM_BOARD_HAS_ANALOG_CODEC = 0 is a board whose
+// audio codec has no analog output wired out at all - the X96Q's dts has no
+// &codec node. Such a board must not touch the codec's register file: opening
+// its clock gate is what audio_codec_init() (audio_i2s.c) does, and a gated
+// Allwinner block can stall the bus, so its FIFO registers may not even be
+// read. All codec code is compiled out then, and the HDMI/audio hub path (the
+// audio hub is a separate block with its own gate) is the only audio output.
+#ifndef AWBM_BOARD_HAS_ANALOG_CODEC
+#define AWBM_BOARD_HAS_ANALOG_CODEC 1  // the SoC's codec is the default output
+#endif
+#define AUDIO_ANALOG_CODEC (AWBM_BOARD_HAS_ANALOG_CODEC)
 
 #define AHUB_BASE_BASE		0x5097000
 // AHUB_BASE(n) is the base of the APBIF TXn client: the TXn registers live at
