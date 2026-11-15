@@ -14,6 +14,21 @@ void audio_hdmi_init(void);
 void audio_i2s2_init(void);
 void audio_i2s2_on(void);
 
+// Set once the platform's HDMI audio stream is up, and read by an
+// application to report it. The stream itself is platform-specific:
+//  - H616: audio_hdmi_init() (audio_hdmi.c) brings up the audio hub
+//    I2S1 -> HDMI_TX audio sampler path and sets this flag. It then selects
+//    the *HDMI half* of audio_start()'s two outputs: audio_start() always
+//    brings up the analog codec, and audio_queue_samples() feeds the codec TX
+//    FIFO and - while this flag is set - the audio hub APBIF_TXDIF0 TX FIFO
+//    with the same sample, so the 3.5 mm jack and the HDMI stream play the
+//    same tone; the interrupt handler services the audio hub FIFO-empty
+//    interrupt (SPI 56) in addition to the codec's (SPI 90).
+//  - H3: the HDMI transmitter is fed by the I2S2 controller, which
+//    audio_start() brings up (audio_i2s2_init()/audio_i2s2_on()), so the
+//    stream is up only from audio_start() on and the flag stays 0 before it.
+extern int audio_hdmi_enabled;
+
 void audio_queue_samples(void);
 
 #ifdef AWBM_PLATFORM_h3
@@ -181,15 +196,6 @@ void audio_queue_samples(void);
 #define AHUB_I2S_SDOUT_SLOT_NUM(n)	((n) << 16)	// slots on this line - 1
 #define AHUB_I2S_SDOUT_SLOT_EN(n)	(n)		// bit map of enabled slots
 
-// Set by audio_hdmi_init() when the HDMI audio stream (audio hub I2S1 ->
-// HDMI_TX audio sampler) is up. It selects the *HDMI half* of the two
-// outputs: audio_start() always brings up the analog codec, and
-// audio_queue_samples() feeds the codec TX FIFO and - when this flag is set -
-// the audio hub APBIF_TXDIF0 TX FIFO with the same sample, so both the
-// 3.5 mm jack and the HDMI stream play the same tone. The interrupt handler
-// services the audio hub FIFO-empty interrupt (SPI 56) in addition to the
-// codec's (SPI 90).
-extern int audio_hdmi_enabled;
 // PLL_AUDIO (24.576 MHz = 512 * 48 kHz) bring-up; shared by the codec and the
 // HDMI/audio hub path (defined in audio_i2s.c).
 void audio_pll_init(void);

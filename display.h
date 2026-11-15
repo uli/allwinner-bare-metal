@@ -95,7 +95,27 @@ extern int display_is_pal;
 #define LCD1_TCON1_IO_TRI     MEM(LCD1_BASE + 0x0F4)
 // end H3 only?
 
-#ifdef AWBM_PLATFORM_h616
+// GINT0 (0x004) / GINT1 (0x008) interrupt bits. The bit layout is the same on
+// both SoCs (H3 datasheet 7.2.5.2/7.2.5.3, H616 manual 7.1.6); the *channel*
+// that carries the display output is not, and neither is the event the
+// framework uses as its tick source - so the bit the shared display_init()
+// writes is selected here per platform.
+#ifdef AWBM_PLATFORM_h3
+  // H3 TCON0 (0x01c0c000); the datasheet's "TCON1_*" names refer to channel 1,
+  // the channel the H3's HDMI output runs on:
+  //   bit 30 = TCON1_Vb_Int_En,      bit 28 = TCON1_Line_Int_En,
+  //   bit 14 = TCON1_Vb_Int_Flag,    bit 12 = TCON1_Line_Int_Flag
+  //   (writing 0 to a flag clears it),
+  //   GINT1 bits 11:0 = TCON1_Line_Int_Num, the scan line the line interrupt
+  //   fires on (the inactive lines are counted).
+  // The H3 path has always armed the channel-1 *line* interrupt at line 1
+  // (GINT1 = 1), i.e. the first scan line of a frame; keep that.
+  #define LCD0_GINT0_LINE_INT_EN  BIT(28)
+  #define LCD0_GINT0_VB_INT_EN    BIT(30)
+  #define LCD0_GINT0_VB_FLAG      BIT(14)
+  #define LCD0_GINT0_LINE_FLAG    BIT(12)
+  #define LCD0_TICK_INT_EN        LCD0_GINT0_LINE_INT_EN
+#elif defined(AWBM_PLATFORM_h616)
 // TCON_TV0 (0x06515000, manual 7.1.6 "TCON_TV0").
 //
 // The display engine output of the H616 TCON_TV is taken from **channel 1**,
@@ -140,6 +160,9 @@ extern int display_is_pal;
   // interrupt number.
   #define LCD0_GINT0_VB_INT_EN  BIT(30)
   #define LCD0_GINT0_VB_FLAG    BIT(14)
+  // The channel-1 vblank is this SoC's tick source (display_init() arms it,
+  // the handler acknowledges it by clearing LCD0_GINT0_VB_FLAG).
+  #define LCD0_TICK_INT_EN      LCD0_GINT0_VB_INT_EN
 
 // TCON TOP (0x06510000), the block between the DE33 mixer and the TCONs.
 // It has to route mixer0 to a TCON and open the clock gate of that TCON's

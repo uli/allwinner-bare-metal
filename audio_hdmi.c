@@ -6,13 +6,14 @@
 #include "system.h"
 #include <stdio.h>
 
-#ifdef AWBM_PLATFORM_h616
-
-// Set once the HDMI audio stream is up (see audio_hdmi_init() below): the
-// sample producer in audio_i2s.c then feeds the audio hub APBIF TX FIFO
-// instead of the codec DAC, and the audio hub FIFO empty interrupt (SPI 56)
-// is serviced.
+// The flag of audio.h: set once this platform's HDMI audio stream is up.
+// The H616 stream (audio hub I2S1 -> HDMI_TX audio sampler) is brought up by
+// audio_hdmi_init() below, which sets the flag; the H3 feeds the HDMI
+// transmitter from its I2S2 controller, which audio_start() enables, so there
+// the definition is all this file provides.
 int audio_hdmi_enabled;
+
+#ifdef AWBM_PLATFORM_h616
 
 // Audio hub (AHUB, 0x05097000) bring-up for the HDMI audio stream, following
 // manual 8.1.4.1 (PLL_AUDIO), 8.1.4.2 (TXDIF/RXDIF initialization) and

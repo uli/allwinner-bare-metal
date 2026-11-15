@@ -646,10 +646,11 @@ int display_init(const struct display_phys_mode_t *mode)
 #endif
     display_is_digital = 1;
     LCD0_GINT1         = 1;
-    // VBLANK interrupt of channel 1 (the channel the H616 TCON_TV uses):
-    // SUN4I_TCON_GINT0_VBLANK_ENABLE(1) = BIT(31-1) = BIT(30), the flag is
-    // bit 14 (VBLANK_INT(1)); see display.h.
-    LCD0_GINT0         = LCD0_GINT0_VB_INT_EN;
+    // Arm this platform's tick interrupt (see display.h): on the H616 the
+    // vblank of channel 1, the channel the TCON_TV drives the HDMI TX from
+    // (SUN4I_TCON_GINT0_VBLANK_ENABLE(1) = BIT(31-1) = BIT(30), flag bit 14),
+    // on the H3 the line interrupt of channel 1 at the line GINT1 selects.
+    LCD0_GINT0         = LCD0_TICK_INT_EN;
     irq_enable(LCD0_IRQ);
     return 0;
   } else {
