@@ -1,0 +1,141 @@
+// The head and the entry code of the H616 SD-card SPL.
+//
+// The vendor BROM (AArch32 at EL3, see AGENT_PROGRESS 18a) loads the first
+// 32 KiB of SD-card sector AWBM_BOARD_SPL_SD_SECTOR into SRAM A1 at
+// AWBM_BOARD_SPL_LOAD_ADDR, checks that the first 8 bytes contain the "eGON"
+// / "BT0" magic and jumps to the image's first instruction - which therefore
+// has to be a branch over the head (u-boot/include/sunxi_image.h,
+// u-boot/board/sunxi/README.sunxi64).
+//
+// This file is assembled by the spl_cc rule (so the C preprocessor runs), is
+// linked first by linker_h616_spl.ld at AWBM_BOARD_SPL_LOAD_ADDR, and ends up
+// at the very start of the .bin, where the head layout requires it.
+// mksunxihead.py fills in the head's branch, length, signature and check_sum
+// of the finished image (the "spl_head" rule of configure.sh).
+
+#include "board.h" // AWBM_BOARD_SPL_* and the console UART knobs
+
+#ifdef AWBM_PLATFORM_h616
+
+  .text
+  .arm
+  .align 2
+
+// ---------------------------------------------------------------------------
+// The vendor head: struct boot_file_head of u-boot/include/sunxi_image.h,
+// 96 bytes = AWBM_BOARD_SPL_HEAD_SIZE. Every field of it is emitted, so the
+// size is checked below and the head cannot drift.
+// ---------------------------------------------------------------------------
+  .global spl_head
+spl_head:
+  // 0x00 b_instruction: the branch the BROM requires at vector offset 0x0,
+  // "b ." + 22 words, i.e. over this head and into _start. mksunxihead.py
+  // recomputes it (with check_sum, length and the signature) from the final
+  // image size; the value here makes a hand-assembled image branch too.
+  .word 0xea000000 | (AWBM_BOARD_SPL_HEAD_SIZE / 4 - 2)
+  // 0x04 magic[8] = BOOT0_MAGIC "eGON.BT0" (u-boot/tools/mksunxiboot.c copies
+  // all 8 bytes; the BROM compares the 8 bytes with memcmp)
+  .ascii "eGON"
+  .ascii ".BT0"
+  // 0x0c check_sum: the sum of the 32-bit words of the whole padded image,
+  // with this field replaced by the BROM stamp value 0x5f0a6c39 while summing
+  // (u-boot/tools/mksunxiboot.c: gen_check_sum()). Filled by mksunxihead.py.
+  .word 0
+  // 0x10 length: image size in bytes, rounded up to the block size of the boot
+  // device (0x2000 in u-boot/tools/mksunxiboot.c). Filled by the tool.
+  .word 0
+  // 0x14 pub_head_size, overlaid by the "sunxi" SPL signature: "SPL" + the
+  // header version SPL_VERSION(0,3) = 3 (u-boot/include/sunxi_image.h:
+  // SPL_SIGNATURE, SPL_DRAM_HEADER_VERSION; mksunxihead.py writes the same 4
+  // bytes). The vendor head has the public head size here, which is < 2^16,
+  // so the signature cannot collide with it.
+  .ascii "SPL"
+  .byte 3
+  // 0x18 fel_script_address: uEnv/script address, written by sunxi-fel (the
+  // vendor head has "dtbaddr" here). Not used by the BROM.
+  .word 0
+  // 0x1c fel_uEnv_length, written by sunxi-fel. Not used by the BROM.
+  .word 0
+  // 0x20 dt_name_offset: offset of the default DT name in the string pool,
+  // set by mksunxiboot. Not used by the BROM, and we have no DT.
+  .word 0
+  // 0x24 dram_size, in MiB, the value the vendor tools and the SPL publish;
+  // this SPL detects the real size itself (board.h 7b).
+  .word AWBM_BOARD_SPL_DRAM_SIZE_MIB
+  // 0x28 boot_media: written by the BROM (which device it booted from).
+  .word 0
+  // 0x2c string_pool[13]: the "may be used for storing text strings" area.
+  .word 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+
+  .if (. - spl_head) != AWBM_BOARD_SPL_HEAD_SIZE
+  .error "the eGON head is not AWBM_BOARD_SPL_HEAD_SIZE bytes"
+  .endif
+
+// ---------------------------------------------------------------------------
+// Entry. The core is at EL3 in AArch32 (EL3's mode field is encoded as SVC),
+// the MMU and caches are off, and the BROM has set no stack: use the top of
+// SRAM A1 (AWBM_BOARD_SPL_STACK_TOP, board.h 7b), which is above the image.
+// ---------------------------------------------------------------------------
+  .align 2
+  .global _start
+_start:
+  ldr sp, =AWBM_BOARD_SPL_STACK_TOP
+
+  // Zero .bss. The section is NOLOAD, so the image the BROM loads carries no
+  // data for it and SRAM A1 contains the BROM's own leftovers - every static
+  // of the SPL starts indeterminate. This is the CLEAR_BSS macro of u-boot's
+  // SPL (arch/arm/lib/crt0.S), repeated here because the SPL links neither
+  // crt0 nor the framework's init_bss(). It has to be the first thing after
+  // the stack: the watchdog "armed" flag of h616_spl_sys.c is a static the SPL
+  // reads before it writes.
+  ldr r0, =__bss_start   // linker_h616_spl.ld
+  ldr r1, =__bss_end
+  mov r2, #0
+2: cmp r0, r1
+  strlo r2, [r0]
+  addlo r0, r0, #4
+  blo 2b
+
+  bl spl_main
+  // spl_main() and spl_enter_el1_svc() never return; if the stack, the link
+  // or the load went wrong, this is the visible end of the boot.
+1: b 1b
+  .ltorg
+
+// ---------------------------------------------------------------------------
+// void spl_enter_el1_svc(uint32_t entry) - the hand-off of the whole SPL:
+// leave EL3 for good and enter the application at AArch32 EL1 in Supervisor
+// mode, MMU and caches off, which is the state the application's boot.S
+// _reset is written for. aarch64_shim.S performs the same hand-off from
+// AArch64 on the U-Boot path (3): the same three system registers, the same
+// values, read through the AArch32 encodings here.
+// ---------------------------------------------------------------------------
+  .align 2
+  .global spl_enter_el1_svc
+  .type spl_enter_el1_svc, %function
+spl_enter_el1_svc:
+  // ICC_SRE_EL3 = SRE (bit0) | DFB (bit1) | Enable (bit4) = 0x13. Bit4 is the
+  // master switch of the AArch32 view of the GIC system registers: without it
+  // every ICC_* access of interrupts.c traps at EL1 with an undefined
+  // instruction.
+  mov r1, #0x13
+  mcr p15, 6, r1, c12, c12, 5 // ICC_SRE_EL3
+  isb
+
+  // SCR_EL3 = NS (bit0, the framework is the Non-secure world) | RES1 (bit6);
+  // RW (bit10) stays 0, so the lower exception level runs AArch32, and HCE
+  // (bit8) / SMD (bit7) stay 0: no Hyp mode, the configuration the framework
+  // is built for (the H3 has no EL3 at all).
+  mov r1, #0x41
+  mcr p15, 0, r1, c1, c1, 0 // SCR_EL3
+  isb
+
+  mov r1, #0x1d3 // SPSR: EL1h (mode SVC, M[4] set), IRQ and FIQ masked
+  mcr p15, 6, r1, c4, c2, 0 // SPSR_EL3
+  mcr p15, 6, r0, c13, c0, 1 // ELR_EL3 = entry
+  isb
+  eret
+  .size spl_enter_el1_svc, . - spl_enter_el1_svc
+
+#endif // AWBM_PLATFORM_h616
+
