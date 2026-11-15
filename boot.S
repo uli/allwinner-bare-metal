@@ -444,6 +444,13 @@ start_secondary:
 // the same from practice: "All 64-bit capable Allwinner SoCs reset in
 // AArch32 (and continue to execute the Boot ROM in this state)".
 //
+// The die revision only decides *which* register the address is written to:
+// on a die revision 2 part smp.c writes it to CPU_SUBSYS_CFG 0x08100000 +
+// 0x40 + n*8 and clears bit0 of that block's per-core control register
+// (+0x20 + n*4, 0 = AArch32) instead of C0_CPUX_CFG's AA64NAA32 field, so
+// the core still comes out of reset in AArch32 EL3 at the address below and
+// this entry code needs no die-revision case.
+//
 // Being in AArch32 already, the EL3 -> EL1 hand-off is the plain AArch32 one
 // the SPL uses (h616_spl_head.S, spl_enter_el1_svc), so no AArch64
 // instruction is needed anywhere in this file. An AArch64 entry point is

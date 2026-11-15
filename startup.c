@@ -93,6 +93,13 @@ void startup()
 #ifdef AWBM_PLATFORM_h616
   // SP is the SVC stack in SRAM A1 that boot.S loaded, so a C call is safe.
   boot_progress("startup() on " AWBM_BOARD_NAME);
+  // The H616 die exists in two revisions, and they put the secondary-core
+  // release registers in two different blocks (C0_CPUX_CFG 0x09010000 on
+  // 0x00, CPU_SUBSYS_CFG 0x08100000 on 0x02, see smp.c), so a secondary core
+  // that never starts is most likely a release through the wrong block: this
+  // is the number to read first.
+  boot_progress_hex("VER_REG die revision (SYS_CFG 0x03000024)",
+                    h616_die_revision());
 #endif
 #ifdef JAILHOUSE
   // SP_irq set up by loader

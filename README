@@ -8,7 +8,11 @@ h616_spl.c, h616_spl_sys.c, h616_dram.c, packaged by mksunxihead.py) is loaded
 by the BROM from byte 8 KiB of the card, brings up the clocks, the DDR3
 controller and the SD card, loads the application image from byte 40 KiB and
 enters it at AArch32 EL1 (SVC), which is the state the framework's boot.S
-expects. Building and flashing:
+expects. The H616 die exists in two revisions, and they put the
+secondary-core release registers in two different blocks (revision 0:
+C0_CPUX_CFG 0x09010000, revision 2: CPU_SUBSYS_CFG 0x08100000); smp.c reads
+the revision from SYS_CFG VER_REG (0x03000024) and drives the block the die
+has, and startup() prints the revision it found. Building and flashing:
 
   PLATFORM=h616 ./configure.sh
   ninja examples/<name>/<name>
