@@ -713,7 +713,7 @@
 // CPU frequency the SPL runs at, in MHz, a multiple of the 24 MHz oscillator
 // (PLL_CPUX factor N = MHz / 24, minimum 12): u-boot's
 // clock_init_safe() -> clock_set_pll1(408000000). The framework never changes
-// the CPU frequency (5.4), so this is also the frequency the application
+// the CPU frequency, so this is also the frequency the application
 // inherits.
 #ifndef AWBM_BOARD_SPL_CPU_FREQ_MHZ
 #define AWBM_BOARD_SPL_CPU_FREQ_MHZ 408

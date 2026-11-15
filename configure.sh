@@ -161,10 +161,10 @@ EOT
 # The H616 BROM runs in AArch32 at EL3: it loads the first 32 KiB of SD-card
 # sector 16 (byte 8 KiB) into SRAM A1 at 0x00020000 and jumps into it when the
 # 96-byte head there says "eGON.BT0", so a bootable SD card needs a first
-# stage of this repository (AGENT_PROGRESS 18). It initializes the clocks and
+# stage of this repository. It initializes the clocks and
 # the DRAM, loads the application image from sector 80 (byte 40 KiB, the slot
 # rule sdimg writes it to) and enters it at AArch32 EL1 - no U-Boot, no ARM
-# Trusted Firmware, no AArch64 (the U-Boot + aarch64_shim.S path of 3 stays
+# Trusted Firmware, no AArch64 (the U-Boot + aarch64_shim.S path stays
 # available and unchanged).
 #
 # The SPL is linked at the base of SRAM A1 by linker_h616_spl.ld and has to
@@ -434,13 +434,13 @@ EOT
 if test "$PLATFORM" == h616; then
 cat >>build.ninja <<EOT
 # H616: "all" additionally builds $OBJDIR/h616_spl.bin, the SD-card boot
-# stage of h616_spl_head.S / h616_spl.c (AGENT_PROGRESS 18): the BROM loads it
+# stage of h616_spl_head.S / h616_spl.c: the BROM loads it
 # from byte 8 KiB of the card, it brings up the clocks and the DRAM, loads the
 # .uimg from byte 40 KiB and enters the application at AArch32 EL1.
 # "ninja examples/<name>/<name>" produces <name>.sdimg, a complete bootable
 # card image; "ninja examples/<name>/<name>.upload" stays a U-Boot/FEL
 # convenience for the .bin (see rule upload). The U-Boot + aarch64_shim.S
-# path of section 3 is unaffected:
+# path is unaffected:
 #   fatload mmc 0 $AWBM_LOAD_ADDR <name>.bin
 #   fatload mmc 0 0x4ff00000 aarch64_shim.bin
 #   go 0x4ff00000

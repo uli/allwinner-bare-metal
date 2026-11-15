@@ -1,6 +1,6 @@
 // The head and the entry code of the H616 SD-card SPL.
 //
-// The vendor BROM (AArch32 at EL3, see AGENT_PROGRESS 18a) loads the first
+// The vendor BROM (AArch32 at EL3) loads the first
 // 32 KiB of SD-card sector AWBM_BOARD_SPL_SD_SECTOR into SRAM A1 at
 // AWBM_BOARD_SPL_LOAD_ADDR, checks that the first 8 bytes contain the "eGON"
 // / "BT0" magic and jumps to the image's first instruction - which therefore
@@ -107,17 +107,13 @@ _start:
 // leave EL3 for good and enter the application at AArch32 EL1 in Supervisor
 // mode, MMU and caches off, which is the state the application's boot.S
 // _reset is written for. aarch64_shim.S performs the same hand-off from
-// AArch64 on the U-Boot path (3): the same three system registers, the same
+// AArch64 on the U-Boot path: the same three system registers, the same
 // values, read through the AArch32 encodings here.
 // ---------------------------------------------------------------------------
   .align 2
   .global spl_enter_el1_svc
   .type spl_enter_el1_svc, %function
 spl_enter_el1_svc:
-  // ICC_SRE_EL3 = SRE (bit0) | DFB (bit1) | Enable (bit4) = 0x13. Bit4 is the
-  // master switch of the AArch32 view of the GIC system registers: without it
-  // every ICC_* access of interrupts.c traps at EL1 with an undefined
-  // instruction.
   // ICC_SRE_EL3 = SRE(0) | DFB(1) | DIB(2) | Enable(3) | RES1(5:4) = 0x3f.
   // Enable is bit 3, not bit 4 (boot.S documents the three in-tree sources
   // for this layout); with Enable clear every AArch32 ICC_* system register

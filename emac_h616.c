@@ -434,7 +434,6 @@ static void phy_set_rgmii_delays(void)
          EMAC_PHY_DELAY_TX ? "on" : "off", EMAC_PHY_DELAY_RX ? "on" : "off");
 }
 
-// Reset the PHY and enable auto-negotiation.
 static void phy_init(void)
 {
   if (phy_addr == PHY_NO_MDIO)

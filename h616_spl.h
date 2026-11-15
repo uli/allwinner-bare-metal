@@ -1,4 +1,3 @@
-// Include guard.
 #ifndef __H616_SPL_H__
 #define __H616_SPL_H__
 
@@ -78,7 +77,8 @@ void spl_fatal(const char* where, uint32_t reason)
 // WDOG_MODE_REG bit0 is documented as R/W1S (manual 3.6.6.13) and
 // WDOG_CFG_REG defaults to "to whole system" (manual 3.6.6.12), so a watchdog
 // armed by an earlier stage resets the board and may be impossible to disarm.
-// The H616 BROM does not arm it (AGENT_PROGRESS.txt 20), but a vendor boot0,
+// The H616 BROM does not arm it (u-boot's orangepi_zero2_defconfig has no
+// CONFIG_WDT/CONFIG_WATCHDOG either), but a vendor boot0,
 // a FEL image, a U-Boot built with CONFIG_WDT, or a previous run of
 // sys_reset() can.
 //

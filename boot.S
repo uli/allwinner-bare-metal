@@ -473,7 +473,7 @@ _smp_trampoline_a32:
 	// separates "core never released" from "released, reached EL3, then
 	// took an exception". ADR, not the early_msg macro's
 	// "ldr r0, =label": the literal pool of such a load cannot be
-	// flushed inside the executable code below (12), and ADR's +-4096
+	// flushed inside the executable code below, and ADR's +-4096
 	// byte range reaches the string block above.
 	adr	r0, .Lmsg_trampoline_a32
 	bl	early_puts
@@ -525,7 +525,7 @@ _smp_trampoline_a32:
 	// PC-relative LDR of the word below, so no shift of a symbol is
 	// involved: that is the relocation a ".word (label >> 16)" of the
 	// AArch64 form could not express, which made it resolve to a section
-	// offset (12).
+	// offset.
 	ldr	r0, .Lsmp_sec_entry
 	mcr	p15, 6, r0, c13, c0, 1
 	// start_secondary expects the core ID in r0 (the AArch32 argument

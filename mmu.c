@@ -213,7 +213,6 @@ void mmu_init()
     // half also guarantees no stale line is exposed when C is enabled.
     mmu_flush_dcache();
 
-    // Disable MMU and caches, then set up the new translation regime.
     // Every asm instruction needs an explicit "\n\t": adjacent string
     // literals concatenate *without* a separator and the assembler rejects
     // the result ("garbage following instruction").

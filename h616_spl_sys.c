@@ -23,7 +23,7 @@
 
 // Console UART register offsets, manual 9.2.6.2 (THR, "Offset: 0x0000") and
 // 9.2.6.10 (LSR 0x0014, bit 5 THRE = "THR empty"). The same offsets the shim
-// and boot.S use (16).
+// and boot.S use.
 #define SPL_UART_THR (AWBM_BOARD_UART_BASE_ADDR + 0x0000)
 #define SPL_UART_LSR (AWBM_BOARD_UART_BASE_ADDR + 0x0014)
 #define SPL_UART_LSR_THRE BIT(5)
@@ -55,7 +55,7 @@ void spl_uart_init(void) {
 
   // Module clock: UART_BGR_REG (manual 3.3.5.90) bit16 = reset de-assert,
   // bit0 = gating. Both, because reading a gated Allwinner block stalls the
-  // bus (12) and spl_putc() reads LSR.
+  // bus and spl_putc() reads LSR.
   UART_BGR_REG |= BIT(16) | BIT(0);
 
   // 115200 8N1 from 24 MHz: divisor 24e6 / (16 * 115200) = 13

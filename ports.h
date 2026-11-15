@@ -1,5 +1,3 @@
-// Include guard (this header is used by the drivers, the board header and
-// the applications).
 #ifndef __PORTS_H__
 #define __PORTS_H__
 

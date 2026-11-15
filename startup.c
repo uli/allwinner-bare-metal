@@ -54,12 +54,12 @@ void h616_hs_timer_init(void);
 // and from the loader: aarch64_shim.S on the H616 U-Boot path, h616_spl.c on
 // the H616 SD-card path.
 //
-// H616: uart_print() needs no uart_init() - the stage that loaded this image
-// has already set up the console UART (pins, 24 MHz clock, 115200 baud, FIFO):
-// U-Boot, or the SD-card SPL, which muxes the same pins and programs the same
-// divisor at the same 24 MHz source, and uart_init() only repeats that. The
-// earlier stages cannot use uart.c: they run in AArch64, in the SPL's 32 KiB
-// of SRAM, or with SP = 0 - hence their own poll-THR writers there.
+// H616: uart_print() needs no uart_init() here - the loader (U-Boot, or the
+// SD-card SPL, which muxes the same pins and programs the same divisor at the
+// same 24 MHz source) has already set the console UART up and uart_init() only
+// repeats that. The earlier stages cannot use uart.c at all: they run in
+// AArch64, in the SPL's 32 KiB of SRAM, or with SP = 0, which is why they have
+// their own poll-THR writers.
 //
 // H3: uart_print() blocks in uart.c's uart_tx_ready() on UART_USR (+0x7C), and
 // that register only answers once uart_init(0) has opened the uart0 clock gate
@@ -120,10 +120,8 @@ void startup()
 
   // detect memory size
   //
-  // The heap end is the probe result, so a DRAM size that is too small shows
-  // up here, before the heap is used at all. The result also goes to the
-  // console: on H616 right away, on H3 as soon as uart_init(0) has made the
-  // console usable (see below), which is why it stays in a variable.
+  // The result is the heap end and goes to the console; on H3 that is only
+  // possible once uart_init(0) has run, which is why it is kept in a variable.
   void *dram_end = mmu_detect_dram_end();
 #ifdef AWBM_PLATFORM_h616
   boot_progress_hex("DRAM top", (uint32_t)dram_end);
@@ -206,20 +204,16 @@ void startup()
 #endif	// AWBM_PLATFORM_h3
 
 #ifdef AWBM_PLATFORM_h616
-  // BOARD-SPECIFIC (board.h): light the board's status LED, whatever pin and
-  // polarity it has (AWBM_BOARD_LED_STATUS_PORT / _PIN /
-  // AWBM_BOARD_LED_STATUS_ACTIVE_LOW); led_status_setup() configures the pin
-  // as an output and writes the "off" level first, so a board whose LED is
-  // active-low never sees a lit->dark glitch. The activity LED
-  // (AWBM_BOARD_LED_MMC_*) is left to an application, which drives it with
-  // led_mmc() / led_mmc_toggle(). A board with AWBM_BOARD_HAS_LEDS = 0 gets
-  // no-ops here (led.h).
+  // BOARD-SPECIFIC (board.h): the status LED's pin and polarity are the
+  // AWBM_BOARD_LED_STATUS_* knobs; led_status_setup() writes the "off" level
+  // before it drives the pin, so an active-low LED sees no lit->dark glitch.
+  // The activity LED (AWBM_BOARD_LED_MMC_*) is left to the application, which
+  // uses led_mmc() / led_mmc_toggle(). led.h is a no-op when
+  // AWBM_BOARD_HAS_LEDS = 0.
   led_status_setup();
   led_status(1);
   boot_progress("LED on (status LED lit)");
 
-  // DMA controller: dma_init() opens the clock/reset gate (DMA_BGR_REG,
-  // CCU + 0x70c) and programs the channel security bits.
   boot_progress("dma_init()");
   dma_init();
 #endif
@@ -231,8 +225,7 @@ void startup()
   // XXX: We have to init the display because the system timer
   // initialization uses it for calibration.
   // The output that comes up decides the tick source below (display vblank on
-  // H616, HSTIMER on H3), so the result is reported; a hanging display
-  // controller then shows up as a missing "display_init()" line.
+  // H616, HSTIMER on H3), so the result is kept.
   int display_rc = display_init(NULL);
   boot_progress_rc("display_init()", display_rc);
   if (display_rc != 0) {
@@ -240,11 +233,9 @@ void startup()
     tve_init(TVE_NORM_NTSC);
   } else {
 #if AWBM_BOARD_HAS_HDMI_AUDIO
-    // BOARD-SPECIFIC (board.h): the HDMI transmitter's audio input is wired
-    // to the connector on this board, so the audio hub stream that feeds it
-    // is brought up here (it sets audio_hdmi_enabled, which selects the HDMI
-    // half of audio_start()'s two outputs). A board whose connector has no
-    // audio leaves this out and plays from the analog codec only.
+    // BOARD-SPECIFIC (board.h AWBM_BOARD_HAS_HDMI_AUDIO): this board's HDMI
+    // connector carries the transmitter's audio input, so the audio hub that
+    // feeds it is brought up here (it sets audio_hdmi_enabled).
     boot_progress("audio_hdmi_init()");
     audio_hdmi_init();
 #endif
@@ -270,11 +261,10 @@ void startup()
   boot_progress("sys_init_timer()");
   sys_init_timer();
 
-  // The USB host stack (H3: the OHCI ports it drives, H616: OHCI on ports
-  // 1-3) and the network stack are brought up here; on H616 lwIP runs in its
-  // cooperative NO_SYS=1 mode and is driven by emac_h616.c, which does its own
-  // clock / reset / pin setup. An application starts the link with
-  // network_if_start() and calls network_task() from its main loop, as on H3.
+  // The EMAC of emac_h616.c does its own clock / reset / pin setup; lwIP runs
+  // in its cooperative NO_SYS=1 mode, so an application starts the link with
+  // network_if_start() and polls network_task() from its main loop (both
+  // platforms).
   boot_progress("usb_init()");
   usb_init();
 

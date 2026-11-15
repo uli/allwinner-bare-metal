@@ -1,4 +1,3 @@
-// Include guard (this header is used by the framework and by applications).
 #ifndef __LED_H__
 #define __LED_H__
 

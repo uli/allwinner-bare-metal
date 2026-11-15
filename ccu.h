@@ -137,7 +137,7 @@ extern "C" {
 // DRAM_BGR_REG (0x080c, reset 0): bit16 DRAM_RST (1 = de-asserted), bit0
 //   DRAM_GATING (1 = clock on). The register window of the DRAM controller,
 //   the DRAM core and the PHY answers only with these two bits set - reading
-//   the blocks without them stalls the AHB (12).
+//   the blocks without them stalls the AHB.
 #define CCU_H616_PLL_DDR0_CTRL_REG	MEM(CCU_BASE + 0x010)
 #define CCU_H616_DRAM_CLK_REG		MEM(CCU_BASE + 0x800)
 #define CCU_H616_DRAM_BGR_REG		MEM(CCU_BASE + 0x80c)

@@ -372,7 +372,7 @@ void spl_main(void) {
 
   // Open the AHB1 and PIO clock gates (ports.c: PSI_AHB1_AHB2_GATING_REG
   // bits 0 and 5) before any pin is touched - accessing a gated Allwinner
-  // module can stall the bus (12). The BROM has booted the card, so the gates
+  // module can stall the bus. The BROM has booted the card, so the gates
   // are open in practice; this makes the SPL independent of that.
   gpio_init();
 

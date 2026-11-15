@@ -290,7 +290,6 @@ static void mctl_set_master_priority(void) {
 // ---------------------------------------------------------------------------
 
 static void mctl_sys_init(uint32_t clk_rate) {
-  // Put all DRAM-related blocks into the reset state.
   clrbits_le32(CCU_H616_MBUS_CFG_REG, CCU_H616_MBUS_ENABLE);
   clrbits_le32(CCU_H616_MBUS_CFG_REG, CCU_H616_MBUS_RESET);
   clrbits_le32(CCU_H616_DRAM_BGR_REG, CCU_H616_GATE_ENABLE);
@@ -317,12 +316,11 @@ static void mctl_sys_init(uint32_t clk_rate) {
   udelay(5);
   setbits_le32(CCU_H616_DRAM_BGR_REG, CCU_H616_GATE_ENABLE);
 
-  // Disable all MBUS master channels.
+  // No MBUS master may talk to the DRAM while the PHY comes up.
   wr32(&MCTL_COM->maer0, 0);
   wr32(&MCTL_COM->maer1, 0);
   wr32(&MCTL_COM->maer2, 0);
 
-  // Configure MBUS and enable the DRAM mod reset.
   setbits_le32(CCU_H616_MBUS_CFG_REG, CCU_H616_MBUS_RESET);
   setbits_le32(CCU_H616_MBUS_CFG_REG, CCU_H616_MBUS_ENABLE);
 

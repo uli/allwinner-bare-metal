@@ -1,4 +1,3 @@
-// Include guard.
 #ifndef __H616_DRAM_H__
 #define __H616_DRAM_H__
 
@@ -20,7 +19,7 @@ extern "C" {
 // DDR3 path (DDR3-1333 boot0 timings) used by the H616 boards supported
 // here (OrangePi Zero2/Zero2W class boards).
 //
-// H616 specifics worth knowing (see AGENT_PROGRESS.txt):
+// H616 specifics worth knowing:
 //  - The DRAM controller/MBUS/PHY register block (0x047f_xxxx/0x048x_xxxx)
 //    is behind the MBUS clock and the "DRAM mod reset": mctl_sys_init()
 //    opens them in the right order. Reading/writing those registers (and
