@@ -114,10 +114,8 @@ uint32_t h616_die_revision(void)
   return revision;
 }
 
-// The four helpers below drive the release registers directly, which only
-// the bare-metal H616 path does: the JAILHOUSE build hands the core to PSCI
-// (the #ifdef JAILHOUSE branch of smp_start_secondary_core).
-#ifndef JAILHOUSE
+// The four helpers below drive the release registers directly; they are the
+// core-release mechanism of this framework (no firmware call, no PSCI).
 
 // 1 if this die releases cores through CPU_SUBSYS_CFG 0x08100000, 0 if it
 // has them in C0_CPUX_CFG 0x09010000 (manual 3.2.4). The dies that exist
@@ -227,8 +225,6 @@ static void h616_cpu_start_cpusubsys(int cpuid)
   asm volatile("dsb");
 }
 
-#endif // the direct-register core release helpers (JAILHOUSE uses PSCI)
-
 #else
 
 #define CPU_REG(n) (*(volatile uint32_t *)(0x01f01c00 + (n)))
@@ -253,24 +249,6 @@ void smp_start_secondary_core(int cpuid, secondary_task_t task, void *stack, uin
   tasks[cpuid]            = task;
 #ifdef AWBM_PLATFORM_h616
   _smp_secondary_sp[cpuid] = (uint32_t)stack + stack_size - 0x400;
-#else
-  _smp_secondary_sp        = (uint32_t)stack + stack_size - 0x400;
-#endif
-
-#ifdef JAILHOUSE
-  // Use PSCI to bring up the core
-  // We use the "unused" vector in the loader program as entry point.
-#ifdef SMP_DEBUG
-  printf("%s starting core %d stack %p size %d (0x%x)\n", __FUNCTION__, cpuid, stack, stack_size, _smp_secondary_sp);
-#endif
-  asm("movw r0, #0xba60\n"
-      "movt r0, #0x95c1\n"	// PSCI_CPU_ON_V0_1_UBOOT
-      "mov r1, %0\n"		// cpuid
-      "mov r2, %1\n"		// start address
-      "mov r3, #0\n"		// "context", but that context doesn't
-                                // include the SP for some reason, so it's pretty useless
-      "smc #0\n" : : "r"(cpuid), "r"(0x00000014) : "r0", "r1", "r2", "r3");
-#elif defined(AWBM_PLATFORM_h616)
   // The two H616 die revisions release a core through two different register
   // blocks (see the block comment at the top of this file), so the layout is
   // picked at runtime: h616_cpu_start_legacy() is the C0_CPUX_CFG sequence of
@@ -281,6 +259,7 @@ void smp_start_secondary_core(int cpuid, secondary_task_t task, void *stack, uin
   else
     h616_cpu_start_legacy(cpuid);
 #else
+  _smp_secondary_sp        = (uint32_t)stack + stack_size - 0x400;
   CPU_RST_CTRL_REG(cpuid) = 0x3;
 #endif
 }
@@ -288,7 +267,6 @@ void smp_start_secondary_core(int cpuid, secondary_task_t task, void *stack, uin
 void smp_stop_secondary_core(int cpuid)
 {
 #ifdef AWBM_PLATFORM_h616
-#ifndef JAILHOUSE
   if (h616_die_uses_cpusubsys()) {
     // Die revision 2 gates the core through the R_CPUCFG power controller, so
     // that is where it is powered off: unlock the CPUIDLE hardware by writing
@@ -305,7 +283,6 @@ void smp_stop_secondary_core(int cpuid)
     R_CPUCFG_CPUIDLE_EN = 0xaa160001;
     R_CPUCFG_CORE_CLOSE = BIT(cpuid);   // power off this core
   } else
-#endif
   C0_RST_CTRL &= ~BIT(cpuid);   // die revision 0: assert core reset
 #else
   CPU_RST_CTRL_REG(cpuid) = 0;
@@ -328,9 +305,7 @@ void _smp_startup_secondary(int cpuid)
   init_sp_irq(_smp_secondary_sp + 0x400);
 #endif
 
-#ifndef JAILHOUSE
   mmu_init();
-#endif
   uart_print("Secondary boot\r\n");
 #ifdef SMP_DEBUG
   uart_print_uint32(sp);

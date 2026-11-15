@@ -7,15 +7,6 @@
 
 .arm
 
-#ifdef JAILHOUSE
-// Jailhouse loader program IRQ handler decrements LR, so we don't need to fix it up here.
-VECTOR(jhirq)
-	ex_handler	#0, gdbstub_io_handler, #CPSR_MODE_SVC
-// SVC insn points LR at the next insn (i.e. the one after our breakpoint), so we need to fix it up here.
-VECTOR(jhsvc)
-	ex_handler	#4, gdbstub_smc_handler, #CPSR_MODE_SVC
-#else
-
 .pushsection .text.tzvectors
 .align	12
 _monitor_vecs:
@@ -53,4 +44,3 @@ init_monitor:
 
 monitor_vec_addr:
 	.word	_monitor_vecs
-#endif

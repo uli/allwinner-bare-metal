@@ -5,16 +5,6 @@
 #include "uart.h"
 #include "fixed_addr.h"
 
-#ifdef JAILHOUSE
-
-#define DRAM_START AWBM_BASE_ADDR
-#define DRAM_MAX   0xb0000000
-// We are not allowed to access root cell or Hypervisor memory, so we have
-// to take big steps over it.
-#define DRAM_STEP  0x10000000
-
-#else
-
 #define DRAM_START 0x40000000
 
 #ifdef AWBM_PLATFORM_h616
@@ -50,8 +40,6 @@
 
 #define DRAM_STEP  0x02000000
 
-#endif
-
 void *mmu_detect_dram_end(void)
 {
   volatile uint32_t *dram_start = (uint32_t *)DRAM_START;
@@ -68,13 +56,7 @@ void *mmu_detect_dram_end(void)
     saved_dram_end = *dram_end;
 
     *dram_end = 0xcafebabe;
-#ifdef JAILHOUSE
-    // caches enabled
-    mmu_flush_dcache_range((void *)dram_start, sizeof(*dram_start), MMU_DCACHE_INVALIDATE);
-    mmu_flush_dcache_range((void *)dram_end, sizeof(*dram_end), MMU_DCACHE_CLEAN_INVALIDATE);
-#else
     asm volatile("dsb");
-#endif
     if (*dram_start == 0xcafebabe)
       break;
 
@@ -82,11 +64,6 @@ void *mmu_detect_dram_end(void)
     dram_end += DRAM_STEP / sizeof(uint32_t);
   }
   *dram_start = saved_dram_start;
-
-#ifdef JAILHOUSE
-  // round down because we had to step over root cell/hypervisor memory
-  dram_end = (volatile uint32_t *)((uint32_t)dram_end & 0xf0000000);
-#endif
 
   uart_print_uint32((uint32_t)dram_end);
   uart_print(" RAM limit\r\n");
@@ -119,7 +96,7 @@ uint32_t cache_line_size;
 #define DCCMVAC               SYSREG_32(0, c7, c10, 1)
 #define DCCIMVAC      SYSREG_32(0, c7, c14, 1)
 
-#if defined(AWBM_PLATFORM_h616) && !defined(JAILHOUSE)
+#ifdef AWBM_PLATFORM_h616
 
 void mmu_flush_dcache(void); // clean + invalidate by set/way (cache.S)
 extern uint32_t _ivt;        // exception vectors (boot.S)
@@ -355,7 +332,7 @@ void mmu_init()
       : "r8");
 }
 
-#else	// JAILHOUSE: MMU setup is done by the loader program. H3: legacy code.
+#else	// H3: legacy MMU setup, the MMU is turned on here.
 
 void mmu_init()
 {
@@ -364,7 +341,6 @@ void mmu_init()
     /* Extract the minimal cache line size */
     cache_line_size = 4 << (ctr >> 16 & 0xf);
 
-#ifndef JAILHOUSE	// MMU setup is done by the loader program.
   // Disable MMU
   asm("ldr r8, =0x0;    mcr p15, 0, r8, c1, c0, 0;" : : : "r8");
 
@@ -422,7 +398,6 @@ void mmu_init()
     :
     :
     : "r8");
-#endif
 }
 
 #endif	// platform-specific mmu_init

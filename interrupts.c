@@ -157,14 +157,10 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
   gic_write_eoir(vector);
 }
 
-#else	// H3 / Jailhouse
+#else	// H3
 
 // Called when an interrupt is triggered
-void
-#ifndef JAILHOUSE
-     __attribute__((interrupt("IRQ")))
-#endif
-                                       interrupt(void)
+void __attribute__((interrupt("IRQ"))) interrupt(void)
 {
   // PL EINT (reset button)
   if (irq_pending(77)) {
@@ -182,7 +178,7 @@ void
     codec_fiq_handler();
 #endif
 
-#if !defined(JAILHOUSE) && defined(AWBM_PLATFORM_h3)
+#ifdef AWBM_PLATFORM_h3
   // USB controllers
   if (irq_pending(107))
     usb1_hal_hcd_isr(0);
@@ -227,7 +223,6 @@ void
 void irq_enable(uint32_t irq)
 {
   volatile struct gicd_reg *gicd = (volatile struct gicd_reg *)GICD_BASE;
-#ifndef JAILHOUSE
 #ifdef AWBM_PLATFORM_h616
   // The GIC-400 reset value of GICD_CTLR is 0x38 (ARE_S = ARE_NS = 1).
   // The ARE bits select the mode in which Group 1 (Non-secure) interrupts
@@ -256,12 +251,9 @@ void irq_enable(uint32_t irq)
   gicd->ctlr = BIT(1);
 #endif
 #endif	// AWBM_PLATFORM_h616
-#endif	// !JAILHOUSE
   gicd->igroupr[irq / 32] |= 1UL << (irq % 32);  // set to group 1
   gicd->isenabler[irq / 32] = 1UL << (irq % 32);
-#ifndef JAILHOUSE
   gicd->itargetsr[irq]      = 1;  // target core 0
-#endif
   gicd->ipriorityr[irq]     = 2;  // lower than FIQ
 }
 
@@ -286,36 +278,7 @@ void __attribute__((weak)) hook_data_abort(void)
   for (;;);
 }
 
-#ifdef JAILHOUSE
-#ifdef GDBSTUB
-void _vec_jhirq(void);
-void _vec_jhsvc(void);
-#endif
-
-void __attribute__((no_sanitize("all"))) install_ivt()
-{
-  // Jailhouse doesn't seem to like it if we use our interrupt handler. It
-  // executes, but then the main thread seems to freeze, or is caught in an
-  // endless loop or something like that. When bouncing off the handler in
-  // the loader program, everything works. So we just do that.
-  // XXX: Is that still true?
-  *((void **)AWBM_IRQ_HANDLER_VECTOR) = interrupt;
-#ifdef GDBSTUB
-  *((void **)GDBSTUB_IRQ_HANDLER_VECTOR) = _vec_jhirq;
-  *((void **)GDBSTUB_SVC_HANDLER_VECTOR) = _vec_jhsvc;
-#endif
-  *((void **)AWBM_DABT_HANDLER_VECTOR) = hook_data_abort;
-
-  // XXX: Our exception handlers don't do much, so we just keep the ones
-  // from the Jailhouse demos.
-
-  // XXX: GIC seems to be set up reasonably well by Jailhouse.
-
-  asm("cpsie if;");  // Enable interrupts
-}
-#endif	// JAILHOUSE
-
-#if defined(AWBM_PLATFORM_h616) && !defined(JAILHOUSE)
+#ifdef AWBM_PLATFORM_h616
 // H616: the exception vectors cannot be copied to 0x0 (the BROM is
 // read-only there); VBAR points to _ivt. The GIC CPU interface must be
 // driven through the CP15 system registers (the memory-mapped one at
@@ -424,7 +387,7 @@ void __attribute__((no_sanitize("all"))) install_ivt()
 }
 #endif	// H616 bare metal
 
-#if !defined(JAILHOUSE) && !defined(AWBM_PLATFORM_h616)
+#ifndef AWBM_PLATFORM_h616
 // Copy the interrupt table from _ivt to 0x0
 void __attribute__((no_sanitize("all"))) install_ivt()
 {

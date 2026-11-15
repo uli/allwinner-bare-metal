@@ -2,12 +2,7 @@
 extern "C" {
 #endif
 
-#ifdef JAILHOUSE
-struct _DIR;
-typedef struct _DIR DIR;
-#else
 #include "fatfs/ff.h"
-#endif
 
 struct dirent {
 	unsigned char d_type;

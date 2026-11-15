@@ -60,7 +60,7 @@ void uart_init(int n)
   // Enable FIFO
   UART_FCR(n) = 0x00000001;
 
-#if defined(GDBSTUB) && !defined(JAILHOUSE)
+#ifdef GDBSTUB
   if (n == 0) {
     // signal UART0 interrupt as FIQ for the GDB stub
     irq_enable_fiq(32);

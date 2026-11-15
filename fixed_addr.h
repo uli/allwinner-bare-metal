@@ -1,31 +1,5 @@
 // Fixed addresses that we want to keep consistent
 
-#ifdef JAILHOUSE
-
-// start of application memory
-#define AWBM_BASE_ADDR		0x49000000
-
-// Jailhouse root cell communication shared memory areas
-#define JAILHOUSE_COMM_BASE	0x488f0000
-#define SDL_EVENT_BUFFER_ADDR	(JAILHOUSE_COMM_BASE + 0x1000)
-#define LIBC_CALL_BUFFER_ADDR	(JAILHOUSE_COMM_BASE + 0xc000)
-#define GDBSTUB_PORT_ADDR	(JAILHOUSE_COMM_BASE + 0xa000)
-#define VIDEO_ENCODER_PORT_ADDR	(JAILHOUSE_COMM_BASE + 0xb000)
-
-// application exception vectors
-#define AWBM_IRQ_HANDLER_VECTOR	0xfffc
-#define GDBSTUB_IRQ_HANDLER_VECTOR 0xfff8
-#define GDBSTUB_SVC_HANDLER_VECTOR 0xfff4
-#define AWBM_DABT_HANDLER_VECTOR 0xfff0
-
-// The loader program has set the stack up for us.
-#define AWBM_STACK_ADDR		0x0000f000
-
-#define AWBM_DRAM_START		AWBM_BASE_ADDR
-#define AWBM_DRAM_MAX		0xb0000000
-
-#else
-
 #ifdef AWBM_PLATFORM_h616
 
 // start of application memory. The application is loaded by u-boot and entered
@@ -51,8 +25,6 @@
 
 #define AWBM_DRAM_START		0x40000000
 #define AWBM_DRAM_MAX		0xc0000000
-
-#endif
 
 #endif
 

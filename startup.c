@@ -101,24 +101,16 @@ void startup()
   boot_progress_hex("VER_REG die revision (SYS_CFG 0x03000024)",
                     h616_die_revision());
 #endif
-#ifdef JAILHOUSE
-  // SP_irq set up by loader
-#elif defined(AWBM_PLATFORM_h616)
-  // IRQ stack: SRAM A1 (0x00020000-0x00027fff), below the SVC stack (0x27f00)
+  // The IRQ stack the data abort handler of install_ivt() runs on: H616 SRAM
+  // A1 (0x00020000-0x00027fff), just below the SVC stack (0x27f00); H3 the low
+  // SRAM at 0x2000.
+#ifdef AWBM_PLATFORM_h616
   init_sp_irq(0x25000);
 #else
   init_sp_irq(0x2000);
 #endif
 
   // detect memory size
-
-#ifdef JAILHOUSE
-  // MMU is already on, so memory detection needs to do cache management to
-  // work, so it needs to know the cache line size, so we need to call
-  // mmu_init() beforehand.
-  mmu_init();
-#endif
-
 #ifdef AWBM_PLATFORM_h616
   // The heap end is the probe result, so a DRAM size that is too small shows
   // up here, before the heap is used at all.
@@ -134,7 +126,6 @@ void startup()
 #endif
   install_ivt();
 
-#ifndef JAILHOUSE
 #ifdef AWBM_PLATFORM_h616
   // Up to this line the console has relied on the set-up of the stage that
   // loaded this image - U-Boot (plus aarch64_shim.S) or the SD-card SPL, which
@@ -162,23 +153,16 @@ void startup()
   gdbstub_init();
 #endif
 
-#ifndef JAILHOUSE
   // Set up MMU and paging configuration
-#ifdef AWBM_PLATFORM_h616
+  //
   // From here on the caches and the page tables are live: a wrong mapping
   // hangs or aborts inside this call, so it must be announced first.
   boot_progress("mmu_init() (MMU + page tables on)");
-#endif
   mmu_init();
-#endif
 
-#ifndef JAILHOUSE
-  // Enble all GPIO
-#ifdef AWBM_PLATFORM_h616
+  // Enable all GPIO
   boot_progress("gpio_init()");
-#endif
   gpio_init();
-#endif
 
   // Configure the UART for debugging
   uart_print("Booting!\r\n");
@@ -197,9 +181,7 @@ void startup()
   gpio_irq_enable(PORTL, 3, 1);
   irq_enable(77);  // PORT L interrupt (R_PL_EINT)
 
-#ifndef JAILHOUSE	// XXX??
   dma_init();
-#endif
   h3_timer_init();
   h3_hs_timer_init();
 
@@ -224,18 +206,15 @@ void startup()
   dma_init();
 #endif
 
-#ifdef AWBM_PLATFORM_h616
   boot_progress("__libc_init_array() (C++ ctors)");
-#endif
   __libc_init_array();
 
   // Configure display; try HDMI/DVI first, fall back to analog if it fails to initialize
   // XXX: We have to init the display because the system timer
   // initialization uses it for calibration.
-#ifdef AWBM_PLATFORM_h616
-  // The output that comes up decides the tick source below (display vblank vs
-  // HSTIMER), so the result is reported; a hanging display controller then
-  // shows up as a missing "display_init()" line.
+  // The output that comes up decides the tick source below (display vblank on
+  // H616, HSTIMER on H3), so the result is reported; a hanging display
+  // controller then shows up as a missing "display_init()" line.
   int display_rc = display_init(NULL);
   boot_progress_rc("display_init()", display_rc);
   if (display_rc != 0) {
@@ -252,12 +231,6 @@ void startup()
     audio_hdmi_init();
 #endif
   }
-#else
-  if (display_init(NULL) != 0)
-    tve_init(TVE_NORM_NTSC);
-  else
-    audio_hdmi_init();
-#endif
 #ifdef AWBM_PLATFORM_h3
   irq_enable(127);	// DE (for writeback)
 #endif
@@ -274,32 +247,21 @@ void startup()
     boot_progress("tick source: display vblank (LCD0_IRQ)");
 #endif
 
-#ifdef AWBM_PLATFORM_h616
   // Calibration reads the display counter, so a display that never starts
   // makes this the hang to look for.
   boot_progress("sys_init_timer()");
-#endif
   sys_init_timer();
 
-#if !defined(JAILHOUSE) && defined(AWBM_PLATFORM_h3)
-  // USB
-  usb_init();
-
-  network_init();
-#endif
-
-// The USB host stack (OHCI on ports 1-3) and the network stack are brought
-// up here too; lwIP runs in its cooperative NO_SYS=1 mode and is driven by
-// emac_h616.c, which does its own clock / reset / pin setup. An application
-// starts the link with network_if_start() and calls network_task() from its
-// main loop, as on the H3.
-#if defined(AWBM_PLATFORM_h616) && !defined(JAILHOUSE)
+  // The USB host stack (H3: the OHCI ports it drives, H616: OHCI on ports
+  // 1-3) and the network stack are brought up here; on H616 lwIP runs in its
+  // cooperative NO_SYS=1 mode and is driven by emac_h616.c, which does its own
+  // clock / reset / pin setup. An application starts the link with
+  // network_if_start() and calls network_task() from its main loop, as on H3.
   boot_progress("usb_init()");
   usb_init();
 
   boot_progress("network_init()");
   network_init();
-#endif
 
 #ifdef AWBM_PLATFORM_h3
   h3_i2c_begin();
@@ -308,7 +270,6 @@ void startup()
 
   uart_print("Ready!\r\n");
 
-#ifndef JAILHOUSE
 #ifdef AWBM_PLATFORM_h616
   // BOARD-SPECIFIC (board.h): the SD socket's card-detect pin
   // (AWBM_BOARD_SDMMC_CD_PORT / _PIN, PF6). PF pins come up with mux 7 "IO
@@ -318,13 +279,10 @@ void startup()
 #else
   set_pin_mode(PORTF, 6, 0);  // SD CD pin
 #endif
-#endif
 
 //  __libc_init_array();
 
-#ifdef AWBM_PLATFORM_h616
   boot_progress("-> main()");
-#endif
   main(0, NULL);
   _reset();
 }

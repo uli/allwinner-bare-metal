@@ -8,7 +8,7 @@
 #include "mmu.h"
 #include "system.h"
 
-#if !defined(JAILHOUSE) && defined(AWBM_PLATFORM_h3)
+#ifdef AWBM_PLATFORM_h3
 #define DMA_BASE    0x1c02000
 #define DMA_REG(n)  (*(volatile uint32_t *)(DMA_BASE + (n)))
 #define DMA_STA_REG DMA_REG(0x30)
@@ -59,8 +59,8 @@ void dma_wait(int channel)
   while (DMA_STA_REG & (1 << channel)) {}
 }
 
-#endif	// !JAILHOUSE && AWBM_PLATFORM_h3
-#if !defined(JAILHOUSE) && defined(AWBM_PLATFORM_h616)
+#endif	// AWBM_PLATFORM_h3
+#ifdef AWBM_PLATFORM_h616
 
 // H616 DMA controller: 16 channels, same register layout and the same
 // 6-word descriptor as on H3; only the base address and the clock control
@@ -136,4 +136,4 @@ void dma_wait(int channel)
   while (DMA_STA_REG & (1 << channel)) {}
 }
 
-#endif	// !JAILHOUSE && AWBM_PLATFORM_h616
+#endif	// AWBM_PLATFORM_h616

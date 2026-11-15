@@ -32,11 +32,7 @@ static bool running = false;
  * Instead we use an SMC call - the application shouldn't be making monitor
  * calls.
  */
-#ifdef JAILHOUSE
-#define SMC_BKPT	0xef00002a
-#else
 #define SMC_BKPT	0xe161097a
-#endif
 
 struct bkpt {
 	uint32_t *addr;
@@ -702,9 +698,7 @@ extern int _libc_disable_stdout;
 
 void gdbstub_io_handler(struct arm_regs *regs)
 {
-#ifndef JAILHOUSE
 	_libc_disable_stdout = 1;
-#endif
 	do {
 		int c = gdbstub_getc();
 
@@ -730,20 +724,12 @@ void gdbstub_io_handler(struct arm_regs *regs)
 	} while (!running);
 }
 
-#ifdef JAILHOUSE
-extern void gdbstub_init_jh(void *stack_top);
-#else
 extern void init_monitor(void *stack_top);
-#endif
 
 #define MON_STACK_WORDS	1024
 unsigned long monitor_stack[MON_STACK_WORDS];
 
 void gdbstub_init(void)
 {
-#ifdef JAILHOUSE
-	gdbstub_init_jh(monitor_stack + MON_STACK_WORDS - 16);
-#else
 	init_monitor(monitor_stack + MON_STACK_WORDS - 16);
-#endif
 }

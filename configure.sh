@@ -6,7 +6,6 @@ test -n "$UBSAN" && UBSAN_FLAGS="-fsanitize=object-size -fsanitize=null -fsaniti
 test -n "$UBSAN_FULL" && UBSAN_FLAGS="-fsanitize=undefined -fno-sanitize=float-cast-overflow -fno-sanitize=pointer-overflow -fsanitize=vptr -fsanitize=bounds-strict"
 test "$GDBSTUB" == "on" && GDB=1 || GDB=0
 test "$LIBH3_MMC" == "off" && LIBH3_MMC=0 || LIBH3_MMC=1
-test -n "$JAILHOUSE" && JAILHOUSE=1 || JAILHOUSE=0
 test -n "$PLATFORM" && PLATFORM="$PLATFORM" || PLATFORM="h3"
 
 test -z "$OSDIR" && OSDIR=`pwd`
@@ -46,15 +45,7 @@ else
   LIBARM_LDFLAGS="-larm"
 fi
 
-test -z "$JAILHOUSE_SYSROOT" && JAILHOUSE_SYSROOT=../buildroot_jh/output/host/arm-buildroot-linux-gnueabihf/sysroot
-test -z "$JAILHOUSE_CROSS_COMPILE" && JAILHOUSE_CROSS_COMPILE=../buildroot_jh/output/host/bin/arm-buildroot-linux-gnueabihf-
-test -z "$JAILHOUSE_CC" && JAILHOUSE_CC=${JAILHOUSE_CROSS_COMPILE}gcc
-
-test "$JAILHOUSE" == 1 && JAILHOUSE_FLAGS="-DJAILHOUSE -DJAILHOUSE_SDL_HEADER=\\\"$JAILHOUSE_SYSROOT/usr/include/SDL2/SDL_events.h\\\""
-test "$JAILHOUSE" == 1 && LIBC_IO_FILES="libc_io_jh.c" || LIBC_IO_FILES="libc_io.c"
-if test "$JAILHOUSE" == 1; then
-  LINKER_LD="linker_jh.ld"
-elif test "$PLATFORM" == h616; then
+if test "$PLATFORM" == h616; then
   LINKER_LD="linker_h616.ld"
 else
   LINKER_LD="linker.ld"
@@ -98,7 +89,7 @@ else
   BOARD_SELECTED="built-in reference board (OrangePi Zero2, board.h)"
 fi
 
-OPT_FLAGS="$STACK_PROT_FLAGS $UBSAN_FLAGS $GDB_FLAGS $LIBH3_MMC_FLAGS $JAILHOUSE_FLAGS $BOARD_FLAGS -DAWBM_PLATFORM_${PLATFORM}"
+OPT_FLAGS="$STACK_PROT_FLAGS $UBSAN_FLAGS $GDB_FLAGS $LIBH3_MMC_FLAGS $BOARD_FLAGS -DAWBM_PLATFORM_${PLATFORM}"
 
 test -z "$MAKE" && MAKE=make
 
@@ -190,7 +181,7 @@ EOT
 # live in a library the SPL does not link. The link is -nostdlib and the
 # entry point is _start of h616_spl_head.S.
 # ---------------------------------------------------------------------------
-if test "$PLATFORM" == h616 && test "$JAILHOUSE" == 0; then
+if test "$PLATFORM" == h616; then
 SPL_SOURCES="h616_spl_head.S h616_spl.c h616_spl_sys.c h616_dram.c ports.c fatfs/mmc_sunxi.c"
 cat <<EOT >>build.ninja.common
 rule spl_cc
@@ -293,9 +284,9 @@ rm lwip.files
 SOURCES="boot.S startup.c uart.c ports.c mmu.c system.c display.c interrupts.c \
 	audio_hdmi.c audio_i2s.c exceptions.c cache.S display_filter.c \
 	dma.c rtc.c smp.c spinlock.c ubsan.c tve.c \
-	libc_common.c ${LIBC_IO_FILES}"
+	libc_common.c libc_io.c"
 
-test "$JAILHOUSE" == 1 || SOURCES="$SOURCES \
+SOURCES="$SOURCES \
 	network.c ${COREFILES} ${CORE4FILES} ${NETIFFILES} ${HTTPFILES} ${TFTPFILES} $LWIPDIR/api/err.c \
 	usb.c fs.c \
 	tinyusb/src/host/ohci/ohci1.c tinyusb/src/host/ohci/ohci2.c tinyusb/src/host/ohci/ohci3.c\
@@ -309,14 +300,11 @@ test "$JAILHOUSE" == 1 || SOURCES="$SOURCES \
 	fatfs/ff.c fatfs/ffunicode.c"
 
 test "$GDB" == 1 && SOURCES="$SOURCES gdb/tzvecs.S gdb/gdbstub.c gdb/string.c gdb/printk.c"
-test "$GDB" == 1 && test "$JAILHOUSE" == 1 && SOURCES="$SOURCES gdb/gdbstub_jh.c"
 
-if test "$JAILHOUSE" == 0; then
-  if test "$LIBH3_MMC" == 1; then
-    SOURCES="$SOURCES lib-h3/lib-hal/src/h3/sdcard/diskio.c"
-  else
-    SOURCES="$SOURCES fatfs/mmc_sunxi.c"
-  fi
+if test "$LIBH3_MMC" == 1; then
+  SOURCES="$SOURCES lib-h3/lib-hal/src/h3/sdcard/diskio.c"
+else
+  SOURCES="$SOURCES fatfs/mmc_sunxi.c"
 fi
 
 # The H616 build contains the framework core, the fatfs glue and the USB
@@ -331,9 +319,14 @@ fi
 #  - fatfs/mmc_sunxi.c is platform-aware (H616: SMHC0 at 0x04020000),
 #  - the fatfs disk_* entry points come from fs.c on both platforms
 #    (drives 0/1 -> mmc_disk_*, the USB drives -> usb_disk_*),
+#  - libc_common.c + libc_io.c are the framework's newlib backend and have to
+#    be in BOTH lists: libc_io.c provides __getreent() (one struct _reent per
+#    core), the fatfs *_r file syscalls and the sbrk glue (current_brk,
+#    max_brk, libc_set_heap), so dropping it leaves the H616 link with no libc
+#    at all - the H3 link does not notice, libh3.a/libarm.a provide syscalls,
 #  - gdb/tzvecs.S is an ARMv7 hyp-mode vector table (not available on
 #    Cortex-A53 in AArch32).
-if test "$PLATFORM" == h616 && test "$JAILHOUSE" == 0; then
+if test "$PLATFORM" == h616; then
   SOURCES="boot.S startup.c uart.c ports.c mmu.c system.c display.c interrupts.c \
       audio_hdmi.c audio_i2s.c exceptions.c cache.S display_filter.c \
       dma.c rtc.c smp.c spinlock.c ubsan.c tve.c emac_h616.c fs.c usb.c \
@@ -352,7 +345,7 @@ if test "$PLATFORM" == h616 && test "$JAILHOUSE" == 0; then
       tinyusb/lib/fatfs/diskio1.c tinyusb/lib/fatfs/diskio2.c \
       tinyusb/lib/fatfs/diskio3.c \
       fatfs/ff.c fatfs/ffunicode.c fatfs/mmc_sunxi.c \
-      libc_common.c ${LIBC_IO_FILES}"
+      libc_common.c libc_io.c"
 fi
 
 # ---------------------------------------------------------------------------
@@ -402,8 +395,7 @@ test "$PLATFORM" != h616 && lib_phony_targets=" lib-h3/lib-h3/lib_h3/libh3.a lib
 # H616: the SD-card boot stage is part of the default target as well - it is
 # built from this repository (unlike the prebuilt H3 $OSDIR/sunxi-spl.bin that
 # rule sdimg consumes), so "ninja" alone has to produce a flashable SPL.
-test "$PLATFORM" == h616 && test "$JAILHOUSE" == 0 \
-  && spl_phony_targets=" $OBJDIR/h616_spl.bin"
+test "$PLATFORM" == h616 && spl_phony_targets=" $OBJDIR/h616_spl.bin"
 
 cat <<EOT >build.ninja
 cflags = $COMPILER_CFLAGS
@@ -463,38 +455,6 @@ rule libarm
 
 build lib-h3/lib-h3/lib_h3/libh3.a: libh3
 build lib-h3/lib-arm/lib_h3/libarm.a: libarm
-
-EOT
-fi
-
-JH_VIDEO_RECORDER_SOURCES="h264enc/audio_in.c h264enc/h264enc.c h264enc/h264avi.c h264enc/main.c h264enc/ve.c"
-
-if test "$JAILHOUSE" == 1 ; then
-	cat <<EOT >>build.ninja
-rule jh_cc
-  depfile = \$out.d
-  command = $JAILHOUSE_CC -MD -MF \$out.d -DJAILHOUSE -DAWBM_PLATFORM_${PLATFORM} -Wall -W -c \$in -o \$out
-rule jh_link
-  command = $JAILHOUSE_CC -o \$out \$in \$jh_ldflags
-
-build libc_server.o: jh_cc libc_server.c
-build libc_server: jh_link libc_server.o
-build sdl_server.o: jh_cc sdl_server.c
-build sdl_server: jh_link sdl_server.o
-  jh_ldflags = -lSDL2
-build jailgdb.o: jh_cc jailgdb.c
-build jailgdb: jh_link jailgdb.o
-build init_comms.o: jh_cc init_comms.c
-build init_comms: jh_link init_comms.o
-EOT
-
-	for s in $JH_VIDEO_RECORDER_SOURCES ; do
-		echo "build ${s/.c/.o}: jh_cc $s" >>build.ninja
-	done
-
-	cat <<EOT >>build.ninja
-build video_recorder: jh_link ${JH_VIDEO_RECORDER_SOURCES//.c/.o}
-  jh_ldflags = -lasound
 
 EOT
 fi

@@ -178,7 +178,7 @@ uint32_t sys_mem_free(void)
 
 void sys_reset(void)
 {
-#ifdef AWBM_PLATFORM_h3	// XXX: "&& !JAILHOUSE"?
+#ifdef AWBM_PLATFORM_h3
   h3_watchdog_enable();
 #elif defined(AWBM_PLATFORM_h616)
   // watchdog (module base 0x03009000): reset the whole system, 0.5s timeout

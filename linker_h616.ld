@@ -1,7 +1,6 @@
 /* H616 bare metal: the app is loaded by u-boot (AArch64) and entered at
- * 0x49000000 through the aarch64_shim.S trampoline. Same layout the
- * Jailhouse variant uses; the uncached/DMA pool sits right behind it and
- * is mapped Non-cacheable by mmu.c.
+ * 0x49000000 through the aarch64_shim.S trampoline. The uncached/DMA pool
+ * sits right behind the image and is mapped Non-cacheable by mmu.c.
  */
 SECTIONS
 {

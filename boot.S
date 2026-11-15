@@ -132,16 +132,10 @@ ISB
 
 MRC p15, 0, r0, c0, c0, 5
 and r0, r0, #3
-#ifdef JAILHOUSE
-CMP r0, #1
-#else
 CMP r0, #0
-#endif
 BNE start_secondary
 
-#ifdef JAILHOUSE
-mov sp, #0xf000
-#elif defined(AWBM_PLATFORM_h616)
+#ifdef AWBM_PLATFORM_h616
 // H616: top of SRAM A1 (0x00020000-0x00027fff), i.e. 0x27f00. The H3 address
 // 0xc000 is inside the read-only BROM on H616, and 0x27f00 is not a valid
 // A32 immediate - "mov sp, #0x2000; add sp, sp, #0x7f00" yields 0x9f00, which
