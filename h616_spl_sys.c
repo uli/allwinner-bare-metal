@@ -11,7 +11,7 @@
 #include "h616_spl.h"
 
 #include "board.h"
-#include "ccu.h"
+#include "h616_spl_ccu.h"  // ccu.h, in the SPL's plain-address spelling
 #include "ports.h"
 #include "util.h"
 
@@ -56,8 +56,10 @@ void spl_uart_init(void) {
 
   // Module clock: UART_BGR_REG (manual 3.3.5.90) bit16 = reset de-assert,
   // bit0 = gating. Both, because reading a gated Allwinner block stalls the
-  // bus and spl_putc() reads LSR.
-  UART_BGR_REG |= BIT(16) | BIT(0);
+  // bus and spl_putc() reads LSR. Written through the accessors, not with the
+  // register macro as an lvalue: h616_spl_ccu.h gives this translation unit
+  // the plain-address spelling of the ccu.h registers.
+  wr32(UART_BGR_REG, rd32(UART_BGR_REG) | BIT(16) | BIT(0));
 
   // 115200 8N1 from 24 MHz: divisor 24e6 / (16 * 115200) = 13
   // (AWBM_BOARD_UART_DIVISOR), programmed behind DLAB.
@@ -185,6 +187,32 @@ void udelay(uint32_t d) {
 static int wdt_armed;
 
 void spl_wdt_guard(void) {
+  // Open the clock gate and de-assert the reset of the register file the three
+  // watchdog registers live in, BEFORE the first read.
+  //
+  // WDOG_CTRL/CFG/MODE are offsets 0x00b0/0x00b4/0x00b8 of the module whose
+  // base the manual's 3.6.5 register list gives as "Timer 0x03009000" - the
+  // same register file as TMR0/TMR1, i.e. the HSTIMER block. HSTIMER_BGR_REG
+  // (manual 3.3.5.65, CCU + 0x73c) gates and resets it, and its Default Value
+  // is 0x0000_0000 = HSTIMER_GATING bit0 "0: Mask" and HSTIMER_RST bit16
+  // "0: Assert". The BROM leaves that register at its reset value, and reading
+  // a gated / held-in-reset Allwinner block stalls the AHB - so the read of
+  // WDOG_MODE_REG below, the SPL's FIRST access to this block, is enough to
+  // stop the boot with no further output at all.
+  //
+  // No known-good chain proves the read is safe: u-boot compiles
+  // mach-sunxi/timer.c only for a non-ARM64 CPU ("ifndef CONFIG_ARM64" in
+  // arch/arm/mach-sunxi/Makefile) and its sun50i-h616 SPL is an ARM64 build
+  // that uses the architected timer, so it never touches 0x03009000; mainline
+  // has no H616 timer node at all and its sunxi_wdt only writes the block,
+  // which is driven by the gate/reset pair this SoC's clock driver names
+  // (linux-6.1.55/drivers/clk/sunxi-ng/ccu-sun50i-h616.c: bus_hstimer_clk at
+  // 0x73c BIT(0), RST_BUS_HSTIMER at 0x73c BIT(16)). Opening both is a no-op
+  // when an earlier stage already did it. Accessors, not an lvalue: see the
+  // UART_BGR_REG site above (h616_spl_ccu.h, address spelling).
+  wr32(HSTIMER_BGR_REG, rd32(HSTIMER_BGR_REG) | BIT(16) | BIT(0));
+  udelay(1); // let the block come out of reset before its registers are read
+
   if ((rd32(WDOG_MODE_REG) & WDOG_MODE_EN) == 0)
     return;
 

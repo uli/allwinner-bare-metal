@@ -218,6 +218,17 @@ int sys_wdt_armed;
 
 void sys_wdt_guard(void)
 {
+  // Open the gate + reset of the register file the watchdog lives in before
+  // the first read, exactly as h616_hs_timer_init() does for the timer half of
+  // the same block: WDOG_CTRL/CFG/MODE (0x030090b0/b4/b8) are part of the
+  // "Timer 0x03009000" module of the manual's 3.6.5 register list, and
+  // HSTIMER_BGR_REG (manual 3.3.5.65) resets to 0 = clock Masked, reset
+  // Asserted. A read of a gated Allwinner block stalls the bus. On the SD path
+  // the SPL already opened it; on the U-Boot + shim path (which runs no SPL of
+  // ours) this is the first access, and sys_reset()'s arming needs the block
+  // clocked for its counter to run at all.
+  HSTIMER_BGR_REG |= BIT(16) | BIT(0);
+
   if ((WDOG_MODE_REG & WDOG_MODE_EN) == 0)
     return;
 

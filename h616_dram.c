@@ -36,7 +36,7 @@
 #include "h616_dram.h"
 #include "h616_spl.h"
 
-#include "ccu.h"
+#include "h616_spl_ccu.h"  // ccu.h, in the SPL's plain-address spelling
 #include "system.h"
 #include "util.h"
 
@@ -1517,7 +1517,12 @@ static bool mctl_ctrl_init(const struct dram_para* para,
             MSTR_DEVICETYPE_DDR3 | MSTR_2TMODE;
 #endif
   reg_val |= config->bus_full_width ? MSTR_BUSWIDTH_FULL : MSTR_BUSWIDTH_HALF;
-  wr32(BIT(31) | BIT(30) | reg_val, &MCTL->mstr);
+  // u-boot writes this as writel(BIT(31) | BIT(30) | reg_val, &mctl_ctl->mstr)
+  // - u-boot's writel takes (value, address), this file's wr32 takes
+  // (address, value). Bits 31:30 are part of the VALUE u-boot writes (the
+  // undocumented top pair of the master register), and the address of
+  // MCTL->mstr is not a value that belongs in it.
+  wr32(&MCTL->mstr, BIT(31) | BIT(30) | reg_val);
 
   // ODT: which rank terminates which (0x0201 = rank 0 terminates rank 0, ...).
   wr32(&MCTL->odtmap, config->ranks == 2 ? 0x0303 : 0x0201);
@@ -1532,7 +1537,10 @@ static bool mctl_ctrl_init(const struct dram_para* para,
   wr32(&MCTL->unk_0x3240, reg_val);
   wr32(&MCTL->unk_0x4240, reg_val);
 
-  wr32(BIT(31), &MCTL_COM->cr);
+  // u-boot's writel(BIT(31), &mctl_com->cr) - (value, address) there, so the
+  // pair is (address, value) here, as everywhere in this file: BIT(31) of the
+  // MBUS/common control register enables it.
+  wr32(&MCTL_COM->cr, BIT(31));
 
   mctl_set_addrmap(config);
 

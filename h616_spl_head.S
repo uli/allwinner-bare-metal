@@ -101,10 +101,102 @@ _start:
   addlo r0, r0, #4
   blo 2b
 
+  // Install the SPL's exception vectors (see the table below): the vector base
+  // of a core out of reset is 0, and on H616 0x0 is the read-only BROM, so an
+  // exception in the SPL would otherwise execute BROM code with no diagnostic.
+  ldr r0, =spl_vectors
+  mcr p15, 0, r0, c12, c0, 0 // VBAR_EL3, the AArch32 encoding boot.S uses
+  isb
+
   bl spl_main
   // spl_main() and spl_enter_el1_svc() never return; if the stack, the link
   // or the load went wrong, this is the visible end of the boot.
 1: b 1b
+  .ltorg
+
+// ---------------------------------------------------------------------------
+// Exception vectors for the whole SPL, and VBAR.
+//
+// Without a VBAR of its own, an exception taken in the SPL would vector to 0x0,
+// the read-only BROM: a data abort, an undefined instruction or a prefetch abort
+// in the first stage is then indistinguishable from a hung board, which is
+// exactly what a bring-up must not have to guess about (the SPL touches
+// register files whose gates the BROM leaves closed - the Timer block's
+// HSTIMER_BGR_REG resets to 0 = masked + held in reset, manual 3.3.5.65 - and
+// a clock source that has to lock). With a table of its own the SPL names the
+// exception and prints the ELR it came from, and then parks.
+//
+// Exceptions taken at AArch32 EL3 are taken at EL3 (the same mode, so SP
+// stays the SRAM A1 stack of _start and no mode stack is needed), and the
+// faulting PC is in ELR_EL3, which is what the report prints. ELR_EL3 is a
+// 64-bit special-purpose register (DDI 0487 C5.2.7), so from AArch32 it is
+// reached with MRRC/MCRR at op1 = 6, CRm = c13 (Rt = bits[31:0], Rt2 = the
+// RES0 high half): the 32-bit encoding "MRC/MCR p15, 6, Rt, c13, c0, 1" is
+// undefined and, taken inside the report, turns one fault into an endless
+// "undefined instruction" flood. SPSR_EL3 by contrast is a 32-bit banked
+// register (the Monitor mode SPSR) and does have a 32-bit accessor,
+// MRC/MCR p15, 6, Rt, c4, c2, 0.
+// ---------------------------------------------------------------------------
+  .align 5 // VBAR implements bits [31:5] (boot.S: the same requirement)
+  .global spl_vectors
+spl_vectors:
+  b .                     // 0x00 reset: never taken, the BROM enters at _start
+  b spl_exc_undef         // 0x04 undefined instruction
+  b spl_exc_pabort        // 0x08 prefetch abort
+  b spl_exc_other         // 0x0c SVC: the SPL contains no SWI instruction
+  b spl_exc_dabort        // 0x10 data abort
+  b spl_exc_other         // 0x14 not used
+  b spl_exc_other         // 0x18 IRQ: masked at EL3 (CPSR.I), so a stray is a bug
+  b spl_exc_other         // 0x1c FIQ: masked in the same way
+
+  .align 2
+spl_exc_undef:
+  ldr r0, =1f
+  b spl_exc_report
+spl_exc_pabort:
+  ldr r0, =2f
+  b spl_exc_report
+spl_exc_dabort:
+  ldr r0, =3f
+  b spl_exc_report
+spl_exc_other:
+  ldr r0, =4f
+  // Fall through.
+
+// Prints "<message>, ELR 0x<...> SPSR 0x<...>" and parks the core. With the
+// console knob of the board file off, spl_puts()/spl_puthex() are not linked
+// at all, so the report is compiled away and only the park stays.
+spl_exc_report:
+#if AWBM_BOARD_SPL_DEBUG
+  bl spl_puts
+  ldr r0, =5f
+  bl spl_puts
+  mrrc p15, 6, r0, r1, c13 // ELR_EL3 (64-bit): r0 = bits[31:0] = the faulting PC
+  bl spl_puthex
+  ldr r0, =6f
+  bl spl_puts
+  mrc p15, 6, r0, c4, c2, 0 // SPSR_EL3: the SPSR the exception left
+  bl spl_puthex
+  ldr r0, =7f
+  bl spl_puts
+#endif
+  // Park, like spl_fatal() does. If an earlier stage armed the watchdog and
+  // spl_wdt_guard() gave it the 16s interval, feeding stops here and the board
+  // resets - the sane end for a first stage that cannot make progress.
+  .global spl_exc_park
+spl_exc_park:
+  wfi
+  b spl_exc_park
+
+1:  .asciz "\r\nSPL: exception: undefined instruction"
+2:  .asciz "\r\nSPL: exception: prefetch abort"
+3:  .asciz "\r\nSPL: exception: data abort"
+4:  .asciz "\r\nSPL: exception: unexpected SVC/IRQ/FIQ"
+5:  .asciz ", ELR 0x"
+6:  .asciz " SPSR 0x"
+7:  .asciz "\r\n"
+  // The pool of the ldr = above. It sits behind the endless park loop, so no
+  // control flow can run into the words.
   .ltorg
 
 // ---------------------------------------------------------------------------
@@ -137,7 +229,12 @@ spl_enter_el1_svc:
 
   mov r1, #0x1d3 // SPSR: EL1h (mode SVC, M[4] set), IRQ and FIQ masked
   mcr p15, 6, r1, c4, c2, 0 // SPSR_EL3
-  mcr p15, 6, r0, c13, c0, 1 // ELR_EL3 = entry
+  // ELR_EL3 is 64-bit, so MCRR writes it: Rt = bits[31:0] = entry, Rt2 = the
+  // RES0 high half. The 32-bit "MCR p15, 6, Rt, c13, c0, 1" encoding is
+  // undefined and would take an exception on the instruction right before the
+  // hand-off, which is the last thing the SPL does.
+  mov r2, #0
+  mcrr p15, 6, r0, r2, c13 // ELR_EL3 = entry
   isb
   eret
   .size spl_enter_el1_svc, . - spl_enter_el1_svc

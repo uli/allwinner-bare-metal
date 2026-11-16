@@ -527,7 +527,14 @@ _smp_trampoline_a32:
 	// AArch64 form could not express, which made it resolve to a section
 	// offset.
 	ldr	r0, .Lsmp_sec_entry
-	mcr	p15, 6, r0, c13, c0, 1
+	// ELR_EL3 is a 64-bit special-purpose register (DDI 0487 C5.2.7), so
+	// AArch32 writes it with MCRR: Rt = bits[31:0], Rt2 = the RES0 high
+	// half. The 32-bit "MCR p15, 6, Rt, c13, c0, 1" encoding is undefined,
+	// and an undefined-instruction exception here (at EL3, with the SPL
+	// vector table installed by the primary core's first stage) is what a
+	// secondary core that never reaches start_secondary looks like.
+	mov	r1, #0
+	mcrr	p15, 6, r0, r1, c13
 	// start_secondary expects the core ID in r0 (the AArch32 argument
 	// register), so MPIDR[1:0] is read again here (the marker above
 	// clobbered r0).

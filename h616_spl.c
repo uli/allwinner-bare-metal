@@ -24,7 +24,7 @@
 #include "h616_spl.h"
 
 #include "board.h"
-#include "ccu.h"
+#include "h616_spl_ccu.h"  // ccu.h, in the SPL's plain-address spelling
 #include "h616_dram.h"
 #include "ports.h" // gpio_init(): the AHB1/PIO clock gates
 #include "system.h" // udelay()
@@ -107,8 +107,13 @@ static uint32_t header_u32(const struct uimage_header* h, uint32_t off) {
 
 // PRCM (the "display CCU" block at 0x07010000, manual 3.4; u-boot
 // arch/arm/include/asm/arch-sunxi/prcm_sun50i.h).
-#define PRCM_SYS_PWROFF_GATING_REG MEM(H616_PRCM_BASE + 0x250)
-#define PRCM_RES_CAL_CTRL_REG MEM(H616_PRCM_BASE + 0x310)
+// Plain *addresses*: the accesses below go through rd32()/wr32()/
+// setbits_le32(), which already dereference. Spelling these out with util.h's
+// MEM() would dereference the register value and use *that* as an address -
+// a data abort on the first setbits_le32(). Same convention as h616_dram.c's
+// PRCM_* macros.
+#define PRCM_SYS_PWROFF_GATING_REG (H616_PRCM_BASE + 0x250)
+#define PRCM_RES_CAL_CTRL_REG      (H616_PRCM_BASE + 0x310)
 
 // PLL_CPUX constraints: factor N is taken from the 24 MHz oscillator
 // (manual 3.3.5.1), and below 288 MHz the PLL needs factor P, which u-boot's
@@ -392,9 +397,16 @@ void spl_main(void) {
   // documented as R/W1S (manual 3.6.6.13), while the DRAM init and the SD
   // load below together can run for seconds - longer than the 0.5s default
   // interval. Disarm it first; if it cannot be disarmed, spl_wdt_feed() keeps
-  // it happy at every stage boundary from here on.
+  // it happy at every stage boundary from here on. Announced first: this is
+  // the SPL's first access to the Timer block, whose gate/reset the BROM
+  // leaves closed, so a stop here has to name itself (3.5).
+  spl_puts("[ SPL ] watchdog: opening the Timer block, reading its state\r\n");
   spl_wdt_guard();
 
+  // Announce BEFORE running it: setup_clocks() writes PRCM, two PLLs and the
+  // bus clocks, and a stop inside it must name itself instead of leaving the
+  // banner as the last line. The achieved values follow after it.
+  spl_puts("[ SPL ] clocks: PLL_CPUX, PLL_PERIPH0, AHB/APB, MBUS\r\n");
   setup_clocks();
   spl_puts("[ SPL ] clocks: CPU ");
   spl_putdec(AWBM_BOARD_SPL_CPU_FREQ_MHZ);
