@@ -2,10 +2,15 @@
 //
 // The vendor BROM (AArch32 at EL3) loads the first
 // 32 KiB of SD-card sector AWBM_BOARD_SPL_SD_SECTOR into SRAM A1 at
-// AWBM_BOARD_SPL_LOAD_ADDR, checks that the first 8 bytes contain the "eGON"
-// / "BT0" magic and jumps to the image's first instruction - which therefore
-// has to be a branch over the head (u-boot/include/sunxi_image.h,
-// u-boot/board/sunxi/README.sunxi64).
+// AWBM_BOARD_SPL_LOAD_ADDR, checks the head it finds there - the 8 magic bytes
+// at 0x04 (BOOT0_MAGIC "eGON.BT0", NOT the first 8 bytes: 0x00..0x03 is the
+// branch) and the check_sum - and jumps to the image's first instruction,
+// which therefore has to be a branch over the head
+// (u-boot/include/sunxi_image.h, u-boot/board/sunxi/README.sunxi64).
+// A head that fails either check makes the BROM leave the SD slot and try the
+// next boot device (MMC2, SPI NOR, then the USB FEL loop, README.sunxi64
+// lines 111-123), i.e. a board that prints nothing at all - the build has to
+// guarantee the head, and mksunxihead.py's verify() is where it does.
 //
 // This file is assembled by the spl_cc rule (so the C preprocessor runs), is
 // linked first by linker_h616_spl.ld at AWBM_BOARD_SPL_LOAD_ADDR, and ends up

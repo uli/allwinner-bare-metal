@@ -380,8 +380,12 @@ void spl_main(void) {
   gpio_init();
 
   spl_uart_init();
-  spl_puts("\r\n[ SPL ] " AWBM_BOARD_NAME " (Allwinner H616), SD-card boot, "
-           "AArch32 EL3\r\n");
+  // AWBM_BOARD_NAME already names the SoC, because it is the board's identity
+  // ("OrangePi Zero2 (Allwinner H616)", "OrangePi Zero 3 (Allwinner H618)",
+  // "X96Q TV box (Allwinner H313)"), so the banner must not append one: on the
+  // Zero 2W, the Zero 3 and the X96Q that printed the WRONG chip on the very
+  // line a bring-up starts from.
+  spl_puts("\r\n[ SPL ] " AWBM_BOARD_NAME ", SD-card boot, AArch32 EL3\r\n");
 
   // A watchdog that an earlier stage armed resets the whole system (CFG
   // defaults to "to whole system", manual 3.6.6.12) and its enable bit is
