@@ -240,6 +240,26 @@
 #ifndef AWBM_BOARD_HAS_EMAC
 #define AWBM_BOARD_HAS_EMAC 1
 #endif
+// The highest CPU clock (MHz) the framework may run the cores at. PLL_CPUX
+// electrically reaches 1.8 GHz on this SoC (manual table 3-2), but a clock is
+// only allowed together with the core voltage that buys it:
+// sun50i-h616-cpu-opp.dtsi asks for 820 mV for 480 and 600 MHz, 860 mV for
+// 792, 900 mV for 1008, 960 mV for 1200 and 1120 mV from 1344 up, and this
+// framework drives NO PMIC (no RSB/TWI driver, so the AXP305/AXP313 rail
+// stays at the voltage the boot loader left on it). The default is the
+// frequency the SPL already switched to - AWBM_BOARD_APP_CPU_FREQ_MHZ, or
+// AWBM_BOARD_SPL_CPU_FREQ_MHZ when that is 0 - i.e. the framework may select
+// any clock the boot loader was configured for and no higher. A board whose
+// CPU rail is known to be stronger may name a value of its own, up to 1800.
+// This is the ceiling sys_set_cpu_multiplier() (system.c) clamps to, and
+// BOARD-SPECIFIC because it is a property of the core supply, not of the SoC.
+#ifndef AWBM_BOARD_CPU_FREQ_MAX_MHZ
+#if AWBM_BOARD_APP_CPU_FREQ_MHZ != 0
+#define AWBM_BOARD_CPU_FREQ_MAX_MHZ AWBM_BOARD_APP_CPU_FREQ_MHZ
+#else
+#define AWBM_BOARD_CPU_FREQ_MAX_MHZ AWBM_BOARD_SPL_CPU_FREQ_MHZ
+#endif
+#endif
 #endif  // AWBM_PLATFORM_h616
 #ifdef AWBM_PLATFORM_h3
 // The H3 values of the shared knobs - the console UART base address and

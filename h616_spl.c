@@ -93,12 +93,14 @@ static uint32_t header_u32(const struct uimage_header* h, uint32_t off) {
 //
 // Frequencies: CPU PLL to AWBM_BOARD_SPL_CPU_FREQ_MHZ (408 MHz, u-boot
 // clock_init_safe()), PLL_PERIPH0 (u-boot's "PLL6") to the register value of
-// the SoC (600 MHz), then the bus clocks. The framework never changes the CPU
-// frequency, so the SPL raises it a second time, to
-// AWBM_BOARD_APP_CPU_FREQ_MHZ, right before it enters the application - the
-// same split u-boot uses, clock_init_safe() at 408 MHz early in the SPL and
-// clock_set_pll1(get_board_sys_clk()) only at the end of its board init.
-// Booting at the lower frequency is the safer choice for a first stage.
+// the SoC (600 MHz), then the bus clocks. The SPL raises the CPU clock a
+// second time, to AWBM_BOARD_APP_CPU_FREQ_MHZ, right before it enters the
+// application - the same split u-boot uses, clock_init_safe() at 408 MHz
+// early in the SPL and clock_set_pll1(get_board_sys_clk()) only at the end of
+// its board init. Booting at the lower frequency is the safer choice for a
+// first stage, and the application may move the clock further at run time
+// with sys_set_cpu_multiplier() (system.c, which runs this same sequence of
+// manual 3.3.3.1).
 // APB2 (the console UART) deliberately stays on the 24 MHz oscillator, so the
 // SPL's divisor and the framework's are the same value.
 // ---------------------------------------------------------------------------
@@ -109,7 +111,7 @@ static uint32_t header_u32(const struct uimage_header* h, uint32_t off) {
 #define PRCM_RES_CAL_CTRL_REG MEM(H616_PRCM_BASE + 0x310)
 
 // PLL_CPUX constraints: factor N is taken from the 24 MHz oscillator
-// (manual 3.3.5.3), and below 288 MHz the PLL needs factor P, which u-boot's
+// (manual 3.3.5.1), and below 288 MHz the PLL needs factor P, which u-boot's
 // clock_set_pll1() also refuses to program ("Do not support clocks < 288MHz as
 // they need factor P", arch/arm/mach-sunxi/clock_sun50i_h6.c). set_cpu_pll()
 // implements the N-only path, so the two board.h frequencies are checked at
@@ -136,8 +138,9 @@ static void set_cpu_pll(uint32_t megahertz) {
   const uint32_t n = megahertz / 24; // 24 MHz oscillator, factor N (min 12)
   uint32_t val;
 
-  // Manual 3.3.5.3 (PLL_CPUX_CTRL_REG): 31 EN, 28 LOCK, 15:8 N = value+1,
-  // "M is only used for backdoor testing" (so M stays 0), P = /1.
+  // Manual 3.3.5.1 (PLL_CPUX_CTRL_REG): 31 EN, 28 LOCK, 15:8 N = value+1,
+  // 17:16 the output divider P (left at /1), "M is only used for backdoor
+  // testing" (so M stays 0).
   // Switch the CPU clock to the oscillator first, so the core never runs on
   // an unlocked PLL (u-boot clock_h6_set_cpu_pll()).
   clrsetbits_le32(CCU_H616_CPU_AXI_CFG_REG, CCU_H616_CPU_AXI_MUX_MASK,
@@ -345,8 +348,8 @@ static void load_and_start(uint32_t dram_size) {
   spl_puts(", leaving EL3 for AArch32 EL1 (SVC)\r\n");
 
 #if AWBM_SPL_RAISES_APP_CPU_FREQ
-  // The clock the application inherits, because the framework never changes
-  // the CPU frequency: raise it here, at the very end, so that the whole boot
+  // The clock the application starts on: raise it here, at the very end, so
+  // that the whole boot
   // (DRAM training, the SD reads) stays on the conservative SPL frequency and
   // only the application runs at the frequency that depends on the core rail
   // (AWBM_BOARD_APP_CPU_FREQ_MHZ, the board file's section 7b).

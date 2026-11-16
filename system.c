@@ -5,6 +5,11 @@
 #include "uart.h"
 #include "util.h"
 
+#ifdef AWBM_PLATFORM_h616
+#include "board.h"    // AWBM_BOARD_CPU_FREQ_MAX_MHZ, the core-rail ceiling
+#include "spinlock.h" // sys_set_cpu_multiplier(): one PLL feeds four cores
+#endif
+
 #ifdef AWBM_PLATFORM_h3
 #include <h3_watchdog.h>
 
@@ -267,8 +272,161 @@ void sys_set_cpu_multiplier(int factor)
 
   PLL_CPUX_CTRL = (PLL_CPUX_CTRL & ~(PLL_CPUX_FACTOR_K_MASK | PLL_CPUX_FACTOR_N_MASK)) |
     (factor_n << PLL_CPUX_FACTOR_N_SHIFT) | (factor_k << PLL_CPUX_FACTOR_K_SHIFT);
+#elif defined(AWBM_PLATFORM_h616)
+  // ---- the CPU clock at run time ------------------------------------------
+  //
+  // "factor" is the multiplier of the 24 MHz oscillator on both SoCs, so the
+  // clock this selects is factor * 24 MHz, which here is exactly PLL_CPUX's
+  // factor N at P = /1 (manual 3.3.5.1: "PLL_CPUX = 24 MHz*N/P").
+  //
+  // PLL_CPUX is this SoC's only run-time-adjustable PLL: manual 3.3.3.1
+  // ("The CPU PLL supports dynamic frequency configuration (modify the value
+  // of N). The CPU should first switch to a lower intermediate frequency and
+  // then adjust to the target frequency when switching the frequency"), and
+  // 3.3.3.4 keeps every other PLL to a stop / configure / restart cycle -
+  // which is why the audio, video and DRAM clocks of this framework stay
+  // fixed. The five steps of 3.3.3.1 are what this function runs, and they
+  // are the sequence this repository's own SPL runs before it enters the
+  // application (h616_spl.c set_cpu_pll(), whose u-boot citations are
+  // recorded there):
+  //   (1) switch the CPU clock source away from PLL_CPUX,
+  //   (2) write the new N,
+  //   (3) write Lock Enable 0 and then 1,
+  //   (4) wait for Lock (bit28),
+  //   (5) switch the CPU clock source back to PLL_CPUX.
+  // Nobody else in the tree moves the CPU clock at run time: mainline hands
+  // it to the firmware (the cpus nodes of sun50i-h616.dtsi say
+  // "enable-method = \"psci\"") and u-boot programs it once, in its SPL, so
+  // the two sources of this sequence are the manual's five steps and the SPL.
+  //
+  // The bounds are those of the N-only path at P = /1:
+  //   N >= 12  - manual 3.3.5.1 ("PLL_FACTOR_N shall be more than or equal
+  //              to 11") and table 3-2, whose stable range for 24*N/1 starts
+  //              at 288 MHz = 24*12,
+  //   N <= 75  - 1.8 GHz, the top of table 3-2's operating range,
+  //   and the board's ceiling AWBM_BOARD_CPU_FREQ_MAX_MHZ, because this
+  //   framework drives no PMIC and so cannot raise the core rail that a
+  //   higher clock needs (the OPP voltages, see board.h).
+  // A request outside the range is clamped and the achieved clock is
+  // printed, which is how the H3 branch above handles its MIN/MAX too.
+  //
+  // Clocks below 288 MHz (factor < 12) are deliberately NOT reachable: they
+  // need PLL_CPUX's output divider P (ccu.h CCU_H616_PLL_CPUX_DIVP), a field
+  // nothing in the tree writes (Linux's ccu-sun50i-h616.c models PLL_CPUX as
+  // a pure multiplier, and u-boot's clock_set_pll1() refuses the same range
+  // - "Do not support clocks < 288MHz as they need factor P"). SYS_CPU_
+  // MULTIPLIER_MIN = 1 is an H3 number: the H3 PLL is 24 MHz*N*K/(M*P)
+  // (datasheet 4.3.5.1) and reaches 24 MHz*1/1/1, which this SoC's PLL does
+  // not.
+  //
+  // What moving the clock does not disturb: PLL_CPUX feeds CPUX_AXI_CFG_REG
+  // only, so the DRAM, MBUS, AHB1/2/3, APB1/APB2 clocks and the arch timer
+  // (whose source is the 24 MHz oscillator, sys_init_timer()) keep their
+  // rate, and sys_get_usec() / sys_get_msec() stay correct. The CPU's own
+  // AXI and APB clocks are dividers of the same source (ccu.h 3.3.5.45) and
+  // follow it; the framework leaves those factors at the loader's 0x301,
+  // which is what u-boot's clock_set_pll1() writes at 1 GHz and above as
+  // well. udelay() is a NOP loop, so it over-delays after a clock *decrease*
+  // and never under-delays.
+  static spinlock_t cpux_lock;
+  // One PLL for all four A53 cores: the clock of every core moves with this
+  // call, and a second core entering the sequence while the first is between
+  // steps (1) and (5) would write PLL_CPUX in the middle of a relock. The
+  // lock serialises the callers; it is an ordinary int lock (spinlock.c),
+  // and the sequence is microseconds long.
+  spin_lock(&cpux_lock);
+
+  const uint32_t n_min = 12;
+  uint32_t n_max = AWBM_BOARD_CPU_FREQ_MAX_MHZ / 24;
+  if (n_max > 1800 / 24)
+    n_max = 1800 / 24; // manual table 3-2
+  if (n_max < n_min)
+    n_max = n_min; // a board ceiling below 288 MHz is a board bug: keep the
+                   // single clock the PLL is guaranteed to make
+
+  int32_t n = factor;
+  int clamped = 0;
+  if (n < (int32_t)n_min) {
+    n = n_min;
+    clamped = 1;
+  }
+  if (n > (int32_t)n_max) {
+    n = n_max;
+    clamped = 1;
+  }
+
+  const uint32_t ctrl_old = CCU_H616_PLL_CPUX_CTRL_REG;
+  const uint32_t axi = CCU_H616_CPU_AXI_CFG_REG;
+
+  // Step (1). Manual 3.3.3.1 names PLL_PERI0(1X) as the intermediate source,
+  // and the SPL always has that PLL up (CCU_H616_PLL_PERIPH0_VALUE, with EN
+  // and OUTPUT_ENABLE, 600 MHz). Falling back to the 24 MHz oscillator is
+  // u-boot's clock_h6_set_cpu_pll() ("Switch the CPU clock to the oscillator
+  // first, so the core never runs on an unlocked PLL") and is what a board
+  // whose SPL left PLL_PERI0 down needs. The mux is 3 bits wide (ccu.h).
+  const uint32_t periph0 = CCU_H616_PLL_PERIPH0_CTRL_REG;
+  const uint32_t intermediate =
+    (periph0 & (CCU_H616_PLL_ENABLE | CCU_H616_PLL_OUTPUT_ENABLE)) ==
+        (CCU_H616_PLL_ENABLE | CCU_H616_PLL_OUTPUT_ENABLE)
+      ? CCU_H616_CPU_AXI_MUX_PLL_PERI0_1X
+      : CCU_H616_CPU_AXI_MUX_OSC24M;
+  CCU_H616_CPU_AXI_CFG_REG =
+    (axi & ~CCU_H616_CPU_AXI_MUX_MASK) | intermediate;
+
+  // Steps (2) and (3). Clearing LOCK_ENABLE together with writing N is what
+  // makes the following 0 -> 1 write the "write 0 and then 1" of step (3);
+  // closing PLL_OUTPUT_ENABLE for the duration is manual 3.3.3.4's step (2)
+  // and what u-boot's clock_set_pll() and the SPL do. EN keeps the state it
+  // has (3.3.3.4 (1): "At present, the PLL should be enabled"), the M field
+  // is the documented "only for testing" one and stays, and P stays /1.
+  uint32_t ctrl = ctrl_old;
+  ctrl &= ~(CCU_H616_PLL_LOCK_ENABLE | CCU_H616_PLL_OUTPUT_ENABLE |
+            CCU_H616_PLL_FACTOR_N_MASK);
+  ctrl |= CCU_H616_PLL_FACTOR_N(n);
+  CCU_H616_PLL_CPUX_CTRL_REG = ctrl;
+  CCU_H616_PLL_CPUX_CTRL_REG = ctrl | CCU_H616_PLL_LOCK_ENABLE;
+
+  // Step (4). Table 3-2 gives 1.5 ms as the Lock Time, and the loop below is
+  // a bounded spin of a few cycles per read, so it is orders of magnitude
+  // above that. It is bounded on purpose: the SPL's version of this loop
+  // calls spl_fatal() if the PLL never locks, and an application has no
+  // loader to fall back to. sys_get_usec() is not an option for a deadline
+  // here, its divisor is only valid after sys_init_timer() (before it the
+  // division is a division by zero).
+  int locked = 0;
+  for (uint32_t i = 0; i < 4000000u; i++)
+    if (CCU_H616_PLL_CPUX_CTRL_REG & CCU_H616_PLL_LOCK) {
+      locked = 1;
+      break;
+    }
+
+  if (locked) {
+    // 3.3.3.5 (5): "Delay 20us, the PLL can be used", then step (5).
+    CCU_H616_PLL_CPUX_CTRL_REG = ctrl | CCU_H616_PLL_LOCK_ENABLE |
+                                 CCU_H616_PLL_OUTPUT_ENABLE;
+    udelay(20);
+    CCU_H616_CPU_AXI_CFG_REG = (axi & ~CCU_H616_CPU_AXI_MUX_MASK) |
+                               CCU_H616_CPU_AXI_MUX_PLL_CPUX;
+  } else {
+    // The PLL did not lock. Put the old factors back - through the same
+    // LOCK_ENABLE edge - and hand the core back the clock and the source it
+    // had, so a failed request changes nothing the caller can see except the
+    // message below. The mux stays on the intermediate source until the old
+    // settings report LOCK again.
+    CCU_H616_PLL_CPUX_CTRL_REG = ctrl_old;
+    for (uint32_t i = 0; i < 4000000u; i++)
+      if (CCU_H616_PLL_CPUX_CTRL_REG & CCU_H616_PLL_LOCK)
+        break;
+    CCU_H616_CPU_AXI_CFG_REG = axi;
+  }
+
+  spin_unlock(&cpux_lock);
+
+  printf("cpu clock: %lu MHz%s, PLL_CPUX 0x%lx -> 0x%lx, %s\n",
+         (unsigned long)n * 24UL, clamped ? " (clamped)" : "",
+         (unsigned long)ctrl_old, (unsigned long)CCU_H616_PLL_CPUX_CTRL_REG,
+         locked ? "locked" : "NOT LOCKED, clock unchanged");
 #else
-  // H616: CPU clock control by the PSCI firmware / DVFS, not touched here.
-  (void)factor;
+#warning unimplemented
 #endif
 }

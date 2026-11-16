@@ -173,21 +173,41 @@ extern "C" {
 // leaves the whole tree on the 24 MHz oscillator, which is far too slow for
 // the DRAM training and SD polling loops, so the SPL raises it with the
 // values of u-boot's clock_sun50i_h6.c (clock_init_safe(), clock_set_pll1(),
-// clock_init_uart()) for CONFIG_MACH_SUN50I_H616. Manual 3.3.5.3 (PLL_CPUX),
-// 3.3.5.4 (PLL_PERIPH0), 3.3.5.46..50 (CPU_AXI / AHB1 / AHB3 / APB1 / APB2).
+// clock_init_uart()) for CONFIG_MACH_SUN50I_H616. Manual 3.3.5.1 (PLL_CPUX),
+// 3.3.5.4 (PLL_PERI0), 3.3.5.45..49 (CPUX_AXI / PSI_AHB1_AHB2 / AHB3 / APB1
+// / APB2).
 //
-// PLL_CPUX_CTRL_REG (0x000, reset 0x08000301 = 19 * 24 MHz): bit31 EN,
-//   bit28 LOCK (valid with bit29 LOCK_ENABLE), bits15:8 N (N = value + 1,
-//   minimum 12), bit0 P (/1, /2), bits4:0 M - documented as "only used for
-//   backdoor testing" (u-boot and Linux keep it 0); clock = 24 MHz * N / P.
-// PLL_PERIPH0_CTRL_REG (0x020): same field layout, fixed output divider 2,
-//   so the reset value 0x08004100 is 24 * 66 / 2 = 792 MHz and
-//   CCU_H616_PLL_PERIPH0_VALUE below is 24 * 50 / 2 = 600 MHz (N = 0x31,
-//   EN | LOCK_ENABLE | OUTPUT_ENABLE).
-// CPU_AXI_CFG_REG (0x500, reset 0x00000101): bits25:24 CPU clock source
-//   (00 = OSC24M, 11 = PLL_CPUX), bits9:8 APB2 parent? - the fields u-boot
-//   touches are bits9:8 (APB factor) and bits1:0 (AXI factor), which are set
-//   to the pair 0x301 = APB /3, AXI /1.
+// PLL_CPUX_CTRL_REG (0x000, reset 0x0A001000): bit31 PLL_ENABLE (reset 0 -
+//   the PLL starts disabled), bit29 LOCK_ENABLE, bit28 LOCK (R, "indicates
+//   that the PLL has been stable", only meaningful with LOCK_ENABLE set),
+//   bit27 PLL_OUTPUT_ENABLE, bits26:24 PLL_LOCK_TIME ("the step amplitude
+//   from one frequency to another", left at its reset 0), bits17:16
+//   PLL_OUT_EXT_DIVP, the output divider P (00 /1, 01 /2, 10 /4, 11
+//   undefined), bits15:8 N (N = value + 1; "PLL_FACTOR_N shall be more than
+//   or equal to 11", so the smallest usable N is 12), bits1:0 M ("only for
+//   testing", u-boot and Linux keep it 0). Clock = 24 MHz * N / P, so the
+//   reset N = 0x10 is 17 * 24 = 408 MHz, and manual table 3-2 (3.3.2) gives
+//   the stable range of 24 * N / 1 as 288 MHz .. 5.0 GHz, the range it
+//   operates in as 288 MHz .. 1.8 GHz, and a Lock Time of 1.5 ms.
+// PLL_PERIPH0_CTRL_REG (0x020): the same EN / LOCK_ENABLE / LOCK /
+//   OUTPUT_ENABLE bits, bit24 = PLL_SDM_ENABLE, bits15:8 N (N = value + 1,
+//   minimum 12), bit1 M1 and bit0 M0. PLL_PERI0(2X) = 24 MHz * N / M0 / M1
+//   and PLL_PERI0(1X) = that / 2, so the reset value 0x08003100 (N = 50) is
+//   1.2 GHz for 2X and 600 MHz for 1X - which is what
+//   CCU_H616_PLL_PERIPH0_VALUE below is too, with EN, LOCK_ENABLE, LOCK and
+//   OUTPUT_ENABLE set. "It is not recommended to modify the value."
+// CPUX_AXI_CFG_REG (0x500, reset 0x00000301): bits26:24 CLK_SRC_SEL - THREE
+//   bits: 000 = OSC24M, 001 = RTC_32K, 010 = RC16M, 011 = PLL_CPUX,
+//   100 = PLL_PERI0(1X), 101..111 reserved. CPUX clock = the source,
+//   CPUX_AXI = source / M (bits1:0, M = value + 1) and CPUX_APB = source / N
+//   (bits9:8, N = value + 1), so the reset pair 0x301 is CPUX_APB /4 and
+//   CPUX_AXI /2 and both follow the CPU clock. u-boot writes the same 0x301
+//   (CCM_CPU_AXI_DEFAULT_FACTORS) and models the source with two bits
+//   (CCM_CPU_AXI_MUX_MASK), which covers the OSC24M and PLL_CPUX values it
+//   uses and not PLL_PERI0(1X); Linux's cpux mux is 0x500, shift 24, width 3
+//   with parents {osc24M, osc32k, iosc, pll-cpux, pll-periph0}, and the dtsi
+//   assigns no CPUX_AXI / CPUX_APB rates, so the boot loader's 0x301 is what
+//   the vendor stack runs with.
 // PSI_AHB1_AHB2_CFG_REG (0x510), AHB3_CFG_REG (0x51c), APB1_CFG_REG (0x520),
 //   APB2_CFG_REG (0x524): bits25:24 source, bits9:8 N (N = value + 1, with
 //   powers of two), bits1:0 M (M = value + 1).
@@ -198,9 +218,10 @@ extern "C" {
 #define CCU_H616_APB1_CFG_REG		MEM(CCU_BASE + 0x520)
 #define CCU_H616_APB2_CFG_REG		MEM(CCU_BASE + 0x524)
 
-#define CCU_H616_CPU_AXI_MUX_MASK	(0x3 << 24)
+#define CCU_H616_CPU_AXI_MUX_MASK	(0x7 << 24)
 #define CCU_H616_CPU_AXI_MUX_OSC24M	(0 << 24)
 #define CCU_H616_CPU_AXI_MUX_PLL_CPUX	(3 << 24)
+#define CCU_H616_CPU_AXI_MUX_PLL_PERI0_1X (4 << 24)
 #define CCU_H616_CPU_AXI_APB_MASK	0x300
 #define CCU_H616_CPU_AXI_AXI_MASK	0x3
 #define CCU_H616_CPU_AXI_FACTORS	0x301
@@ -208,6 +229,21 @@ extern "C" {
 #define CCU_H616_PSI_AHB1_AHB2_VALUE	0x03000002
 #define CCU_H616_AHB3_VALUE		0x03000002
 #define CCU_H616_APB1_VALUE		0x03000102
+
+// PLL_CPUX's output divider P, bits17:16 of PLL_CPUX_CTRL_REG (manual
+// 3.3.5.1): /1, /2, /4 - "when output clock is less than 288 MHz, clock
+// frequency is output by dividing P", and 3.3.3.1 calls P "digital
+// post-frequency division, which can be dynamically switched in real time,
+// and it does not affect the normal work of PLL". It is the only way below
+// the PLL's 288 MHz floor (24 * 12 / 4 = 72 MHz is the CPU clock it can
+// reach at the N minimum). Nobody in the tree programs it: Linux's
+// ccu-sun50i-h616.c models PLL_CPUX as a plain multiplier and leaves P at
+// /1, and u-boot's clock_set_pll1() refuses the low clocks outright ("Do not
+// support clocks < 288MHz as they need factor P",
+// arch/arm/mach-sunxi/clock_sun50i_h6.c), so this framework keeps P at /1
+// too and defines these two macros only to name the field.
+#define CCU_H616_PLL_CPUX_DIVP(p)	((p) << 16)
+#define CCU_H616_PLL_CPUX_DIVP_MASK	(0x3 << 16)
 
 // Audio - manual 3.3.5.12 (PLL_AUDIO), 3.3.5.31 (PLL_AUDIO_PAT0),
 // 3.3.5.95..99 (codec / hub clocks and resets). All offsets are from CCU_BASE

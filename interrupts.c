@@ -324,10 +324,11 @@ void __attribute__((no_sanitize("all"))) install_ivt()
   asm volatile("mcr p15, 0, %0, c12, c12, 5" : : "r"(sre) : "memory");
   asm volatile("mrc p15, 0, %0, c12, c12, 5" : "=r"(sre));
   if (!(sre & 1)) {
-    // ICC_SRE_EL3.Enable (bit 4) is 0 -> the ICC_* registers stay
-    // inaccessible and no interrupt will ever be delivered. Nothing can be
-    // reported here: install_ivt() runs before uart_init(), and touching the
-    // UART registers with its clock gate still closed is not safe on H616.
+    // ICC_SRE_EL3.Enable (bit 3, see boot.S for the layout proof) is 0 ->
+    // the ICC_* registers stay inaccessible and no interrupt will ever be
+    // delivered. Nothing can be reported here: install_ivt() runs before
+    // uart_init(), and touching the UART registers with its clock gate
+    // still closed is not safe on H616.
     // The EL3 code (aarch64_shim.S, spl_enter_el1_svc, _smp_trampoline_a32)
     // has to set ICC_SRE_EL3.
   }

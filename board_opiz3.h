@@ -355,8 +355,10 @@
 // multiple of the 24 MHz oscillator).
 #define AWBM_BOARD_SPL_CPU_FREQ_MHZ 408
 // The frequency the SPL switches to before it enters the application, and
-// therefore the frequency the application runs at (the framework never
-// changes the CPU clock).
+// therefore the frequency the application runs at. It is also the ceiling
+// sys_set_cpu_multiplier() clamps to (the board.h fallback of
+// AWBM_BOARD_CPU_FREQ_MAX_MHZ), which is what a board whose CPU rail no boot
+// loader programs can offer.
 //
 // The CPU rail of this board is reg_dcdc2 of the AXP313a ("vdd-cpu",
 // 0.81-1.16 V, regulator-always-on), and u-boot's orangepi_zero3_defconfig

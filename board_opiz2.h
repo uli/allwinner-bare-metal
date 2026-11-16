@@ -429,13 +429,14 @@
 #define AWBM_BOARD_SPL_DRAM_SIZE_MIB 512
 // CPU frequency the SPL runs at, in MHz, a multiple of the 24 MHz oscillator
 // (PLL_CPUX factor N = MHz / 24, minimum 12): u-boot's
-// clock_init_safe() -> clock_set_pll1(408000000). The framework never changes
-// the CPU frequency, so this is also the frequency the application
-// inherits.
+// clock_init_safe() -> clock_set_pll1(408000000). With
+// AWBM_BOARD_APP_CPU_FREQ_MHZ below at 0 this is also the frequency the
+// application runs at.
 #define AWBM_BOARD_SPL_CPU_FREQ_MHZ 408
 // CPU frequency (MHz) the SPL switches to right before it enters the
-// application, and therefore the frequency the application runs at (the
-// framework never touches the CPU clock). Constraints of PLL_CPUX: a
+// application, and therefore the frequency the application runs at (and the
+// ceiling sys_set_cpu_multiplier() gets, through board.h's fallback of
+// AWBM_BOARD_CPU_FREQ_MAX_MHZ). Constraints of PLL_CPUX: a
 // multiple of the 24 MHz oscillator, and >= 288 MHz, below which the PLL needs
 // factor P, which u-boot's clock_set_pll1() also refuses to program
 // (arch/arm/mach-sunxi/clock_sun50i_h6.c: "Do not support clocks < 288MHz as

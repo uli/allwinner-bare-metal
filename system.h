@@ -45,6 +45,21 @@ uint32_t sys_mem_free(void);
 
 void sys_reset(void);
 
+// The CPU clock of both SoCs is a multiple of the 24 MHz oscillator, so the
+// factor is the CPU clock in units of 24 MHz: factor 42 = 1008 MHz. The three
+// values below are those of the H3 board this framework targets - its PLL is
+// 24 MHz * N * K / (M * P) (H3 datasheet 4.3.5.1) and feeds the core
+// directly (4.3.5.10 "CPUX Clock = Clock Source"), so the factor is the
+// factorisation of N * K there.
+// The H616's PLL_CPUX is 24 MHz * N / P with N >= 12 and a stable range that
+// starts at 288 MHz (H616 manual 3.3.5.1, table 3-2), so on that SoC the
+// request is clamped to
+//   12 .. AWBM_BOARD_CPU_FREQ_MAX_MHZ / 24   (board.h)
+// - the ceiling is the CPU core rail, which the framework has no PMIC driver
+// to raise - the clock it achieved is printed, and the call moves every core
+// of the cluster: the four A53s are fed by that one PLL, so the sequence is
+// serialised. Re-programming the PLL runs the CPU on an intermediate clock
+// for the ~1.5 ms of the relock (manual 3.3.3.1).
 #define SYS_CPU_MULTIPLIER_MIN     1
 #define SYS_CPU_MULTIPLIER_DEFAULT 84
 #define SYS_CPU_MULTIPLIER_MAX     108
