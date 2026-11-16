@@ -198,8 +198,9 @@
 #endif
 // What this SoC drives by default: the HDMI TX with its audio input (startup.c
 // brings the HDMI audio stream up only when AWBM_BOARD_HAS_HDMI_AUDIO is 1),
-// no panel, the SoC's analog codec as the second audio output, no IR, and at
-// least one LED.
+// no panel, the SoC's analog codec as the second audio output, no IR, at least
+// one LED, and an Ethernet PHY behind the EMAC (network.c runs the EMAC, the
+// MDIO bus and lwIP only when AWBM_BOARD_HAS_EMAC is 1).
 #ifndef AWBM_BOARD_HAS_HDMI
 #define AWBM_BOARD_HAS_HDMI 1
 #endif
@@ -217,6 +218,17 @@
 #endif
 #ifndef AWBM_BOARD_HAS_LEDS
 #define AWBM_BOARD_HAS_LEDS 1
+#endif
+// Does this board have an Ethernet MAC/PHY wired at all? network.c brings the
+// EMAC, its MDIO bus and lwIP up only when this is 1, which is what every
+// board of this SoC family that has Ethernet needs. A board with no Ethernet
+// says so here, and that is more than a string: phy_probe() scans MDIO 0..31,
+// an unpopulated MDIO bus costs ~3 s of boot time (every mdio_read() waits
+// its 50 ms timeout), and the EMAC register block must stay untouched on a
+// board whose PHY does not exist (reading a gated Allwinner module can stall
+// the AHB).
+#ifndef AWBM_BOARD_HAS_EMAC
+#define AWBM_BOARD_HAS_EMAC 1
 #endif
 #endif  // AWBM_PLATFORM_h616
 #ifdef AWBM_PLATFORM_h3

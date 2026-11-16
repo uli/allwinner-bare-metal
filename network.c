@@ -8,6 +8,7 @@
 
 #include "ccu.h"
 #include "network.h"
+#include "board.h"  // BOARD-SPECIFIC: AWBM_BOARD_HAS_EMAC
 #include "util.h"
 #include "system.h"
 
@@ -43,6 +44,14 @@ static struct pbuf *eth_recv_pbuf(void)
   return p;
 }
 
+// BOARD-SPECIFIC (board.h AWBM_BOARD_HAS_EMAC): the four entry points below
+// exist for the "this board has an EMAC behind a PHY" case only - netif_output
+// and _netif_init() are the netif's glue (they call the driver's
+// emac_eth_send() and read the MAC from its registers), and
+// netif_status_callback() is the callback network_init() registers. On a board
+// that says it has no Ethernet, network_init() never runs, so all four would be
+// dead code.
+#if AWBM_BOARD_HAS_EMAC
 static err_t netif_output(struct netif *netif, struct pbuf *p)
 {
   (void)netif;
@@ -82,6 +91,7 @@ static err_t _netif_init(struct netif *netif)
 
   return ERR_OK;
 }
+#endif  // AWBM_BOARD_HAS_EMAC
 
 struct netif netif_eth0 = {};
 
@@ -97,6 +107,7 @@ void network_task(void)
   // runs before the link check below.
   netif_poll_all();
 
+#if AWBM_BOARD_HAS_EMAC
   // Keep the interface's link state in step with the hardware: the H616
   // driver evaluates the PHY on demand (emac_get_link_state() reads the MII
   // status registers, programs the MAC's speed/duplex and reports the link),
@@ -112,6 +123,7 @@ void network_task(void)
     else
       netif_set_link_down(&netif_eth0);
   }
+#endif  // AWBM_BOARD_HAS_EMAC
 #endif
 
   if (!netif_is_link_up(&netif_eth0))
@@ -143,6 +155,12 @@ void network_task(void)
 
 void network_if_start(void)
 {
+#if !AWBM_BOARD_HAS_EMAC
+  // BOARD-SPECIFIC (board.h AWBM_BOARD_HAS_EMAC): no Ethernet on this board,
+  // see network_init(). emac_start() is MDIO and MAC register traffic on a
+  // module that was never clocked here, so it must not run.
+  return;
+#else
   // slow and/or blocking stuff
 
   // bring link up
@@ -150,16 +168,32 @@ void network_if_start(void)
   printf("emac started\n");
 
   netif_set_link_up(&netif_eth0);
+#endif  // AWBM_BOARD_HAS_EMAC
 }
 
 void network_if_stop(void)
 {
+#if !AWBM_BOARD_HAS_EMAC
+  return;
+#else
   netif_set_link_down(&netif_eth0);
   emac_shutdown();
+#endif  // AWBM_BOARD_HAS_EMAC
 }
 
 void network_init(void)
 {
+#if !AWBM_BOARD_HAS_EMAC
+  // BOARD-SPECIFIC (board.h AWBM_BOARD_HAS_EMAC): this board has no Ethernet
+  // MAC/PHY wired at all (the OrangePi Zero 2W has no Ethernet connector), so
+  // nothing is brought up: the EMAC register block stays gated - reading a
+  // gated Allwinner module can stall the AHB -, the MDIO bus that no PHY
+  // answers on is never scanned (phy_probe() over the whole bus costs ~3 s of
+  // boot time on a board like this), and no interface is added to lwIP, so
+  // netif_eth0 stays zeroed: netif_is_link_up() is false, which makes
+  // network_task() drain the loop interface and return.
+  return;
+#else
   // fast initialization bits that do not delay boot
 
   // turn on hardware
@@ -185,6 +219,7 @@ void network_init(void)
   netif_set_default(&netif_eth0);
   netif_set_up(&netif_eth0);
   netif_set_link_down(&netif_eth0);
+#endif  // AWBM_BOARD_HAS_EMAC
 }
 
 u32_t sys_now(void)

@@ -77,5 +77,18 @@
 #define AWBM_BOARD_HAS_HDMI_AUDIO 1
 #endif
 
+// ---------------------------------------------------------------------------
+// 4. Ethernet
+//    network.c gates the EMAC, its MDIO bus and lwIP on
+//    AWBM_BOARD_HAS_EMAC, and the H3 build has always had its EMAC brought up
+//    by network_init(), so the shared code needs the value 1 here: an
+//    unstated macro reads as 0 in an "#if" and would switch the H3 network
+//    stack off. board.h includes this file a second time from its fallback
+//    section, which is why the knob is #ifndef-guarded here as well.
+// ---------------------------------------------------------------------------
+#ifndef AWBM_BOARD_HAS_EMAC
+#define AWBM_BOARD_HAS_EMAC 1
+#endif
+
 #endif  // __BOARD_H3_H__
 
