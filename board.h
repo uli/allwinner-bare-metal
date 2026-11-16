@@ -17,6 +17,9 @@
 //                    no Ethernet at all, no HDMI connector, one LED, the
 //                    analog codec on a 3.5 mm jack - the board that made the
 //                    LPDDR4 DRAM path and the "no Ethernet" knob necessary
+//   board_opiz3.h    OrangePi Zero 3 (Allwinner H616/H618): LPDDR4 memory,
+//                    EMAC0 on RGMII behind a Motorcomm PHY, HDMI-A connector,
+//                    two LEDs, SD card slot without a card-detect switch
 //   board_h3.h       the built-in board of PLATFORM=h3. The H3 support predates
 //                    this mechanism and its board signals are still hard-wired
 //                    in the H3 code paths - the "BOARD-SPECIFIC (H3)" comments
