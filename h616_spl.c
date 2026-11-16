@@ -41,11 +41,67 @@
 // the raw sector rule sdimg writes it to).
 DSTATUS mmc_disk_initialize(BYTE pdrv);
 DSTATUS mmc_disk_read(BYTE pdrv, BYTE* buff, DWORD sector, UINT count);
+// The SMHC driver's report of WHY its last command failed: the stage of the
+// first controller wait that ran out, with the SMHC_RINTSTS error bits that
+// were set at that moment (0 = no wait ran out, i.e. the sequence completed
+// and the card simply did not answer, which is what "no card?" means). The
+// three SD fatals below print it as their reason: the last printed line and
+// that number are the only report a board gives.
+uint32_t sdmmc_wait_failure(void);
+// One register of the SMHC0 controller, for the report below: the reason word
+// names the driver's wait that ran out, these say what the controller and the
+// card lines were doing while it ran. The read lives in fatfs/mmc_sunxi.c,
+// where the driver's register macros live; the indices are its SD_REG_* list.
+uint32_t sdmmc_reg(uint32_t which);
+#define SD_REG_CTRL 0
+#define SD_REG_CLKDIV 1
+#define SD_REG_CTYPE 2
+#define SD_REG_STATUS 3
+#define SD_REG_RINTSTS 4
+#define SD_REG_CMD 5
+#define SD_REG_HWRST 6
 
 #define setbits_le32(addr, mask) wr32(addr, rd32(addr) | (uint32_t)(mask))
 #define clrbits_le32(addr, mask) wr32(addr, rd32(addr) & ~(uint32_t)(mask))
 #define clrsetbits_le32(addr, clear, set)                                      \
   wr32(addr, (rd32(addr) & ~(uint32_t)(clear)) | (uint32_t)(set))
+
+// "What was the SMHC0 controller doing when the SD sequence stopped?" The
+// reason word of sdmmc_wait_failure() names the driver's wait that ran out;
+// this line is the hardware's side of the same event - the registers of the
+// controller, in the order of fatfs/mmc_sunxi.c's SD_REG_* list:
+//   ctrl   bits 2..0 = DMA / FIFO / controller reset, all self-clearing: a
+//          bit still set = the controller never left reset (and with bit0 set
+//          the card clock is gone, SMHC_CLKDIV being part of that reset)
+//   clkdiv bit16 CCLK_ENB, bits4:0 divider, bit31 MASK_DATA0: 0x00010000 =
+//          card clock on and divided by 1, 0x00010002 = divided by 4, 0 = the
+//          card clock is OFF, bit31 set = DAT0 still masked by a clock update
+//   ctype  0 = 1-bit bus (what this driver runs), 2 = 4-bit
+//   status bit9 CARD_DATA_BUSY = the INVERTED level of the DAT0 pad, bit10
+//          FSM_BUSY, bits25:17 FIFO level; its reset value is 0x00000006
+//   rint   the controller's own report: bit0 CRC error, bit1 data CRC, bit2
+//          CC command done, bit3 DTC data done, bit8 response timeout, bit9
+//          data timeout, bit12 command busy, bit13 data stop, bit15 data end
+//   cmd    the command word the controller last loaded (bit31 CMD_LOAD set =
+//          it never ran, bit21 = it was a "change clock" command)
+//   hwrst  0 = the controller and the card are held in hardware reset
+static void spl_report_sdmmc(void) {
+  spl_puts("[ SPL ] SMHC0 ctrl clkdiv ctype status rint cmd hwrst: ");
+  spl_puthex(sdmmc_reg(SD_REG_CTRL));
+  spl_puts(" ");
+  spl_puthex(sdmmc_reg(SD_REG_CLKDIV));
+  spl_puts(" ");
+  spl_puthex(sdmmc_reg(SD_REG_CTYPE));
+  spl_puts(" ");
+  spl_puthex(sdmmc_reg(SD_REG_STATUS));
+  spl_puts(" ");
+  spl_puthex(sdmmc_reg(SD_REG_RINTSTS));
+  spl_puts(" ");
+  spl_puthex(sdmmc_reg(SD_REG_CMD));
+  spl_puts(" ");
+  spl_puthex(sdmmc_reg(SD_REG_HWRST));
+  spl_puts("\r\n");
+}
 
 // ---------------------------------------------------------------------------
 // Legacy U-Boot image header ("uImage", the format rule uimg produces).
@@ -244,12 +300,16 @@ static void load_and_start(uint32_t dram_size) {
   spl_puthex(AWBM_BOARD_APP_SD_BYTE);
   spl_puts(")\r\n");
 
-  if (mmc_disk_initialize(0) != 0)
-    spl_fatal("SD card init failed (no card?)", 0);
+  if (mmc_disk_initialize(0) != 0) {
+    spl_report_sdmmc();
+    spl_fatal("SD card init failed (no card?)", sdmmc_wait_failure());
+  }
   spl_wdt_feed();
 
-  if (mmc_disk_read(0, sHeader, AWBM_BOARD_APP_SD_SECTOR, 1) != 0)
-    spl_fatal("SD card header read failed", AWBM_BOARD_APP_SD_SECTOR);
+  if (mmc_disk_read(0, sHeader, AWBM_BOARD_APP_SD_SECTOR, 1) != 0) {
+    spl_report_sdmmc();
+    spl_fatal("SD card header read failed", sdmmc_wait_failure());
+  }
 
   magic = header_u32(header, 0);
   if (magic != UIMAGE_MAGIC) {
@@ -331,19 +391,25 @@ static void load_and_start(uint32_t dram_size) {
         spl_fatal("image (rounded to a sector) exceeds DRAM",
                   load + head_bytes + sectors * UIMAGE_SECTOR_SIZE);
       // One MMC read of the whole payload. fatfs/mmc_sunxi.c runs the card at
-      // 6 MHz on a 1-bit bus (SD_CLK_FAST = SMHC0_CLK_REG 0x80000000, i.e.
-      // OSC24M with N = M = 1, and CLKDIV div = 2 -> 24 MHz / 4; SMHC_CTYPE =
-      // 0, deliberately: the 4-bit and high-speed modes need the
-      // sample-delay tuning of SMHC_TMR/SMHC_NTSR, which that driver does not
-      // implement), so the ceiling is 6 MHz / 8 = 0.75 MB/s. Feeding the
-      // watchdog (if armed) on the way in and on the way out bounds a single
-      // read at ~10 MiB against spl_wdt_guard()'s 16s interval; the
-      // framework's images are far below that. A larger payload would need a
-      // read loop with a feed per chunk.
+      // 3 MHz on a 1-bit bus: SD_CLK_FAST = SMHC0_CLK_REG 0x80000000 is OSC24M
+      // with N = M = 1, and that clock's /2 post-divider is FIXED hardware
+      // (H616 manual 3.3.5.77 documents no divider field for it; mainline
+      // models it as ccu_mp's CCU_FEATURE_FIXED_POSTDIV = 2), so SCLK is
+      // 12 MHz, and SMHC_CLKDIV 2 - whose field divides by 2 * value,
+      // manual 5.3.6.23 - makes SMHC_CCLK 3 MHz. SMHC_CTYPE = 0, deliberately:
+      // the 4-bit and high-speed modes need the sample-delay tuning of
+      // SMHC_TMR/SMHC_NTSR, which that driver does not implement. The ceiling
+      // is therefore 3 MHz / 8 = 0.375 MB/s, so a ~400 KB payload costs about
+      // a second. Feeding the watchdog (if armed) on the way in and on the way
+      // out bounds a single read at ~5 MiB against spl_wdt_guard()'s 16s
+      // interval; the framework's images are far below that. A larger payload
+      // would need a read loop with a feed per chunk.
       spl_wdt_feed();
       if (mmc_disk_read(0, (BYTE*)(dest + head_bytes),
-                        AWBM_BOARD_APP_SD_SECTOR + 1, sectors) != 0)
-        spl_fatal("SD card payload read failed", AWBM_BOARD_APP_SD_SECTOR + 1);
+                        AWBM_BOARD_APP_SD_SECTOR + 1, sectors) != 0) {
+        spl_report_sdmmc();
+        spl_fatal("SD card payload read failed", sdmmc_wait_failure());
+      }
       spl_wdt_feed();
     }
   }
