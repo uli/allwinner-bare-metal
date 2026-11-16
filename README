@@ -5,10 +5,11 @@ It also supports the H616 (4x Cortex-A53, ARMv8, run in AArch32). That build
 boots directly from an SD card, without U-Boot: the Allwinner BROM of the H616
 runs in AArch32 at EL3, so the repository's own first stage (h616_spl_head.S,
 h616_spl.c, h616_spl_sys.c, h616_dram.c, packaged by mksunxihead.py) is loaded
-by the BROM from byte 8 KiB of the card, brings up the clocks, the DDR3
-controller and the SD card, loads the application image from byte 40 KiB and
-enters it at AArch32 EL1 (SVC), which is the state the framework's boot.S
-expects. The H616 die exists in two revisions, and they put the
+by the BROM from byte 8 KiB of the card, brings up the clocks, the DDR3 or
+LPDDR4 memory controller (the type is a board setting, see below) and the SD
+card, loads the application image from byte 40 KiB and enters it at AArch32
+EL1 (SVC), which is the state the framework's boot.S expects. The H616 die
+exists in two revisions, and they put the
 secondary-core release registers in two different blocks (revision 0:
 C0_CPUX_CFG 0x09010000, revision 2: CPU_SUBSYS_CFG 0x08100000); smp.c reads
 the revision from SYS_CFG VER_REG (0x03000024) and drives the block the die
@@ -32,11 +33,28 @@ needs a file of its own:
 
   BOARD=x96q PLATFORM=h616 ./configure.sh
 
+Two more boards of the H616 family are the OrangePi Zero 2W and the OrangePi
+Zero 3 (both Allwinner H618, the WiFi package variant of the H616), in
+board_opiz2w.h and board_opiz3.h:
+
+  BOARD=opiz2w PLATFORM=h616 ./configure.sh
+  BOARD=opiz3  PLATFORM=h616 ./configure.sh
+
+They are the reason the SPL's DRAM driver carries two memory types: both boards
+have LPDDR4, so they name AWBM_H616_DRAM_LPDDR4 and all eleven
+AWBM_H616_DRAM_* words of their u-boot defconfigs, while the Zero2 and the X96Q
+stay on the DDR3-1333 path (h616_dram.h). The two boards also cover the two
+ends of the AWBM_BOARD_HAS_EMAC knob - the Zero 3 has EMAC0 on RGMII behind a
+Motorcomm PHY at MDIO address 1, the Zero 2W has no Ethernet at all, so
+network.c leaves the EMAC, its MDIO bus and lwIP's Ethernet interface untouched
+- and the "no analog codec" case (Zero 3, no codec node in its devicetree)
+beside the "codec with a Line Out jack" case (Zero 2W).
+
 configure.sh accepts a short name, a file name or a path, refuses a name that
 resolves to no board file, and prints which board the configuration describes.
 Everything board-specific - console and SD pins, LED pins and polarity, EMAC
 instance, pads, MDIO address and phy-mode, USB VBUS, HDMI, panel, the SD-card
-boot layout, the CPU frequency and the SPL's DDR3 parameters - is an
+boot layout, the CPU frequency and the SPL's DRAM type and parameters - is an
 AWBM_BOARD_* macro; board.h documents each of them, lists the subsystems a new
 board file has to describe, board_opiz2.h documents every value of the
 reference board with the dts, defconfig or manual line it came from, and
@@ -44,7 +62,11 @@ board_x96q.h is the example of a complete board description.
 The X96Q runs the application at 600 MHz instead of the Zero2's
 1008 MHz because its CPU rail (the AXP305's reg_dcdca) is not programmed by
 any boot loader of this framework, and 600 MHz at 820 mV is the operating
-point the board's own devicetree documents for the H313.
+point the board's own devicetree documents for the H313. The two OrangePi Zero
+boards are in the same situation with their AXP313 (their boot loaders enable
+the PMIC driver without programming a single rail), so they state 600 MHz as
+well; a board whose vdd-cpu has been measured at 900 mV or more sets the
+1008 MHz point in its board file.
 
 The card written that way carries the SPL at byte 8 KiB, the application
 (mkimage header, load address 0x40000000, the DRAM base) at byte 40 KiB and a
