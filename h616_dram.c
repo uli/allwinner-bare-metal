@@ -583,6 +583,12 @@ static bool mctl_phy_write_leveling(const struct h616_dram_config* config) {
 
     setbits_le32(PHY0(8), 4);
 
+    // The completion mask of THIS pass: 0x188 reports one bit per byte lane
+    // of the leveling state machine, so the mask is the bus width again, not
+    // the last measured delay read above (that one carries bits 4..5, which
+    // 0x188 never sets - the wait would then always run into its bound).
+    val = config->bus_full_width ? 0xf : 3;
+
     mctl_await_completion((volatile uint32_t*)PHY0(0x188), val, val);
 
     clrbits_le32(PHY0(8), 4);
@@ -741,13 +747,18 @@ static bool mctl_phy_read_training(const struct h616_dram_config* config) {
     setbits_le32(PHY0(0x190), 6);
     setbits_le32(PHY0(0x190), 1);
 
-    mctl_await_completion((volatile uint32_t*)PHY0(0x8e0), 0xc, 0xc);
-    if (rd32(PHY0(0x8e0)) & 3)
+    // The rank is selected by PHY0(0x198) bits[1:0] alone: the PHY has ONE
+    // read-training status register per byte group, 0x840 / 0xa40, and both
+    // rank passes poll it (0x8e0 is the WRITE training status, which the
+    // read-training state machine never sets - polling it always runs into
+    // the wait bound). u-boot and the A523 port poll 0x840/0xa40 here too.
+    mctl_await_completion((volatile uint32_t*)PHY0(0x840), 0xc, 0xc);
+    if (rd32(PHY0(0x840)) & 3)
       result = false;
 
     if (config->bus_full_width) {
-      mctl_await_completion((volatile uint32_t*)PHY0(0xae0), 0xc, 0xc);
-      if (rd32(PHY0(0xae0)) & 3)
+      mctl_await_completion((volatile uint32_t*)PHY0(0xa40), 0xc, 0xc);
+      if (rd32(PHY0(0xa40)) & 3)
         result = false;
     }
 
@@ -830,13 +841,17 @@ static bool mctl_phy_write_training(const struct h616_dram_config* config) {
     setbits_le32(PHY0(0x190), 0x10);
     setbits_le32(PHY0(0x190), 0x20);
 
-    mctl_await_completion((volatile uint32_t*)PHY0(0x890), 3, 3);
-    if (rd32(PHY0(0x890)) & 0xc)
+    // Same as in the read training: the rank is PHY0(0x198) bits[3:2] only,
+    // and the write-training status of BOTH ranks is 0x8e0 / 0xae0 (0x890 is
+    // a delay-result register next to the 0x898 window end, it never reaches
+    // the "done" bits - the wait would always run into its bound).
+    mctl_await_completion((volatile uint32_t*)PHY0(0x8e0), 3, 3);
+    if (rd32(PHY0(0x8e0)) & 0xc)
       result = false;
 
     if (config->bus_full_width) {
-      mctl_await_completion((volatile uint32_t*)PHY0(0xa90), 3, 3);
-      if (rd32(PHY0(0xa90)) & 0xc)
+      mctl_await_completion((volatile uint32_t*)PHY0(0xae0), 3, 3);
+      if (rd32(PHY0(0xae0)) & 0xc)
         result = false;
     }
 
@@ -854,8 +869,8 @@ static bool mctl_phy_write_training(const struct h616_dram_config* config) {
 // Static delay-line compensation of the write data strobe (DQS) and the data
 // lines (DQ). The vendor boot0 parameter set encodes eight delay fields per
 // group in TPR11 (DQS group) and TPR12 (DQ group); the "alt" encoding the
-// LPDDR3/LPDDR4 parameter sets use takes the same fields from ODT_EN with
-// different bit positions, which is what TPR10 bit 30 selects.
+// LPDDR3/LPDDR4 parameter sets use (TPR10 bit 30) widens the four loop fields
+// to 6 bits in place and moves the four quad fields to ODT_EN.
 //
 // Each of the eight fields goes to either a block of nine delay lines (the
 // loop: two adjacent registers per lane plus a copy 0x30 bytes above) or a
@@ -866,14 +881,22 @@ static bool mctl_phy_write_training(const struct h616_dram_config* config) {
 
 struct dx_field {
   uint16_t norm_shift, norm_mask, norm_lshift; // field in TPR11/TPR12
-  uint16_t alt_shift, alt_mask, alt_lshift;    // field in ODT_EN
+  uint16_t alt_shift, alt_mask, alt_lshift;    // the alt encoding's field:
+                                               // in TPR11/TPR12 (loop) or in
+                                               // ODT_EN (quad), see DX_*()
+  uint16_t alt_from_tpr;                       // 1 = alt field is in TPR11/12
   uint16_t loop_base;                          // 0 = no loop
   uint16_t quad[4];                            // { 0,0,0,0 } = no quad
 };
 
-// The nine-line blocks: registers [base + i*8] and [base + 0x30 + i*8].
-#define DX_LOOP(base) .loop_base = (base), .quad = { 0, 0, 0, 0 }
-#define DX_QUAD(a, b, c, d) .loop_base = 0, .quad = { (a), (b), (c), (d) }
+// The nine-line blocks: registers [base + i*8] and [base + 0x30 + i*8]. Their
+// delay field is at the SAME bit position in both encodings, the alt one is
+// just 6 bits wide instead of 5.
+#define DX_LOOP(base) \
+  .alt_from_tpr = 1, .loop_base = (base), .quad = { 0, 0, 0, 0 }
+// The quads: the alt encoding takes these from ODT_EN, at its own positions.
+#define DX_QUAD(a, b, c, d) \
+  .alt_from_tpr = 0, .loop_base = 0, .quad = { (a), (b), (c), (d) }
 
 #define DX_FIELD(nshift, nmask, nlshift, ashift, amask, alshift, rest)        \
   {                                                                           \
@@ -908,14 +931,20 @@ static const struct dx_field dx_delay_fields_0[] = {
 
 #define DX_FIELD_COUNT(table) (sizeof(table) / sizeof((table)[0]))
 
-// The value of one delay field: the same field of TPR11/TPR12 (normal
-// encoding) or of ODT_EN (alt encoding), both right-aligned by a shift and
-// then shifted back to the width the PHY register wants.
+// The value of one delay field, right-aligned by a shift and then shifted
+// back to the width the PHY register wants.
+//
+// The normal encoding always comes from TPR11/TPR12. The alt encoding the
+// LPDDR3/LPDDR4 parameter sets use splits the eight fields by their
+// destination: the four loop fields stay in TPR11/TPR12 (at bits 0, 8, 16,
+// 24) and only grow from 5 to 6 bits, the four quad fields move to ODT_EN.
+// .alt_from_tpr is what selects the source register.
 static uint32_t dx_field_value(const struct dram_para* para, uint32_t tpr,
                                const struct dx_field* field) {
-  if (para->tpr10 & TPR10_ALT_FIELD_ENCODING)
-    return ((para->odt_en >> field->alt_shift) & field->alt_mask)
-           << field->alt_lshift;
+  if (para->tpr10 & TPR10_ALT_FIELD_ENCODING) {
+    const uint32_t src = field->alt_from_tpr ? tpr : para->odt_en;
+    return ((src >> field->alt_shift) & field->alt_mask) << field->alt_lshift;
+  }
   return ((tpr >> field->norm_shift) & field->norm_mask) << field->norm_lshift;
 }
 
