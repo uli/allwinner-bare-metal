@@ -13,6 +13,10 @@
 //                    defconfig or manual line it came from
 //   board_x96q.h     X96Q TV box (Allwinner H313, the H616 BGA variant with
 //                    the EMAC1/RMII pads on Port A bonded out)
+//   board_opiz2w.h   OrangePi Zero 2W (Allwinner H616/H618): LPDDR4 memory,
+//                    no Ethernet at all, no HDMI connector, one LED, the
+//                    analog codec on a 3.5 mm jack - the board that made the
+//                    LPDDR4 DRAM path and the "no Ethernet" knob necessary
 //   board_h3.h       the built-in board of PLATFORM=h3. The H3 support predates
 //                    this mechanism and its board signals are still hard-wired
 //                    in the H3 code paths - the "BOARD-SPECIFIC (H3)" comments
@@ -87,12 +91,15 @@
 //                                     aarch64_shim.S
 //     7b SD-card boot layout, SPL     h616_spl_head.S, h616_spl.c, h616_spl.h
 //        addresses, CPU frequency
-//     7c the AWBM_H616_DRAM_* DDR3    h616_dram.c, whose #ifndef defaults are
-//        parameters the SPL programs   the reference board's u-boot defconfig
-//                                     values: a board with other DRAM chips
-//                                     names them (board_x96q.h section 7c is
-//                                     such a board). h616_dram.h includes this
-//                                     file, which is how a board sets them.
+//     7c the SPL's DRAM type (DDR3   h616_dram.h / h616_dram.c, which include
+//        and LPDDR4, the knob         this file: a board file names
+//        AWBM_H616_DRAM_LPDDR4) and   AWBM_H616_DRAM_LPDDR4 and the eleven
+//        the eleven AWBM_H616_DRAM_*  CLK/DX_*/CA_DRI/ODT_EN/TPR* words it
+//        words                        needs. The DDR3 words default to the
+//                                     reference board's u-boot defconfig
+//                                     values, so board_x96q.h names only the
+//                                     ones its wiring changes; an LPDDR4
+//                                     board names every one of them.
 //   A board that has no LED, no HDMI, no panel, no Ethernet PHY, no VBUS
 //   switch or no analog codec says so with the HAS_* / _ENABLED knobs, so a
 //   driver never has to ask. The only knobs that have a value without a board
