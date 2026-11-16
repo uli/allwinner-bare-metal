@@ -89,14 +89,18 @@
 #define R_CPUCFG_PWR(n)  MEM(R_CPUCFG_BASE + 0x70 + (n) * 4)
                                                       // bit0 = power-on reset, bit1 = core output clamps
 // Core power-off of the CPUIDLE hardware. Both are written the same way on
-// every H616 die (trusted-firmware-a checks no die revision here), which is
-// why smp_stop_secondary_core() uses them and not the clamp/power-on pair
-// above: that pair is per-cluster, and clearing core 0's power-on reset
-// takes the whole cluster down.
+// every H616 die (trusted-firmware-a checks no die revision here), and they
+// act on the core that WRITES them: sunxi_cpu_power_off_self() in
+// plat/allwinner/sun50i_h616/sunxi_power.c derives the core number from
+// read_mpidr(), and the remote case is the clamp/power-on-reset pair above
+// (sunxi_cpu_off() in plat/allwinner/common/sunxi_cpu_ops.c: "We can't turn
+// ourself off like this, but it works for other cores"). So this pair is
+// NOT what smp_stop_secondary_core() runs - it runs on another core. Kept
+// as the documented registers for a core shutting *itself* down.
 #define R_CPUCFG_CPUIDLE_EN MEM(R_CPUCFG_BASE + 0x100)
                                                       // unlock: write 0x16aa0000, then 0xaa160001
 #define R_CPUCFG_CORE_CLOSE MEM(R_CPUCFG_BASE + 0x104)
-                                                      // BIT(core) = power off that core
+                                                      // BIT(core) = power off the writing core
 
 extern uint32_t _smp_trampoline_a32; // boot.S, entered in AArch32 EL3
 extern void start_secondary(void);   // boot.S, AArch32 secondary entry (EL1)
@@ -268,22 +272,37 @@ void smp_stop_secondary_core(int cpuid)
 {
 #ifdef AWBM_PLATFORM_h616
   if (h616_die_uses_cpusubsys()) {
-    // Die revision 2 gates the core through the R_CPUCFG power controller, so
-    // that is where it is powered off: unlock the CPUIDLE hardware by writing
-    // 0x16aa0000 and then 0xaa160001 to R_CPUCFG +0x100, and +0x104 BIT(core)
-    // asks for that core to be closed - the per-core power-off of
-    // u-boot/trusted-firmware-a plat/allwinner/sun50i_h616/sunxi_power.c
-    // (sunxi_cpu_power_off_self()). The debug power-up request bit8 that
-    // h616_cpu_start_cpusubsys() asserted is dropped first. The clamp and
-    // power-on-reset pair of the core (the mirror of the release) is *not*
-    // written: TF-A does that only when the last core of the cluster goes
-    // down, because on this die it brings the whole cluster down with it.
-    C0_CPU_CTRL(cpuid) &= ~BIT(8);      // drop the debug power-up request
-    R_CPUCFG_CPUIDLE_EN = 0x16aa0000;   // unlock the CPUIDLE hardware
-    R_CPUCFG_CPUIDLE_EN = 0xaa160001;
-    R_CPUCFG_CORE_CLOSE = BIT(cpuid);   // power off this core
+    // Die revision 2 gates the core through the R_CPUCFG power controller,
+    // and this function runs on a *different* core than the one it shuts
+    // down (the boot core stopping a secondary), so the sequence is the
+    // remote power-off of u-boot/trusted-firmware-a
+    // plat/allwinner/common/sunxi_cpu_ops.c: sunxi_cpu_off(), non-cluster
+    // branch - its comment states the split, "We can't turn ourself off
+    // like this, but it works for other cores". It is the exact mirror of
+    // h616_cpu_start_cpusubsys(): drop the debug power-up request, clamp
+    // the core outputs (never for core 0, guarded the same way in TF-A:
+    // clamping the boot core's outputs takes the running cluster down),
+    // assert the power-on reset, remove power through the clamp.
+    // The CPUIDLE pair (R_CPUCFG +0x100 / +0x104) is NOT the mechanism for
+    // this case: sunxi_cpu_power_off_self() in
+    // plat/allwinner/sun50i_h616/sunxi_power.c derives the core number
+    // from read_mpidr() and powers off the core that WRITES the register.
+    C0_CPU_CTRL(cpuid) &= ~BIT(8);     // drop the debug power-up request
+    if (cpuid != 0)
+      R_CPUCFG_PWR(cpuid) |= BIT(1);   // activate the core output clamps
+    R_CPUCFG_PWR(cpuid) &= ~BIT(0);    // assert the power-on reset
+    h616_cpu_set_power(cpuid, 0);      // clamp to 0xff: power removed
   } else
-  C0_RST_CTRL &= ~BIT(cpuid);   // die revision 0: assert core reset
+  // Die revision 0: the mirror of h616_cpu_start_legacy(), which touches
+  // no power register: manual 3.2.2.4 has the cores powered and out of
+  // their power-on reset from power-on, and C0_RST_CTRL (manual 3.2.4) is
+  // the control the release uses, so asserting the core reset is the
+  // complete stop. (TF-A's PSCI path additionally drives the per-cluster
+  // pair R_CPUCFG +0x40/+0x44 and the 0xff clamp; this framework never
+  // powers the die-0 cores down, so it has nothing to re-assert, and
+  // clearing the cluster's power-on reset is exactly what must not happen
+  // while core 0 runs.)
+  C0_RST_CTRL &= ~BIT(cpuid);   // assert core reset
 #else
   CPU_RST_CTRL_REG(cpuid) = 0;
 #endif
