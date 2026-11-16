@@ -16,8 +16,11 @@ extern "C" {
 // dram_helpers.c, dram_timings/h616_ddr3_1333.c and
 // asm/arch-sunxi/dram_sun50i_h616.h), GPL-2.0+,
 // (C) 2015 Hans de Goede, (C) 2017-2020 Jernej Skrabec, reduced to the
-// DDR3 path (DDR3-1333 boot0 timings) used by the H616 boards supported
-// here (OrangePi Zero2/Zero2W class boards).
+// two memory types the boards of this tree carry: DDR3 (the DDR3-1333
+// boot0 timing set of dram_timings/h616_ddr3_1333.c, the OrangePi Zero2
+// and the X96Q) and LPDDR4 (the LPDDR4-2133 timing set of
+// dram_timings/h616_lpddr4_2133.c, the OrangePi Zero 2W and Zero 3).
+// u-boot's LPDDR3 and DDR4 paths are dropped.
 //
 // H616 specifics worth knowing:
 //  - The DRAM controller/MBUS/PHY register block (0x047f_xxxx/0x048x_xxxx)
@@ -29,11 +32,18 @@ extern "C" {
 //    u-boot cpu_sun50i_h6.h / cpu_sun8iw7.h CONFIG_SYS_SDRAM_BASE).
 //  - Every wait loop in the port is bounded; a board with broken DRAM
 //    halts with a message on the debug UART instead of spinning.
+//  - DDR3 and LPDDR4 need a different controller setup (beats per burst,
+//    2T mode, the ZQ/ODT register, a DRAM_COM write only LPDDR4 needs),
+//    different PHY delay map tables, a different PHY init sequence and
+//    different MR registers. Every one of those sites is selected at
+//    compile time by AWBM_H616_DRAM_LPDDR4, so a board's SPL image carries
+//    exactly its own path and the DDR3 boards are untouched by the LPDDR4
+//    code.
 
 #ifdef AWBM_PLATFORM_h616
 
 #include <stdint.h>
-// The DDR3 parameters below are board settings, and one board is one header
+// The DRAM parameters below are board settings, and one board is one header
 // (board_opiz2.h, board_x96q.h, ..., selected with BOARD=..., see board.h).
 // Including board.h here is what makes the AWBM_H616_DRAM_* knobs of a board
 // file reachable; this header is C-only (h616_dram.c, h616_spl.c) and the board
@@ -48,12 +58,30 @@ extern "C" {
 #define H616_DRAM_PHY0_BASE 0x04800000 // DRAM PHY 0
 #define H616_DRAM_BASE 0x40000000 // SDRAM base
 
+// Memory type of the board: 0 = DDR3 (u-boot SUNXI_DRAM_DDR3_1333), 1 =
+// LPDDR4 (u-boot SUNXI_DRAM_H616_LPDDR4). This is the site where u-boot
+// switches on dram_t->type: the controller setup (MSTR beats per burst,
+// 2T mode, the odtcfg value, the DRAM_COM write only LPDDR4 needs), the
+// PHY delay map tables, the PHY init sequence and its MR registers, the CA
+// bit delay register and the timing set.
+#ifndef AWBM_H616_DRAM_LPDDR4
+#define AWBM_H616_DRAM_LPDDR4 0
+#endif
+
 // DDR3-1333 boot0 parameters. The values below are u-boot's
 // orangepi_zero2_defconfig (OrangePi Zero2, 512 MB DDR3), which is the
 // reference board of this framework; a board file overrides them with its
 // own AWBM_H616_DRAM_* definitions, so the DRAM of that board runs at the
 // frequency and with the bit-delay/ODT settings its wiring needs (see
 // board_x96q.h, which takes its set from u-boot's x96q_defconfig).
+//
+// The LPDDR4 path deliberately has NO defaults: u-boot's H616 LPDDR4
+// boards force SUNXI_DRAM_LPDDR4_TRAINING and its Kconfig gives a value for
+// every one of these words under SUNXI_DRAM_H616_LPDDR4, so such a board
+// names every knob (board_opiz2w.h, board_opiz3.h). TPR0/TPR2 = 0 is a
+// legal LPDDR4 setting, which an "#ifndef" default cannot tell apart from a
+// forgotten knob - a missing word has to be a compile error.
+#if !AWBM_H616_DRAM_LPDDR4
 #ifndef AWBM_H616_DRAM_CLK
 #define AWBM_H616_DRAM_CLK 720 // DRAM clock in MHz (PLL5 = 2x this)
 #endif
@@ -90,6 +118,17 @@ extern "C" {
 #ifndef AWBM_H616_DRAM_TPR12
 #define AWBM_H616_DRAM_TPR12 0x0
 #endif
+#endif // !AWBM_H616_DRAM_LPDDR4
+
+// The same eleven words drive the LPDDR4 path. There, TPR10 names the
+// TPR10_ALT_FIELD_ENCODING bit (0x40000000 in u-boot's LPDDR4 TPR10): the
+// DX bit-delay fields of LPDDR4 use the second, wider encoding of the PHY
+// delay registers, which is also why the LPDDR4 CA bit delay value goes to
+// a different PHY register (0x788, not 0x780). A board may leave out the
+// training bits its vendor boot0 does not run - the LPDDR4 boot0 of both
+// boards here runs read calibration and the two bit-delay sets, and
+// neither the write leveling (which has no LPDDR4 MR encoding on this IP)
+// nor the read/write training.
 
 // Largest DRAM size the SPL accepts (the H616 maps 4 GB of DRAM space,
 // u-boot SUNXI_DRAM_MAX_SIZE; boards have far less).
