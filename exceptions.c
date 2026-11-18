@@ -41,8 +41,15 @@ void __wrap___stack_chk_fail(void)
 void __attribute__((interrupt("UNDEF"))) except_undef(void)
 {
 	register uint32_t *reg_sp asm("sp");
+	register uint32_t reg_lr asm("lr");
 	uint32_t *saved_sp = reg_sp;
-	uart_print("undefined instruction");
+	uint32_t lr = reg_lr, spsr;
+	asm volatile("mrs %0, spsr" : "=r"(spsr));
+	// The UNDEF prologue pushes the exception LR unmodified (the ABORT
+	// ones pre-subtract 4); LR_und = faulting + 4, +2 for 16-bit Thumb,
+	// and SPSR.T (bit 5) says which state the fault came from.
+	uart_print("undefined instruction, INSN "); uart_print_uint32(lr - 4);
+	uart_print(" SPSR "); uart_print_uint32(spsr); uart_print("\r\n");
 	stack_dump(saved_sp);
 	halt();
 }
