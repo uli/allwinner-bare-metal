@@ -57,7 +57,8 @@ uint64_t sys_get_msec(void)
 void sys_init_timer(void)
 {
   uint32_t t;
-  uint64_t t1, t2;
+  uint64_t t1 = 0, t2 = 0;
+  int periods = 0;
 
   // The arch timer needs no initialization here, and that is not a guess:
   // sys_get_tick() reads the physical counter with "mrrc p15, 0, ..., c14"
@@ -75,18 +76,37 @@ void sys_init_timer(void)
   // executes at EL0. CNTVOFF is irrelevant for the physical counter.
   // The counter source is the 24 MHz oscillator (sys_per_usec = 24).
 
-  t = tick_counter;
-  while (t == tick_counter) {}
+  // The tick is the display vblank (60 Hz, see display.c), so one period is
+  // 1/60 s and the counter difference of two ticks times 60 is the counter
+  // rate. The wait for a tick is bounded by a second of counter ticks: the
+  // display can be absent, and a pipeline that produces no frames must not
+  // stop the boot here (AGENT_PROGRESS.txt 12 is the boot that hung in this
+  // loop).
+  const uint64_t tick_bound = 24000000ULL;
 
-  t1 = sys_get_tick();
+  for (int n = 0; n < 2; ++n) {
+    t = tick_counter;
+    const uint64_t start = sys_get_tick();
+    while (t == tick_counter && sys_get_tick() - start < tick_bound)
+      t = tick_counter;
+    if (t == tick_counter)
+      break;
+    if (n == 0)
+      t1 = sys_get_tick();
+    t2 = sys_get_tick();
+    ++periods;
+  }
 
-  t = tick_counter;
-  while (t == tick_counter) {}
+  if (periods == 2 && t2 > t1)
+    sys_freq = (uint32_t)(t2 - t1) * 60;
+  else {
+    printf("no 60 Hz display tick, using the 24 MHz counter\n");
+    sys_freq = 24000000;
+  }
 
-  t2 = sys_get_tick();
-
-  sys_freq     = (t2 - t1) * 60;
   sys_per_usec = sys_freq / 1000000;
+  if (sys_per_usec == 0)
+    sys_per_usec = 1;  // sys_get_usec() divides by it
   printf("freq %lu per usec %lu\n", sys_freq, sys_per_usec);
 }
 
