@@ -238,15 +238,15 @@ rule uimg
 # && mcopy" form exits 1 when the directory does not exist and thereby fails
 # the whole edge.
 rule sdimg
-  command = dd if=/dev/zero of=\$out.fs bs=1M count=60 ; \$
+  command = dd status=none if=/dev/zero of=\$out.fs bs=1M count=60 ; \$
             mkfs.vfat -F 32 \$out.fs ; \$
-            dd if=/dev/zero of="\$out" bs=1M count=4 ; \$
+            dd status=none if=/dev/zero of="\$out" bs=1M count=4 ; \$
             cat \$out.fs >>"\$out" ; \$
             rm -f \$out.fs ; \$
             parted -s "\$out" mklabel msdos ; \$
             parted -s "\$out" mkpart primary fat32 4 67 ; \$
-            dd if=$OSDIR/sunxi-spl.bin of="\$out" conv=notrunc bs=1024 seek=8 ; \$
-            dd if="\$in" of="\$out" conv=notrunc bs=1024 seek=40 ; \$
+            dd status=none if=$OSDIR/sunxi-spl.bin of="\$out" conv=notrunc bs=1024 seek=8 ; \$
+            dd status=none if="\$in" of="\$out" conv=notrunc bs=1024 seek=40 ; \$
             test ! -e "\$initfs_dir" || mcopy -s -i \${out}@@4M \$initfs_dir/* ::
 
 EOT
@@ -260,15 +260,15 @@ rule uimg
 # the FAT filesystem from 4 MiB. dd writes the .bin of the whole SPL image,
 # head included, conv=notrunc keeps the rest of the card.
 rule sdimg
-  command = dd if=/dev/zero of=\$out.fs bs=1M count=60 ; \$
+  command = dd status=none if=/dev/zero of=\$out.fs bs=1M count=60 ; \$
             mkfs.vfat -F 32 \$out.fs ; \$
-            dd if=/dev/zero of="\$out" bs=1M count=4 ; \$
+            dd status=none if=/dev/zero of="\$out" bs=1M count=4 ; \$
             cat \$out.fs >>"\$out" ; \$
             rm -f \$out.fs ; \$
             parted -s "\$out" mklabel msdos ; \$
             parted -s "\$out" mkpart primary fat32 4 67 ; \$
-            dd if=$OBJDIR/h616_spl.bin of="\$out" conv=notrunc bs=1024 seek=8 ; \$
-            dd if="\$in" of="\$out" conv=notrunc bs=1024 seek=40 ; \$
+            dd status=none if=$OBJDIR/h616_spl.bin of="\$out" conv=notrunc bs=1024 seek=8 ; \$
+            dd status=none if="\$in" of="\$out" conv=notrunc bs=1024 seek=40 ; \$
             test ! -e "\$initfs_dir" || mcopy -s -i \${out}@@4M \$initfs_dir/* ::
 
 EOT
