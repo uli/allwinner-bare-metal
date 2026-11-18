@@ -223,26 +223,20 @@ void mmu_init()
       : "r8");
 
     asm volatile(
-      // The c10,c0,0/1 encoding is MAIR0/MAIR1 *and* PRRR/NMZRR on an
-      // ARMv8 core in AArch32: DDI0487M G8.2.111 says "MAIR0 and PRRR are
-      // the same register, with a different view depending on the value of
-      // TTBCR.EAE: When it is set to 0, the register is as described in
-      // PRRR. When it is set to 1, the register is as described in MAIR0"
-      // (G8.2.122 for NMZR/MAIR1). EAE stays 0, so these two writes land in
-      // the short-descriptor TEX-remap view PRRR/NMZRR, not in the
-      // long-descriptor MAIR view, and they are inert either way: TEX remap
-      // is off (SCTLR.TRE = 0, bit[28] on ARMv8), and short descriptors take
-      // the attributes from TEX/C/B. Keep it that way - PRRR = 0x0000ff00
-      // would map every TEX code to Device the moment TRE is set. The two
-      // values are Linux's (arch/arm/mm/proc-v7.S:174-177 loads PRRR =
-      // 0x0000ff00 and NMRR = 0x00000044; same pair in the secondary-entry
-      // path at 527-530), which writes them through the ARMv7 PAR-alias
-      // encoding ("mcr p15, 0, r4, c10, c2, 0" / "c10, c2, 1") - on ARMv8 in
-      // AArch32 both encodings reach this one register. Linux enables TRE
-      // only for its 3-level (LPAE) build, whose crval sets bit[28], and
-      // then programs the MAIR view.
-      "ldr r8, =0x0000ff00; mcr p15, 0, r8, c10, c0, 0\n\t" // PRRR (alias MAIR0)
-      "ldr r8, =0x00000044; mcr p15, 0, r8, c10, c0, 1\n\t" // NMZR (alias MAIR1)
+      // PRRR/NMRR reset to UNKNOWN (DDI0500J Table 4-141), so they are
+      // programmed. Not through the ARMv7 "c10, c0, 0/1" spelling: that
+      // encoding is unallocated on ARMv8 in AArch32, and unallocated cop15
+      // accesses are UNDEFINED there - UNPREDICTABLE in ARMv7, which is why
+      // the H3 tolerates them (DDI0487M G8.1.2.5.1; the A53 implements no
+      // c10,c0 register, DDI0500J Table 4-141). Valid encodings: c10,c2,0
+      // and c10,c2,1 (DDI0487M G8.2.122, G8.2.119; linux
+      // arch/arm/mm/proc-v7.S:176-177).
+      // Inert here: with TTBCR.EAE = 0 and SCTLR.TRE = 0 the short
+      // descriptors take TEX/C/B. PRRR.TR4..TR7 = 0b11 is reserved on the
+      // A53, so a TRE = 1 configuration must use linux's
+      // proc-v7-2level.S pair 0xff0a81a8 / 0x40e040e0 instead.
+      "ldr r8, =0x0000ff00; mcr p15, 0, r8, c10, c2, 0\n\t" // PRRR (MAIR0 if EAE = 1)
+      "ldr r8, =0x00000044; mcr p15, 0, r8, c10, c2, 1\n\t" // NMRR (MAIR1 if EAE = 1)
       // TTBCR = 0: EAE = 0 (short descriptors) and N = 0b000, i.e. the
       // TTBR0 table has 4096 entries indexed by VA[31:20] and TTBR1 is not
       // used (see the pagetable declaration).
