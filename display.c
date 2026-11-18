@@ -139,15 +139,42 @@ struct display_timing default_timing;
 
 // PLL control register layout (H616 manual 5.1.2.6 "PLL_VIDEO0" and
 // "PLL_DE"): bit 31 EN, bit 29 LOCK_EN, bit 28 LOCK, bit 27 OUT_EN,
-// bits 15:8 N (N+1), bits 4:0 M1 (M1+1); PLL_DE has M0 in 19:16 as well.
-// PLL_VIDEO0 is 24 MHz * (N+1) / (M1+1) with a fixed post divider of 4,
-// PLL_DE is 24 MHz * (N+1) / (M1+1) / (P+1).
+// bits 15:8 N (N+1), bit 1 M1 (M1+1), bit 0 M0 (M0+1).
+// PLL_VIDEO0 (manual 3.3.5.7) is 24 MHz * (N+1) / (M1+1) with a fixed post
+// divider of 4 for the "1X" output, PLL_DE (3.3.5.11) is
+// 24 MHz * (N+1) / (M1+1) / (M0+1).
+// Bit 0 is the *output* divider: the default of both PLLs (0x08006203 /
+// 0x08002301) has it set, which halves the rate, so a setting must not be
+// derived from the reset value by only changing N.
 // The enable sequence is off -> EN -> EN|LOCK_EN -> +OUT_EN.
 // N = 98, M1 = 1: 1188 MHz VCO ("4X"), 297 MHz on the "1X" output.
 #define H616_PLL_VIDEO0_1188MHZ 0x80006202
 // N = 24, M1 = 0, P = 0: 600 MHz, the rate the DE33 mixer requires, so de_clk
 // (CCU 0x600) has to keep its /1.
 #define H616_PLL_DE_600MHZ      0x80001800
+
+#define H616_PLL_LOCK_TIMEOUT 20000000u
+
+// Bring a PLL up with the documented sequence (3.3.5.1 / 3.3.5.7: EN,
+// LOCK_EN, wait for LOCK, then OUT_EN; h616_spl.c does the same for
+// PLL_CPUX). OUT_EN while the PLL is still unlocked feeds an unsettled clock
+// to the display blocks, and the HDMI 3D TX PHY locks its PLL onto the TMDS
+// character rate derived from it, so the wait is not optional; it is bounded
+// and names the PLL, because a black screen has to say why.
+#define h616_pll_enable(reg, setting, name)                              \
+  do {                                                                   \
+    (reg) = 0;                                                           \
+    udelay(10);                                                          \
+    (reg) = (setting);                                                   \
+    (reg) = (setting) | BIT(29);                                         \
+    for (uint32_t i = 0; i < H616_PLL_LOCK_TIMEOUT && !((reg) & BIT(28)); ++i) {} \
+    if ((reg) & BIT(28)) {                                               \
+      (reg) = (setting) | BIT(29) | BIT(27);                             \
+      udelay(20);                                                        \
+    } else                                                               \
+      printf("warning: %s did not lock, reg 0x%lx\n", (name),          \
+             (unsigned long)(reg));                                    \
+  } while (0)
 
 // PLL_VIDEO0 (24 MHz * (N + 1) / M1, 4X output) and PLL_DE, then the module
 // gates of the DE and of the display interface top block.
@@ -156,19 +183,8 @@ static void h616_display_clocks_init(void)
   // Display interface top block: bit 16 RST, bit 0 GATE.
   DISPLAY_IF_TOP_BGR_REG = BIT(16) | BIT(0);
 
-  PLL_VIDEO0_CTRL_REG = 0;
-  PLL_VIDEO0_CTRL_REG = H616_PLL_VIDEO0_1188MHZ;
-  PLL_VIDEO0_CTRL_REG = H616_PLL_VIDEO0_1188MHZ | BIT(29); // + LOCK_EN
-  for (int i = 0; i < 100 && !(PLL_VIDEO0_CTRL_REG & BIT(28)); ++i)
-    udelay(100);
-  PLL_VIDEO0_CTRL_REG = H616_PLL_VIDEO0_1188MHZ | BIT(29) | BIT(27); // + OUT_EN
-
-  PLL_DE_CTRL_REG = 0;
-  PLL_DE_CTRL_REG = H616_PLL_DE_600MHZ;
-  PLL_DE_CTRL_REG = H616_PLL_DE_600MHZ | BIT(29);
-  for (int i = 0; i < 100 && !(PLL_DE_CTRL_REG & BIT(28)); ++i)
-    udelay(100);
-  PLL_DE_CTRL_REG = H616_PLL_DE_600MHZ | BIT(29) | BIT(27);
+  h616_pll_enable(PLL_VIDEO0_CTRL_REG, H616_PLL_VIDEO0_1188MHZ, "PLL_VIDEO0");
+  h616_pll_enable(PLL_DE_CTRL_REG, H616_PLL_DE_600MHZ, "PLL_DE");
 
   // de_clk (CCU 0x600) = PLL_DE / 1 (bits 3:0 M, bit 24 parent, bit 31 GATE):
   // 600 MHz, the rate the DE33 mixer requires. bus_de (0x60c): bit 0 GATE, bit 16 RST.
@@ -188,12 +204,13 @@ static void h616_display_clocks_init(void)
 //     H616's TCON_TV0 (0x06515000) is index 2.
 //   - GATE_SRC bit 20 is the clock gate of the TCON_TV0 path; the TCON's
 //     channel 1 has no clock until it is set.
-//   - GATE_SRC bits 29:28 select the TCON that drives the HDMI input
-//     (0 = TCON_TV0).
+//   - GATE_SRC bits 29:28 select the TCON that drives the HDMI input, which
+//     is the field "index - 1" of the TCON, i.e. 1 for TCON_TV0. With the
+//     reset value 0 the transmitter is fed from the dead TCON_TV1.
 static void h616_tcon_top_init(void)
 {
   TCON_TOP_PORT_SEL = TCON_TOP_PORT_DE0_TV0;
-  TCON_TOP_GATE_SRC = TCON_TOP_TCON_TV0_GATE | TCON_TOP_HDMI_SRC(0);
+  TCON_TOP_GATE_SRC = TCON_TOP_TCON_TV0_GATE | TCON_TOP_HDMI_SRC(TCON_TOP_HDMI_SRC_TV0);
 }
 
 // Return the FACTOR_M field (bits 3:0) that divides PLL_VIDEO0(1X) by
@@ -334,11 +351,12 @@ static int h616_hdmi_phy_setup(void)
   udelay(10000);
 
   // Power the PHY up again (deassert GEN2_PDDQ, set GEN2_TXPWRON) and wait
-  // for the PLL to lock.
+  // for the PLL to lock. dw_hdmi.c dw_hdmi_phy_power_on() gives the PLL
+  // ~250 ms, the same budget is used here.
   HDMI_PHY_CONF0 = 0x3e;
   HDMI_PHY_CONF0 = 0x2e;
-  for (int i = 0; i < 1000 && !(HDMI_PHY_STAT0 & HDMI_PHY_TX_PHY_LOCK); ++i)
-    udelay(100);
+  for (int i = 0; i < 250 && !(HDMI_PHY_STAT0 & HDMI_PHY_TX_PHY_LOCK); ++i)
+    udelay(1000);
 
   return (HDMI_PHY_STAT0 & HDMI_PHY_TX_PHY_LOCK) != 0;
 }
@@ -372,30 +390,17 @@ static int h616_hdmi_init(void)
   HDMI_BGR_REG       = 0x30001;
   udelay(50);
 
-  // Take the PHY out of power-down.
+  // Take the PHY out of power-down (the "REXT" calibration resistors): linux
+  // sun50i_hdmi_phy_init_h6() writes REXT_EN (bit 31) and 3 << 22.
   MEM(HDMI_PHY_BASE + 4) = 0x80000000;
   MEM(HDMI_PHY_BASE + 4) = 0x80c00000;
   udelay(2000);
 
-  // The PHY words h616_hdmi_phy_setup() writes are only valid for the TMDS
-  // character rate of the board's default mode (148.5 MHz covers 720p120 and
-  // 1080p60). Every other rate needs its own mpll / current / symbol / level
-  // settings (the sun50i_hdmi_phy tables in patches.drm), which are not
-  // implemented here, so a board at another TMDS clock needs new PHY words.
-  if (default_timing.pixelclock.typ != AWBM_BOARD_DISPLAY_PIXCLK_HZ)
-    printf("warning: HDMI PHY is configured for %lu Hz TMDS, this mode needs %lu Hz\n",
-           (unsigned long)AWBM_BOARD_DISPLAY_PIXCLK_HZ,
-           (unsigned long)default_timing.pixelclock.typ);
-
-  // Retry once: the PHY power-down / reset / configure / power-up sequence
-  // does not always lock the PHY on the first pass.
-  if (!h616_hdmi_phy_setup() && !h616_hdmi_phy_setup())
-    printf("warning: HDMI PHY did not lock\n");
-
-  // HDMI frame composer timing, derived from default_timing. Its polarity bits
-  // describe the signals as the HDMI controller *receives* them: the TCON
-  // inverts active-low syncs (see h616_tcon_tv_init()), so a mode with negative
-  // syncs arrives active high here.
+  // HDMI frame composer timing, derived from default_timing (dw_hdmi.c
+  // hdmi_av_composer(), "step B.1", which runs before the PHY). Its polarity
+  // bits describe the signals as the HDMI controller *receives* them: the
+  // TCON inverts active-low syncs (see h616_tcon_tv_init()), so a mode with
+  // negative syncs arrives active high here.
   uint8_t invidconf = HDMI_FC_INVIDCONF_DVI_MODEZ_HDMI_MODE
                     | HDMI_FC_INVIDCONF_IN_I_P_PROGRESSIVE
                     | HDMI_FC_INVIDCONF_DE_IN_POLARITY_ACTIVE_HIGH;
@@ -418,6 +423,12 @@ static int h616_hdmi_init(void)
   HDMI_FC_HSYNCINWIDTH1 = hsync >> 8;
   HDMI_FC_VSYNCINDELAY  = vfp & 0xff;
   HDMI_FC_VSYNCINWIDTH  = vsync & 0xff;
+
+  // dw_hdmi.c dw_hdmi_enable_video_path() ("step B.3"), and the clock domains
+  // of MC_CLKDIS come first here: its reset value gates every domain (the
+  // dw_hdmi.c shadow starts at 0x7f), so without releasing them the PHY's
+  // lock poll has no TMDS clock and audio_hdmi_init(), which runs right after
+  // display_init(), finds no AUD clock either.
   HDMI_FC_CTRLDUR     = 12;
   HDMI_FC_EXCTRLDUR   = 32;
   HDMI_FC_EXCTRLSPAC  = 1;
@@ -425,8 +436,27 @@ static int h616_hdmi_init(void)
   HDMI_FC_CH1PREAM    = 0x16;
   HDMI_FC_CH2PREAM    = 0x21;
   HDMI_MC_FLOWCTRL    = HDMI_MC_FLOWCTRL_FEED_THROUGH_OFF_CSC_BYPASS;
-  HDMI_MC_CLKDIS      = 0;  // enable all clock domains; the TMDS clock must
+  HDMI_MC_CLKDIS      = 0;  // no domain may stay gated: the TMDS clock must
                             // not be stopped for the link to work
+
+  // The PHY words h616_hdmi_phy_setup() writes are only valid for the TMDS
+  // character rate of the board's default mode (148.5 MHz covers 720p120 and
+  // 1080p60). Every other rate needs its own mpll / current / symbol / level
+  // settings (the sun50i_hdmi_phy tables in patches.drm), which are not
+  // implemented here, so a board at another TMDS clock needs new PHY words.
+  if (default_timing.pixelclock.typ != AWBM_BOARD_DISPLAY_PIXCLK_HZ)
+    printf("warning: HDMI PHY is configured for %lu Hz TMDS, this mode needs %lu Hz\n",
+           (unsigned long)AWBM_BOARD_DISPLAY_PIXCLK_HZ,
+           (unsigned long)default_timing.pixelclock.typ);
+
+  // dw_hdmi.c dw_hdmi_phy_init() runs the PHY power-down / reset / configure /
+  // power-up sequence twice, so this does too; the second pass is what makes
+  // the first pass' failures visible. PHY_STAT0 names the state: bit 2 is
+  // TX_PHY_LOCK, bit 1 RX_SENSE, bit 0 HPD, so "did not lock" with bit 1 clear
+  // means the link, not the PLL, is dead.
+  if (!h616_hdmi_phy_setup() && !h616_hdmi_phy_setup())
+    printf("warning: HDMI PHY did not lock, PHY_STAT0 0x%x\n",
+           (unsigned)HDMI_PHY_STAT0);
 
   udelay(1000);
 
@@ -593,13 +623,18 @@ int display_init(const struct display_phys_mode_t *mode)
 #elif defined(AWBM_PLATFORM_h616)
   // The clocks and the HDMI/TCON blocks are set up from the physical mode
   // here; the DE33 mixer needs the frame buffers, so it is initialized in
-  // display_set_mode(), which the application calls right after this.
+  // display_set_mode(), which startup() calls before it uses the vblank tick.
   h616_display_clocks_init();
-  h616_hdmi_init();
-  // TCON TOP must route mixer 0 to the TCON_TV0 and open its clock gate
-  // before the TCON is started.
+  // TCON TOP routes mixer 0 to TCON_TV0, opens that path's clock gate and
+  // selects the TCON feeding the HDMI input; h616_tcon_tv_init() then starts
+  // the pixel clock and the syncs the HDMI controller receives. Both precede
+  // h616_hdmi_init(), because that powers up the 3D TX PHY, configures it and
+  // polls for TX_PHY_LOCK, and its PLL locks onto the TMDS character clock of
+  // that pixel stream: linux enables the CRTC/TCON before the bridge chain
+  // reaches dw_hdmi_phy_init().
   h616_tcon_top_init();
   h616_tcon_tv_init();
+  h616_hdmi_init();
   if (1) {
 #else
 #error missing display initialization

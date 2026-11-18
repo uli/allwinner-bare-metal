@@ -152,12 +152,15 @@ extern int display_is_pal;
   #define TCON_TOP_PORT_DE0_MSK     (0x3 << 0)
   #define TCON_TOP_PORT_DE0_TV0     2
   #define TCON_TOP_PORT_DE1_MSK     (0x3 << 4)
-  // GATE_SRC bits 29:28 = the TCON that drives the HDMI input; the field is
-  // "TCON index - 1", so TCON_TV0 (index 2) would be 1, while 0 is the reset
-  // value that works on the H616. If the picture stays black, try
-  // TCON_TOP_HDMI_SRC(1). Bits 24/20/16 gate the TCON_TV1/TCON_TV0/DSI paths.
+  // GATE_SRC bits 29:28 = the TCON that drives the HDMI input. The field is
+  // "TCON index - 1" (linux sun8i_tcon_top.c set_hdmi_src() rejects every
+  // tcon < 2 and writes tcon - 1), so the HDMI TX is fed from TCON_TV0 only
+  // with 1: at the reset value 0 it is fed from TCON_TV1, which is not
+  // clocked, and the HDMI 3D TX PHY has no TMDS clock to lock onto.
+  // Bits 24/20/16 gate the TCON_TV1/TCON_TV0/DSI paths.
   #define TCON_TOP_HDMI_SRC_MSK     (0x3 << 28)
   #define TCON_TOP_HDMI_SRC(v)      (((v) & 3) << 28)
+  #define TCON_TOP_HDMI_SRC_TV0     1
   #define TCON_TOP_TCON_TV0_GATE    BIT(20)
   #define TCON_TOP_TCON_TV1_GATE    BIT(24)
   #define TCON_TOP_TCON_DSI_GATE    BIT(16)

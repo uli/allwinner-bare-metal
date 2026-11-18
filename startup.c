@@ -218,6 +218,16 @@ void startup()
   // The tick comes from the display vblank interrupt (LCD0_IRQ; interrupts.c
   // makes the 60 Hz tick).  HSTIMER0 is the no-display fallback only: running
   // both would double the 60 Hz rate sys_init_timer() assumes.
+  //
+  // The vblank is produced by the pipeline, and on the DE33 the mixer only
+  // starts once its frame buffers exist, which display_set_mode() is what
+  // allocates and programs.  So the mixer has to be brought up here, before
+  // sys_init_timer() waits for the first tick; the application's own
+  // display_set_mode() call in main() then just reprograms the same 1:1
+  // geometry (display_set_mode() ignores the requested size on this SoC).
+  if (display_is_digital)
+    display_set_mode(DISPLAY_PHYS_RES_X, DISPLAY_PHYS_RES_Y, 0, 0);
+
   if (!display_is_digital) {
     boot_progress("no digital display: HSTIMER0 drives the tick");
     h616_hs_timer_init();
