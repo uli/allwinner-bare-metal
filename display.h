@@ -380,6 +380,16 @@ extern int display_is_pal;
 // channel (RGB/YUV input, it has the vi_scaler), channels 1..3 are the "UI"
 // channels. This framework uses channel 0.
 
+// SRAM C owner switch, SYS_CFG 0x03000004 bit 24 (1 = CPU). The DE keeps its
+// line buffers in the 64 KB it lends to SRAM C (manual 3.5.2.1), the reset
+// state hands that SRAM to the CPU, and with it there the mixer core does not
+// run: its engine/disp windows stop answering and the TCON FIFO underflows.
+// Neither the register nor the bit is documented; the encoding is mainline's
+// sram row for "allwinner,sun50i-a64-sram-c" (reg 0x04, 24:24, 0 = de2) and
+// u-boot's sunxi_de2_composer_init().
+#define SYS_CFG_SRAM_C_CTRL           MEM(0x03000004)
+#define SYS_CFG_SRAM_C_OWNER_CPU      BIT(24)
+
 // DE33 CCU block: besides the gates/resets, two undocumented registers have to
 // be written before use: 0 at base + 0x24 and 0xa980 at base + 0x28.
 #define DE33_CCU_UNKNOWN0             MEM(DE_CLOCK_BASE + 0x024)

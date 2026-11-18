@@ -180,6 +180,13 @@ struct display_timing default_timing;
 // gates of the DE and of the display interface top block.
 static void h616_display_clocks_init(void)
 {
+  // Hand SRAM C, whose 64 KB the DE33 borrows for its line buffers, to the DE
+  // before its clocks run: mainline claims it in the DE bus probe, which
+  // populates the mixer only after the claim, and u-boot clears the bit before
+  // it touches the DE clock registers. SYS_CFG carries other bits, so this
+  // stays a read-modify-write.
+  SYS_CFG_SRAM_C_CTRL &= ~SYS_CFG_SRAM_C_OWNER_CPU;
+
   // Display interface top block: bit 16 RST, bit 0 GATE.
   DISPLAY_IF_TOP_BGR_REG = BIT(16) | BIT(0);
 
@@ -475,9 +482,9 @@ static int h616_hdmi_init(void)
 
   // dw_hdmi.c dw_hdmi_phy_init() runs the PHY power-down / reset / configure /
   // power-up sequence twice, so this does too; the second pass is what makes
-  // the first pass' failures visible. PHY_STAT0 names the state: bit 2 is
-  // TX_PHY_LOCK, bit 1 RX_SENSE, bit 0 HPD, so "did not lock" with bit 1 clear
-  // means the link, not the PLL, is dead.
+  // the first pass' failures visible. PHY_STAT0 (databook 6.6.5) names the
+  // state: bit0 TX_PHY_LOCK, bit1 HPD, bits 7:4 RX_SENSE, so "did not lock"
+  // with bit1 clear means the link, not the PLL, is dead.
   if (!h616_hdmi_phy_setup() && !h616_hdmi_phy_setup())
     printf("warning: HDMI PHY did not lock, PHY_STAT0 0x%x\n",
            (unsigned)HDMI_PHY_STAT0);
@@ -552,7 +559,7 @@ static void h616_de33_mixer_init(void)
   DE33_BLD_FC_COLOR(0) = DE33_BLEND_COLOR_BLACK;
   for (int pipe = 0; pipe < 4; ++pipe)
     DE33_BLD_MODE(pipe) = DE33_BLD_MODE_DEF;
-  DE33_BLD_PIPE_CTL &= ~DE33_BLD_PIPE_CTL_EN_MSK;
+  // PIPE_CTL already holds only FC_EN(0), so no pipeline is enabled here.
   DE33_BLD_PREMUL = 0;   // no premultiplied source
   DE33_BLD_OUTCTL = 0;   // progressive (bit 1 = interlaced)
 
@@ -585,8 +592,7 @@ static void h616_de33_mixer_init(void)
   // 7) Route channel 0 to pipeline 0 and enable layer and pipeline. Nothing
   // else switches a DE33 channel on, and no channel register is written:
   // linux's DE33 driver leaves PIPELINE_MODE at its reset value.
-  DE33_BLD_ROUTE = (DE33_BLD_ROUTE & ~DE33_BLD_ROUTE_MSK(0))
-                 | (0 << DE33_BLD_ROUTE_SHIFT(0));
+  DE33_BLD_ROUTE = 0;   // pipeline 0 <- channel 0, the other pipelines unrouted
   DE33_LAYER_ATTR(0) |= DE33_LAYER_ATTR_EN;
   DE33_BLD_PIPE_CTL |= DE33_BLD_PIPE_CTL_EN(0);
 
@@ -752,6 +758,23 @@ void display_set_mode(int x, int y, int ovx, int ovy)
              (unsigned)DE33_BLD_PIPE_CTL, (unsigned)DE33_BLD_ROUTE,
              (unsigned)DE33_LAYER_ATTR(0), (unsigned)DE33_LAYER_L0ADDR(0),
              (unsigned)DE33_LAYER_PITCH0(0), (unsigned)DE_MIXER0_GLB_SIZE);
+      // The DE33 SCLK (module) gate decides whether the engine/disp windows
+      // run at all: the top register file is reachable over the AHB (HCLK)
+      // even when SCLK is off, so a working GLB_SIZE with a dead layer is the
+      // signature of a missing module clock, not a bad address.
+      printf("Display de33 ccu: SCLK 0x%x HCLK 0x%x RST 0x%x DIV 0x%x, "
+             "GLB_CTL 0x%x GLB_SIZE 0x%x, fb 0x%x\n",
+             (unsigned)DE_SCLK_GATE, (unsigned)DE_HCLK_GATE,
+             (unsigned)DE_AHB_RESET, (unsigned)DE_SCLK_DIV,
+             (unsigned)DE_MIXER0_GLB_CTL, (unsigned)DE_MIXER0_GLB_SIZE,
+             (unsigned)framebuffer1);
+      // A dead engine/disp window has one more cause than a missing mixer
+      // clock: the SRAM C owner bit (the DE's line buffers) and the AHB
+      // gate/reset of the whole DE block in front of every window.
+      printf("Display sram: SRAM_C 0x%x (bit 24 = CPU), DE_CLK 0x%x DE_BGR 0x%x, "
+             "TOP_BGR 0x%x\n",
+             (unsigned)SYS_CFG_SRAM_C_CTRL, (unsigned)DE_CLK_REG,
+             (unsigned)DE_BGR_REG, (unsigned)DISPLAY_IF_TOP_BGR_REG);
     }
 #else
     de2_init();
