@@ -239,36 +239,11 @@ spl_exc_park:
   .global spl_enter_el1_svc
   .type spl_enter_el1_svc, %function
 spl_enter_el1_svc:
-  // NO GIC ACCESS HERE - the H616 has a GIC-400 (GICv2), whose registers are
-  // memory-mapped only, and the core's CP15 GIC interface is not implemented
-  // on this SoC.
-  // * H616 manual 2.2.6.4 / 3.8 give the controller block as
-  //   0x03020000-0x0302FFFF and refer to "the GIC PL400 technical reference
-  //   manual and ARM GIC Architecture Specification V2.0" - PL400 = GIC-400,
-  //   a GICv2 implementation; its Distributor sits at 0x03021000 (the
-  //   manual's own example writes 0x03021104, GICD_ISENABLER1) and its CPU
-  //   interface at 0x03022000 (linux-6.1.55/arch/arm64/boot/dts/allwinner/
-  //   sun50i-h616.dtsi: compatible = "arm,gic-400", reg = <0x03021000
-  //   0x1000>, <0x03022000 0x2000>, ...). interrupts.c drives both.
-  // * The Cortex-A53's CP15 GIC rows are the *GICv3/GICv4* CPU interface,
-  //   not a GICv2 one: DDI 0500J ch. 9 "The Cortex-A53 processor implements
-  //   the GIC CPU interface as described in the Generic Interrupt Controller
-  //   (GICv4) architecture. This interfaces with an external GICv3 or GICv4
-  //   interrupt distributor component", Table 9-3 "AArch32 GIC CPU interface
-  //   system accesses" = ICC_PMR c4/c6/0, ICC_IAR1 c12/c12/0, ICC_EOIR1 .../1,
-  //   ICC_BPR1 .../3, ICC_CTLR .../4, ICC_SRE .../5, ICC_IGRPEN0 .../6,
-  //   ICC_IGRPEN1 .../7.
-  // * DDI 0500J Table A-4, GICCDISABLE: "Globally disables the GIC CPU
-  //   interface logic and routes the 'External' signals directly to the
-  //   processor: ... Drive this signal HIGH when using a legacy interrupt
-  //   controller such as GIC-400 which does not support GICv3 or GICv4", and
-  //   ch. 9: "Asserting the GICCDISABLE signal HIGH at reset removes access
-  //   to the memory-mapped and system GIC CPU Interface registers." With
-  //   Allwinner's GIC-400 wired to the cores that signal is HIGH, so every
-  //   "mrc/mcr p15, ..., c12, c12, n" - at EL3 as well as at EL1, with any
-  //   op1 - is an Undefined Instruction.
-  // The EL3 -> EL1 hand-off below needs no interrupt-controller state at
-  // all; SCR, SPSR and the return address are all it writes.
+  // allow enabling the FPU in non-secure mode
+  mrc p15, 0, r1, c1, c1, 2 // NSACR
+  orr r1, r1, #0x00000c00   // cp10 (bit 10) | cp11 (bit 11)
+  mcr p15, 0, r1, c1, c1, 2 // NSACR, writable at EL3 only
+  isb
 
   // SCR_EL3 = NS (bit0, the framework is the Non-secure world) | RES1 (bit6);
   // RW (bit10) stays 0, so the lower exception level runs AArch32, and HCE

@@ -564,6 +564,12 @@ _smp_trampoline_a32:
 	and	r0, r0, #3		// core ID
 	bl	early_puthex
 #endif
+	// NSACR (c1, c1, 2) = cp10 (bit 10) | cp11 (bit 11): enable Non-secure
+	// access to the FPU
+	mrc	p15, 0, r1, c1, c1, 2	// NSACR
+	orr	r1, r1, #0x00000c00	// cp10 | cp11
+	mcr	p15, 0, r1, c1, c1, 2	// writable at EL3 only
+
 	// No GIC access at this EL3 hand-off either: the H616's interrupt
 	// controller is a GIC-400 (GICv2) with a memory-mapped Distributor at
 	// 0x03021000 and CPU interface at 0x03022000, and the Cortex-A53 GIC
