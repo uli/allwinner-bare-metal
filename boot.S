@@ -376,6 +376,11 @@ start_secondary:
 	// Secondary cores come out of reset with the MMU, the caches, the FPU
 	// disabled and VBAR = 0 (the read-only BROM). The setup below clobbers
 	// r0, hence the core ID is kept in r5.
+	//
+	// The CP10/CP11 write works only because _smp_trampoline_a32() has
+	// granted this core's Non-secure EL1 access to the FPU through NSACR at
+	// EL3: with NSACR.cp10 = 0 the CPACR fields are RAZ/WI and the "VMSR
+	// FPEXC,r0" below is an Undefined Instruction.
 	MRC p15,0,r0,c1,c0,2
 	ORR r0,r0,#0x00f00000
 	MCR p15,0,r0,c1,c0,2
