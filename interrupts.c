@@ -106,11 +106,18 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
     // keep the HDMI and the analog output sample-locked.
     break;
 
+  // Acknowledge only the TCON that fired: TCON_TV1 (LCD1) has its clock gate
+  // closed and its reset asserted by h616_tcon_tv_init(), and touching a gated
+  // Allwinner block can stall the bus.
   case LCD0_IRQ:
+    tick_counter++;
+    LCD0_GINT0 &= ~LCD0_GINT0_VB_FLAG;  // W0-clear, stops the level source
+    hook_display_vblank();
+    break;
+
   case LCD1_IRQ:
     tick_counter++;
-    LCD0_GINT0 &= ~(1 << 14);
-    LCD1_GINT0 &= ~(1 << 14);
+    LCD1_GINT0 &= ~LCD0_GINT0_VB_FLAG;
     hook_display_vblank();
     break;
 
@@ -259,10 +266,13 @@ void __attribute__((weak)) hook_data_abort(void)
 //
 // The GIC setup below is the H3 setup: MMIO only, and GICC is banked per
 // core, so every core programs its own CPU interface. The framework runs
-// Non-secure (SCR.NS = 1) and puts every interrupt in group 1, the group a
-// Non-secure access owns; the group-0 (Secure) enable bits of GICD_CTLR /
-// GICC_CTLR are RAZ/WI for it, and both are written, as the in-tree GIC-400
-// drivers do.
+// Non-secure (SCR.NS = 1) and therefore owns group 1: the group-0 (Secure)
+// enable bits of GICD_CTLR / GICC_CTLR are RAZ/WI for it, and both are
+// written, as the in-tree GIC-400 drivers do. For any write below to have an
+// effect the interrupts must already sit in group 1 - GICD_IGROUPRn is
+// Secure-only (DDI 0471B 3.2.1) and IHI0048B 3.4 makes the GIC ignore a
+// Non-secure write to the state of a group-0 interrupt - so the grouping is
+// done by the SPL at EL3 (spl_enter_el1_svc()).
 //
 // No CP15 "ICC_*" access anywhere in this file: those registers are not
 // implemented on this SoC, and every "mrc/mcr p15, ..., c12, c12, n" is an
@@ -276,12 +286,20 @@ void __attribute__((no_sanitize("all"))) install_ivt()
   volatile struct gicd_reg *gicd = (volatile struct gicd_reg *)GICD_BASE;
 
   // Disable everything (U-Boot leaves its own sources enabled: EMAC, MMC,
-  // ...) and select group 1 for all interrupts: GICD_ICENABLER is W1C,
-  // GICD_IGROUPR = 0xffffffff selects group 1 for SGIs, PPIs and SPIs.
+  // ...); GICD_ICENABLER is W1C. The GICD_IGROUPR write selects group 1 on
+  // the H3 and is ignored on this SoC (Secure-only register, RAZ/WI for a
+  // Non-secure access), where the SPL hands the grouping over.
   for (int i = 0; i < 32; ++i) {
     gicd->icenabler[i]  = 0xffffffff;
     gicd->igroupr[i]    = 0xffffffff;
   }
+  // Level-high for every SPI: the GIC-400 resets GICD_ICFGRn (0xC08-0xC7C) to
+  // 0x55555555 = edge (DDI 0471B 3.3), and the Allwinner sources are status
+  // bits that are already set when a driver enables them (TCON vblank flag,
+  // audio hub TX FIFO empty), so an edge never arrives.  icfgr[0] (SGIs) and
+  // icfgr[1] (PPIs) are read-only, the SPI groups start at icfgr[2].
+  for (int i = 2; i < 32; ++i)
+    gicd->icfgr[i] = 0;
   // Lowest priority for every interrupt; writes to unimplemented interrupt
   // IDs are ignored, and the SGI/PPI target bytes are read-only in the
   // GIC-400 (DDI 0471B 3.1, note h), so their target stays as configured.

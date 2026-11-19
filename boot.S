@@ -117,12 +117,13 @@ DSB
 ISB
 	early_msg MSG_CP15_DONE
 #if AWBM_BOARD_EARLY_DEBUG
-	// Print MPIDR[31:28], the "GIC CPU support" field of the Cortex-A53:
-	// 0 = the core GIC CPU interface is disabled (GICCDISABLE HIGH), 1 =
-	// it is enabled (ARM Cortex-A53 TRM DDI 0500J, MPIDR). The H616 code
-	// assumes 0, which is what the attached GIC-400 implies.
+	// Print ID_PFR1[31:28], the "GIC CPU support" field of the
+	// Cortex-A53: 0 = the core's GIC CPU interface is disabled
+	// (GICCDISABLE HIGH), 1 = enabled (DDI 0500J, ID_PFR1). The H616 code
+	// assumes 0, which is what the attached GIC-400 implies; MPIDR has no
+	// such field (MPIDR[31] = M, [30] = UP, [29:25] RES0).
 	early_msg .Lmsg_giccpu
-	mrc	p15, 0, r0, c0, c0, 5	// MPIDR
+	mrc	p15, 0, r0, c0, c1, 1	// ID_PFR1
 	mov	r0, r0, lsr #28
 	and	r0, r0, #0xf
 	bl	early_puthex
@@ -280,10 +281,10 @@ early_hexchars:
 .Lmsg_cp15_done_h616:
 	.asciz	"[sunxi-boot] CPACR/FPEXC/ACTLR/CNTKCTL/VBAR set, GIC-400 left to MMIO, I-cache+TLB invalidated\r\n"
 	//
-	// 2. The "GIC CPU support" field of MPIDR, printed by the marker in
+	// 2. The "GIC CPU support" field of ID_PFR1, printed by the marker in
 	//    _reset.
 .Lmsg_giccpu:
-	.asciz	"[sunxi-boot] MPIDR[31:28] GIC CPU support = 0x"
+	.asciz	"[sunxi-boot] ID_PFR1[31:28] GIC CPU support = 0x"
 .Lmsg_giccpu_tail:
 	.asciz	" (0 = core GIC CPU interface disabled, GIC-400 -> MMIO only)\r\n"
 #endif

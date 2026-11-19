@@ -211,8 +211,13 @@ spl_exc_park:
 // 0471B "CPU interface register overview") and IHI0048B 4.4.2 MaskRegWrite()
 // ignores a Non-secure write to it while bit 7 is 0 - and IHI0048B 3.3.2: "A
 // value of zero, the register reset value, masks all interrupts from being
-// signaled to the associated processor". Without that Secure write the
-// application at Non-secure EL1 never receives an interrupt.
+// signaled to the associated processor". The Distributor's interrupt grouping
+// is handed over here for the same reason: GICD_IGROUPRn is Secure-only (DDI
+// 0471B 3.2.1) and resets to group 0, and IHI0048B 3.4 makes every Non-secure
+// write to a group 0 interrupt's state (enable, priority, target, type) be
+// ignored, so an application at Non-secure EL1 can never enable an interrupt
+// it has to own. Without these Secure writes the application at Non-secure
+// EL1 never receives an interrupt.
 // ---------------------------------------------------------------------------
   .align 2
   .global spl_enter_el1_svc
@@ -222,6 +227,21 @@ spl_enter_el1_svc:
   mrc p15, 0, r1, c1, c1, 2 // NSACR
   orr r1, r1, #0x00000c00   // cp10 | cp11
   mcr p15, 0, r1, c1, c1, 2
+  isb
+
+  // GICD_IGROUPR0..31 = group 1 (Non-secure) for every interrupt, at
+  // 0x03021080 (GICD_IGROUPR0 of interrupts.h). The GIC-400 implements the
+  // Security Extensions, and the framework is a Non-secure application: only
+  // this Secure write can move the interrupts out of the reset group 0, see
+  // the comment above and u-boot/arch/arm/lib/gic_64.S gic_init_secure_el3,
+  // which programs the same registers at EL3.
+  ldr r1, =0x03021080
+  mov r3, #0xffffffff
+  mov r4, #32               // the GIC-400 decodes 0x080-0x0bc
+1:
+  str r3, [r1], #4
+  subs r4, r4, #1
+  bne 1b
   isb
 
   // GICC_CTLR = EnableGrp0 (bit0) | EnableGrp1 (bit1), GICC_PMR = 0xff, at

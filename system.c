@@ -102,6 +102,24 @@ void sys_init_timer(void)
   else {
     printf("no 60 Hz display tick, using the 24 MHz counter\n");
     sys_freq = 24000000;
+#ifdef AWBM_PLATFORM_h616
+    // The tick source is the TCON vblank SPI (LCD0_IRQ, 98), so a missing
+    // tick is an interrupt that never arrived. GICD_IGROUPR reads 0 for a
+    // Non-secure access (DDI 0471B 3.2.1) whatever the real group is; the
+    // enable / pending / HPPIR reads are the Non-secure view of the group
+    // this framework owns, and a pending bit with HPPIR 0x3ff means the CPU
+    // interface never signals (grouping, PMR or GICC_CTLR).
+    volatile struct gicd_reg *gicd = (volatile struct gicd_reg *)GICD_BASE;
+    volatile struct gicc_reg *gicc = (volatile struct gicc_reg *)GICC_BASE;
+    printf("gic: TYPER 0x%lx ISENABLER[3] 0x%lx ISPENDR[3] 0x%lx "
+           "ICFGR[3] 0x%lx, GICC CTLR 0x%lx PMR 0x%lx BPR 0x%lx RPR 0x%lx "
+           "HPPIR 0x%lx\n",
+           (unsigned long)gicd->typer, (unsigned long)gicd->isenabler[3],
+           (unsigned long)gicd->ispendr[3], (unsigned long)gicd->icfgr[3],
+           (unsigned long)gicc->ctlr, (unsigned long)gicc->pmr,
+           (unsigned long)gicc->bpr, (unsigned long)gicc->rpr,
+           (unsigned long)gicc->hppir);
+#endif
   }
 
   sys_per_usec = sys_freq / 1000000;
