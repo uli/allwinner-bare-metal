@@ -57,74 +57,22 @@ uint64_t sys_get_msec(void)
 void sys_init_timer(void)
 {
   uint32_t t;
-  uint64_t t1 = 0, t2 = 0;
-  int periods = 0;
+  uint64_t t1, t2;
 
-  // The arch timer needs no initialization here, and that is not a guess:
-  // sys_get_tick() reads the physical counter with "mrrc p15, 0, ..., c14"
-  // (AArch32 MRRCP15, CNTPCT). DDI0487M G8.7.19 gives the access pseudocode
-  // for that encoding, and at "PSTATE.EL == EL1" it traps only when EL2 is
-  // enabled: AArch64 EL2 with CNTHCTL_EL2.E2H0.EL1PCTEN == 0, or AArch32 EL2
-  // with CNTHCTL.PL1PCTEN == 0. This framework runs with SCR_EL3.HCE = 0, so
-  // EL2 is not enabled at all (EL2Enabled() is false) and the read falls
-  // through to "R(t, t2) = PhysicalCountInt()".
-  // CNTKCTL needs no write either: G8.7.15 defines its purpose as "access
-  // from EL0 modes to the physical counter, virtual counter, EL1 physical
-  // timers, and the virtual timer" (PL0PCTEN bit 0, PL0VCTEN bit 1, PL0PTEN
-  // bit 9, PL0VTEN bit 8) and states "Bits [16:10]: Reserved, RES0" -- the
-  // ARMv8 AArch32 view has no EL1PCTEN field at all, and the framework never
-  // executes at EL0. CNTVOFF is irrelevant for the physical counter.
-  // The counter source is the 24 MHz oscillator (sys_per_usec = 24).
+  // arch timer doesn't seem to need initialization
 
-  // The tick is the display vblank (60 Hz, see display.c), so one period is
-  // 1/60 s and the counter difference of two ticks times 60 is the counter
-  // rate. The wait for a tick is bounded by a second of counter ticks: the
-  // display can be absent, and a pipeline that produces no frames must not
-  // stop the boot here (AGENT_PROGRESS.txt 12 is the boot that hung in this
-  // loop).
-  const uint64_t tick_bound = 24000000ULL;
+  t = tick_counter;
+  while (t == tick_counter) {}
 
-  for (int n = 0; n < 2; ++n) {
-    t = tick_counter;
-    const uint64_t start = sys_get_tick();
-    while (t == tick_counter && sys_get_tick() - start < tick_bound)
-      t = tick_counter;
-    if (t == tick_counter)
-      break;
-    if (n == 0)
-      t1 = sys_get_tick();
-    t2 = sys_get_tick();
-    ++periods;
-  }
+  t1 = sys_get_tick();
 
-  if (periods == 2 && t2 > t1)
-    sys_freq = (uint32_t)(t2 - t1) * 60;
-  else {
-    printf("no 60 Hz display tick, using the 24 MHz counter\n");
-    sys_freq = 24000000;
-#ifdef AWBM_PLATFORM_h616
-    // The tick source is the TCON vblank SPI (LCD0_IRQ, 98), so a missing
-    // tick is an interrupt that never arrived. GICD_IGROUPR reads 0 for a
-    // Non-secure access (DDI 0471B 3.2.1) whatever the real group is; the
-    // enable / pending / HPPIR reads are the Non-secure view of the group
-    // this framework owns, and a pending bit with HPPIR 0x3ff means the CPU
-    // interface never signals (grouping, PMR or GICC_CTLR).
-    volatile struct gicd_reg *gicd = (volatile struct gicd_reg *)GICD_BASE;
-    volatile struct gicc_reg *gicc = (volatile struct gicc_reg *)GICC_BASE;
-    printf("gic: TYPER 0x%lx ISENABLER[3] 0x%lx ISPENDR[3] 0x%lx "
-           "ICFGR[3] 0x%lx, GICC CTLR 0x%lx PMR 0x%lx BPR 0x%lx RPR 0x%lx "
-           "HPPIR 0x%lx\n",
-           (unsigned long)gicd->typer, (unsigned long)gicd->isenabler[3],
-           (unsigned long)gicd->ispendr[3], (unsigned long)gicd->icfgr[3],
-           (unsigned long)gicc->ctlr, (unsigned long)gicc->pmr,
-           (unsigned long)gicc->bpr, (unsigned long)gicc->rpr,
-           (unsigned long)gicc->hppir);
-#endif
-  }
+  t = tick_counter;
+  while (t == tick_counter) {}
 
+  t2 = sys_get_tick();
+
+  sys_freq     = (t2 - t1) * 60;
   sys_per_usec = sys_freq / 1000000;
-  if (sys_per_usec == 0)
-    sys_per_usec = 1;  // sys_get_usec() divides by it
   printf("freq %lu per usec %lu\n", sys_freq, sys_per_usec);
 }
 
