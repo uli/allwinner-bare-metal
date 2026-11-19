@@ -262,6 +262,9 @@ void main(void)
 	draw_test_pattern();
 	draw_status_panel();
 	display_swap_buffers();
+	draw_test_pattern();
+	draw_status_panel();
+	display_swap_buffers();
 	printf("[%8llu ms] Test pattern shown on %dx%d\n",
 	       (unsigned long long)sys_get_msec(), screen_width,
 	       screen_height);
