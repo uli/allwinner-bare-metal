@@ -114,7 +114,6 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
     // it in display_set_mode() and documents it as the tick source); the boot
     // log's frame-rate line counts the same events.
     tick_counter++;
-    vblank_counter++;
     // Clear the flag that fired (write 0 to clear): the GIC input is
     // edge-triggered here, so a flag left set means no further edge.
     LCD0_GINT0 &= ~(LCD0_GINT0_LINE_FLAG | LCD0_GINT0_VB_FLAG);

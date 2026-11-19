@@ -34,7 +34,6 @@ extern char _bend2;
 extern char _hend;
 
 extern volatile uint32_t tick_counter;
-extern volatile uint32_t vblank_counter;
 
 void sys_init_timer(void);
 uint64_t sys_get_tick(void);
