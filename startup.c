@@ -30,6 +30,7 @@
 
 
 volatile uint32_t tick_counter;
+volatile uint32_t vblank_counter;	// display vblank frames (H616)
 
 void libc_set_heap(void *start, void *end);
 

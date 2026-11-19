@@ -110,8 +110,14 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
   // closed and its reset asserted by h616_tcon_tv_init(), and touching a gated
   // Allwinner block can stall the bus.
   case LCD0_IRQ:
+    // H616: the display vblank is the framework's 60 Hz tick (startup.c arms
+    // it in display_set_mode() and documents it as the tick source); the boot
+    // log's frame-rate line counts the same events.
     tick_counter++;
-    LCD0_GINT0 &= ~LCD0_GINT0_VB_FLAG;  // W0-clear, stops the level source
+    vblank_counter++;
+    // Clear the flag that fired (write 0 to clear): the GIC input is
+    // edge-triggered here, so a flag left set means no further edge.
+    LCD0_GINT0 &= ~(LCD0_GINT0_LINE_FLAG | LCD0_GINT0_VB_FLAG);
     hook_display_vblank();
     break;
 

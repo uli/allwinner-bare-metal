@@ -105,6 +105,7 @@ extern int display_is_pal;
   #define LCD0_GINT0_VB_FLAG      BIT(14)
   #define LCD0_GINT0_LINE_FLAG    BIT(12)
   #define LCD0_TICK_INT_EN        LCD0_GINT0_LINE_INT_EN
+  #define LCD0_TICK_INT_LINE      1
 #elif defined(AWBM_PLATFORM_h616)
   // TCON_TV0 (0x06515000). Its display output comes from channel 1, i.e. the
   // TCON1_* register block, so the LCD0_TCON1_* macros above are the ones the
@@ -156,8 +157,17 @@ extern int display_is_pal;
   // and no vblank interrupt is ever signaled.
   #define LCD0_GINT0_VB_INT_EN  (BIT(31) | BIT(30))
   #define LCD0_GINT0_VB_FLAG    BIT(14)
-  // The vblank is this SoC's tick source (display_init() arms it).
+  #define LCD0_GINT0_LINE_INT_EN BIT(28)
+  #define LCD0_GINT0_LINE_FLAG   BIT(12)
+  // Tick source: the vblank interrupt, once per frame - what linux and
+  // Allwinner's driver enable, and the only source whose flag (bit14) is
+  // observed to be cleared by the acknowledge in interrupts.c. The line
+  // interrupt is not usable: its flag (bit12) latched with GINT1 = 0 in the
+  // pre-fix log (GINT0 0xc0001000) and stayed clear with the same GINT1 and
+  // bit28 enabled (GINT0 0x10004000), i.e. SY1 never reaches the programmed
+  // line on this TCON_TV.
   #define LCD0_TICK_INT_EN      LCD0_GINT0_VB_INT_EN
+  #define LCD0_TICK_INT_LINE    0
 
 // TCON TOP (0x06510000), the block between the DE33 mixer and the TCONs. It
 // has to route mixer 0 to a TCON and open that path's clock gate. Its bus

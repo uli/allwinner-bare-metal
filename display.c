@@ -685,12 +685,14 @@ int display_init(const struct display_phys_mode_t *mode)
 #error missing display initialization
 #endif
     display_is_digital = 1;
-    LCD0_GINT1         = 1;
-    // Arm this platform's tick interrupt (see display.h): on the H616 the
-    // vblank of channel 1, the channel the TCON_TV drives the HDMI TX from,
-    // on the H3 the line interrupt of channel 1 at the line GINT1 selects.
-    LCD0_GINT0         = LCD0_TICK_INT_EN;
+    LCD0_GINT1         = LCD0_TICK_INT_LINE;
+    // Arm this platform's tick interrupt (see display.h): a line interrupt at
+    // the line GINT1 selects, once per frame. Writing 0 to GINT0 clears the
+    // latched flags, and the enable goes in only after irq_enable(): the GIC
+    // inputs here are edge-triggered, so the source must be seen to rise.
+    LCD0_GINT0         = 0;
     irq_enable(LCD0_IRQ);
+    LCD0_GINT0         = LCD0_TICK_INT_EN;
     return 0;
   } else {
     display_is_digital = 0;
