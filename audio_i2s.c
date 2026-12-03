@@ -27,40 +27,17 @@ void __attribute__((weak)) hook_audio_get_sample(int16_t *l, int16_t *r)
 }
 
 #ifdef AWBM_PLATFORM_h616
-// Room in the two TX FIFOs that audio_queue_samples() feeds. Both status
-// registers count *free* words, so the sample loop has to stop when the fuller
-// of the two has (nearly) no room left; neither may be overrun.
 #if AUDIO_ANALOG_CODEC
+// Room in the codec DAC TX FIFO that audio_queue_samples() feeds:
+// AC_DAC_FIFOS[22:8] TXE_CNT counts *free* words (manual 8.4.6.3). Only
+// readable once audio_codec_init() has opened the codec's clock gate - see
+// AUDIO_ANALOG_CODEC above. The audio hub is not in this loop: its TX FIFO is
+// fed by the DMA controller (audio_hdmi.c).
 static int audio_codec_has_room(void)
 {
-	// AC_DAC_FIFOS[22:8] TXE_CNT, the codec's DAC TX FIFO (manual
-	// 8.4.6.3). Only readable once audio_codec_init() has opened the
-	// codec's clock gate - see AUDIO_ANALOG_CODEC above.
 	return ((AC_DAC_FIFOS >> 8) & 0x7fff) > 2;
 }
 #endif
-
-static int audio_ahub_has_room(void)
-{
-	// AHUB_APBIF_TXFIFO_STS(0)[6:0], the audio hub's APBIF_TXDIF0 TX FIFO
-	// (manual 8.1.7.7).
-	return (AHUB_APBIF_TXFIFO_STS(0) & AHUB_APBIF_TXFIFO_STS_CNT) > 4;
-}
-
-static int audio_stream_has_room(void)
-{
-#if AUDIO_ANALOG_CODEC
-	// The analog codec paces the stream; the audio hub joins the
-	// condition only while an HDMI stream is up.
-	return audio_codec_has_room() &&
-	       (!audio_hdmi_enabled || audio_ahub_has_room());
-#else
-	// BOARD-SPECIFIC (board.h): this board has no analog codec, so the
-	// audio hub alone paces the stream - and with no HDMI stream up, the
-	// loop consumes no samples at all.
-	return audio_hdmi_enabled && audio_ahub_has_room();
-#endif
-}
 #endif  // AWBM_PLATFORM_h616
 
 void audio_queue_samples(void)
@@ -74,50 +51,31 @@ void audio_queue_samples(void)
 	}
 	// TXEI clears itself when the FIFO is full again
 #elif defined(AWBM_PLATFORM_h616)
-	// ONE loop feeds the analog codec TX FIFO and the audio hub
-	// APBIF_TXDIF0 TX FIFO (I2S1 -> HDMI transmitter) with the *same*
-	// sample pair, so the analog and the HDMI output are sample-locked.
-	// Two separate loops would consume a different number of samples from
-	// hook_audio_get_sample() on every refill and let the two outputs
-	// drift apart.
+#if AUDIO_ANALOG_CODEC
+	// The analog codec's DAC TX FIFO is fed by the CPU from its FIFO-empty
+	// interrupt (SPI 90): left channel sample first, then right, the 16 bit
+	// sample in the LSB half of AC_DAC_TXDATA
+	// (AC_DAC_FIFOC.FIFO_MODE = 01, manual 8.4.6.4). The HDMI stream is
+	// fed by the DMA controller (audio_hdmi.c), so it consumes samples
+	// independently of this loop.
 	//
-	// Both FIFOs are 128 words deep, and both status registers count
-	// *free* words:
-	//  - codec: AC_DAC_FIFOS[22:8] TXE_CNT (manual 8.4.6.3);
-	//    AC_DAC_FIFOC.FIFO_MODE = 01 takes the 16 bit sample from
-	//    AC_DAC_TXDATA[15:0], left channel first, then right
-	//    (manual 8.4.6.4 "The left channel sample data is first and then
-	//    the right channel sample"),
-	//  - audio hub: AHUB_APBIF_TXFIFO_STS(0)[6:0] (manual 8.1.7.7);
-	//    AHUB_APBIF_TXFIFO_CTRL.IM = 0 takes the sample from the MSB of
-	//    the 32 bit FIFO word, i.e. bits 31:16 (manual 8.1.6,
-	//    APBIF_TXDIFn_FIFODATA), again left channel first.
-	//
-	// audio_stream_has_room() stops the loop as soon as the *fuller* of
-	// the two FIFOs has (nearly) no room left, so neither can be overrun
-	// (AC_DAC_FIFOS bit 1 TXO_INT, APBIF_TXnIRQ_STS bit 1 OI); on a board
-	// without an analog codec it is the audio hub alone (see
-	// AUDIO_ANALOG_CODEC above).
-	while (audio_stream_has_room()) {
+	// The FIFO-empty status bit is acknowledged by the handler before it
+	// calls this function (AC_DAC_FIFOS bits 3:1 are W1C); it clears itself
+	// once the FIFO is above its trigger level again, so a refill that
+	// lifts the FIFO cannot re-enter the handler immediately.
+	while (audio_codec_has_room()) {
 		int16_t l, r;
 
 		hook_audio_get_sample(&l, &r);
 
-		if (AUDIO_ANALOG_CODEC) {
-			AC_DAC_TXDATA = (uint32_t)(uint16_t)l;
-			AC_DAC_TXDATA = (uint32_t)(uint16_t)r;
-		}
-		if (audio_hdmi_enabled) {
-			AHUB_APBIF_TXFIFO(0) = (uint32_t)(uint16_t)l << 16;
-			AHUB_APBIF_TXFIFO(0) = (uint32_t)(uint16_t)r << 16;
-		}
+		AC_DAC_TXDATA = (uint32_t)(uint16_t)l;
+		AC_DAC_TXDATA = (uint32_t)(uint16_t)r;
 	}
-	// The interrupt handlers acknowledge their source before calling this
-	// function (interrupts.c): AC_DAC_FIFOS bits 3:1 and
-	// APBIF_TXnIRQ_STS bits 1:0 are W1C, and both "FIFO empty" flags clear
-	// themselves as soon as the FIFO is above its trigger level again, so
-	// a refill that lifts the FIFO cannot re-enter the handler
-	// immediately.
+#else
+	// BOARD-SPECIFIC (board.h): this board has no analog codec output, and
+	// the audio hub's TX FIFO is fed by the DMA controller, so there is
+	// nothing to feed from the CPU.
+#endif
 #else
 #warning unimplemented
 #endif
@@ -127,15 +85,25 @@ void audio_queue_samples(void)
 
 // PLL_AUDIO bring-up. The codec's digital part and the audio hub are both
 // clocked from PLL_AUDIO(1X), so this PLL is shared by the two audio paths.
-// The factor/pattern pair (manual 3.3.5.12: N = 16, M0 = 2, M1 = 1, P = 2)
-// gives 24 MHz, which the sigma-delta pattern of PLL_AUDIO_PAT0_CTRL_REG
-// dithers to the 24.576 MHz (512 * 48 kHz) that 48 kHz playback needs.
-// Programming order per manual 3.3.2: factors, pattern, restart the lock
-// detector, wait for LOCK, enable.
+// The recipe is mainline's (ccu-sun50i-h616.c, pll_audio_sdm_table[]): fields
+// N 40, M 5, M0 1, M1 0 and the pattern 0xc001eb85, which mainline's rate
+// formula (1X = 24 MHz * (N + WAVE_BOT/2^17) / M / 8, WAVE_BOT = pattern
+// bits 16:0) resolves to exactly 24.576 MHz = 512 * 48 kHz.
+// The exactness is not a detail: the sink drains its audio buffer at the
+// sampling rate the ACR packets declare, so an LRCK that runs 0.68 % fast
+// (which is what the datasheet's "recommended" factor/pattern pair measures,
+// 24.74 MHz) overflows that buffer a second after playback starts.
+// Programming order per manual 3.3.2: factors, PLL_SDM_ENABLE, PAT0, restart
+// the lock detector, wait for LOCK, PLL_ENABLE.
 void audio_pll_init(void)
 {
-	PLL_AUDIO_CTRL_REG = 0x08010f01;	// factors + OUT_EN + LOCK_EN, off
-	PLL_AUDIO_PAT0_CTRL_REG = 0xe000c49b;	// sigma-delta pattern
+	// N 40 (15:8), M 5 (21:16), M0 1 / M1 0 (1:0) - mainline's sigma-delta
+	// pair -, PLL_SDM_ENABLE (24), PLL_OUTPUT_ENABLE (27), LOCK_ENABLE
+	// (29); PLL_ENABLE (31) stays clear while the factors change
+	PLL_AUDIO_CTRL_REG = 0x29052801;
+	PLL_AUDIO_PAT0_CTRL_REG = 0xc001eb85;	// SIG_DELT_PAT_EN (31),
+						// SPR_FREQ_MODE (30:29) = 2 =
+						// "480M-900M", WAVE_BOT 0x1eb85
 	PLL_AUDIO_CTRL_REG &= ~BIT(29);		// LOCK_ENABLE 0 ...
 	PLL_AUDIO_CTRL_REG |= BIT(29);		// ... -> 1, restart lock detect
 	for (int i = 0; i < 100000 && !(PLL_AUDIO_CTRL_REG & BIT(28)); i++)
@@ -207,20 +175,6 @@ static void audio_codec_init(void)
 }
 #endif  // AUDIO_ANALOG_CODEC
 
-// Start the HDMI audio stream: hook_audio_get_sample()'s samples go into the
-// audio hub APBIF_TXDIF0 TX FIFO (see audio_queue_samples()) and the I2S1
-// transmitter sends them to the HDMI transmitter. The FIFO trigger level
-// stays at its reset value (0x20 words) and IM stays 0 (sample at the MSB).
-static void audio_ahub_start(void)
-{
-	AHUB_APBIF_TXFIFO_CTRL(0) = AHUB_APBIF_TXFIFO_CTRL_TL(0x20);
-	// No FIFO prime here: audio_start() primes both FIFOs. The APBIF_TXn
-	// FIFO-empty interrupt is pending out of reset (manual 8.1.7.5), so the
-	// SPI 56 handler refills the FIFO right after irq_enable() below.
-	AHUB_APBIF_TXIRQ_CTRL(0) = AHUB_APBIF_TXIRQ_CTRL_EI_EN;
-	irq_enable(HDMI_AUDIO_IRQ);
-	AHUB_APBIF_TX_CTRL(0) |= AHUB_APBIF_TX_CTRL_START;
-}
 #endif
 
 #ifdef AWBM_PLATFORM_h3
@@ -309,7 +263,7 @@ void audio_i2s2_off(void)
 // The H616 has no I2S2 block, so the H3 I2S2 code above is not ported: it
 // programs H3-specific CCU registers and the H3 I2S2 register set. The H616
 // HDMI audio stream does not use an I2S controller at all; audio_hdmi.c's
-// h616_ahub_i2s_init() programs the audio hub's I2S1 (APBIF_TXDIF0 -> I2S1 ->
+// h616_ahub_i2s_init() programs the audio hub's I2S1 (APBIF_TXDIF1 -> I2S1 ->
 // HDMI_TX). I2S capture is not implemented for either platform.
 #endif	// AWBM_PLATFORM_h3
 
@@ -328,11 +282,9 @@ void audio_start(int buf_len)
   // fed from its FIFO-empty interrupt, so there is no buffer to configure.
   (void)buf_len;
 
-  // Both outputs: audio_queue_samples() feeds the codec TX FIFO and the audio
-  // hub TX FIFO (I2S1 -> HDMI) with the same sample, so a sample is audible on
-  // the 3.5 mm jack and on the HDMI stream at the same time. The paths are
-  // independent (AC_DAC_DPC.HUB_EN stays 0) and share only the sample producer
-  // (hook_audio_get_sample()) and PLL_AUDIO. BOARD-SPECIFIC (board.h):
+  // The analog codec path (CPU-fed, SPI 90) and the HDMI path (DMA-fed,
+  // SPI 74) are independent; they share only the sample producer
+  // hook_audio_get_sample() and PLL_AUDIO. BOARD-SPECIFIC (board.h):
   // AWBM_BOARD_HAS_ANALOG_CODEC = 0 skips the codec; audio_hdmi_init() then
   // brings up PLL_AUDIO for the only path left.
 #if AUDIO_ANALOG_CODEC
@@ -341,12 +293,9 @@ void audio_start(int buf_len)
 
   if (audio_hdmi_enabled)
     // The audio hub and the HDMI frame composer are already up
-    // (audio_hdmi_init() ran during display setup): only start streaming.
-    audio_ahub_start();
-
-  // Prime both FIFOs from the same samples so the two outputs start in
-  // phase; the loop stops when the *fuller* of the two FIFOs is full.
-  audio_queue_samples();
+    // (audio_hdmi_init() ran during display setup): only start streaming,
+    // which also primes the DMA ring with the first samples.
+    audio_hdmi_start();
 #else
 #warning unimplemented
 #endif

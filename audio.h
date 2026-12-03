@@ -16,13 +16,11 @@ void audio_i2s2_init(void);
 void audio_i2s2_on(void);
 
 // Set once the platform's HDMI audio stream is up, and read by an
-// application to report it. audio_queue_samples() feeds the analog codec TX
-// FIFO and - while this flag is set - the audio hub APBIF_TXDIF0 TX FIFO with
-// the same sample, so the 3.5 mm jack and the HDMI stream play the same tone;
-// the interrupt handler then services the audio hub FIFO-empty interrupt
-// (SPI 56) in addition to the codec's (SPI 90). On H3 the stream is fed by
-// the I2S2 controller, which audio_start() brings up, so the flag stays 0
-// before that call.
+// application to report it. On H616 that stream is fed by the DMA controller
+// (audio_hdmi_start()), not by audio_queue_samples(), which only feeds the
+// analog codec TX FIFO; the two paths therefore consume hook_audio_get_sample()
+// independently. On H3 the stream comes from the I2S2 controller, which
+// audio_start() brings up, so the flag stays 0 before that call.
 extern int audio_hdmi_enabled;
 
 void audio_queue_samples(void);
@@ -132,6 +130,7 @@ void audio_queue_samples(void);
 #define AHUB_RST			MEM(AHUB_BASE_BASE + 0x08)
 #define AHUB_GAT			MEM(AHUB_BASE_BASE + 0x0c)
 #define AHUB_CLIENT_APBIF_TXDIF0	BIT(31)
+#define AHUB_CLIENT_APBIF_TXDIF1	BIT(30)
 #define AHUB_CLIENT_I2S1		BIT(22)
 
 #define AHUB_APBIF_TXIRQ_CTRL(n)	MEM(AHUB_BASE(n) + 0x14)
@@ -141,6 +140,9 @@ void audio_queue_samples(void);
 #define AHUB_APBIF_TXIRQ_STS(n)		MEM(AHUB_BASE(n) + 0x18)
 #define AHUB_APBIF_TXIRQ_STS_OI		BIT(1)		// W1C overrun
 #define AHUB_APBIF_TXIRQ_STS_EI		BIT(0)		// W1C FIFO empty
+// W1C of everything: the manual's overrun bit is 1, the vendor driver clears
+// bit 2 as well (its APBIF_TX_OV_PEND), so clear all three.
+#define AHUB_APBIF_TXIRQ_STS_ALL	0x7
 #define AHUB_APBIF_TX_CTRL(n)		MEM(AHUB_BASE(n) + 0x10)
 #define AHUB_APBIF_TX_CTRL_WS(n)	((n) << 16)	// sample width in the FIFO:
 						// 011 16bit, 101 24bit, 111 32bit
@@ -155,14 +157,22 @@ void audio_queue_samples(void);
 #define AHUB_APBIF_TXFIFO_STS_TXE	BIT(8)		// >= 1 free word
 #define AHUB_APBIF_TXFIFO_STS_CNT	0x7f		// free words (bits 6:0); the
 							// TX FIFO holds 128 words
-#define AHUB_APBIF_TXFIFO(n)		MEM(AHUB_BASE(n) + 0x30)
+#define AHUB_APBIF_TXFIFO_ADDR(n)	(AHUB_BASE(n) + 0x30)
+#define AHUB_APBIF_TXFIFO(n)		MEM(AHUB_APBIF_TXFIFO_ADDR(n))
 #define AHUB_APBIF_TXFIFO_CNT(n)	MEM(AHUB_BASE(n) + 0x34)
 
 // AHUB I2Sn (manual 8.1.7.18 .. 8.1.7.26). I2S1 (n = 1) is the interface that
 // is connected to the HDMI transmitter: the description of bit 26 of
 // I2Sn_RXDIF_CONT names it "I2S1_TXDIF(HDMI)".
 #define AHUB_I2S_CTRL(n)		MEM(AHUB_I2S_BASE(n) + 0x00)
-#define AHUB_I2S_CTRL_DIR_OUT		BIT(18)	// BCLK/LRCK direction: 1 = output
+// BCLK/LRCK direction, manual 8.1.7.18: 1 = we drive BCLK/LRCK (I2S is the
+// clock master), 0 = they are inputs (slave); the reset value is 1. The
+// vendor driver reaches the same value: its HDMI card declares the CPU as
+// frame/bitclock master, which ASoC encodes as SND_SOC_DAIFMT_CBS_CFS
+// (codec = consumer) and set_fmt() maps to CLK_OUT = 1
+// (snd_sunxi_ahub.c:399-411). Clearing it leaves the transmitter with no
+// bit clock, so the APBIF TX FIFO is never drained.
+#define AHUB_I2S_CTRL_CLK_OUT		BIT(18)
 #define AHUB_I2S_CTRL_SDI0_EN		BIT(12)	// serial data input 0
 #define AHUB_I2S_CTRL_SDO0_EN		BIT(8)	// serial data output 0
 #define AHUB_I2S_CTRL_MUTE		BIT(6)	// 1 = force DOUT to 0
@@ -190,14 +200,34 @@ void audio_queue_samples(void);
 						// 1101 /128, 1110 /176, 1111 /192
 #define AHUB_I2S_CLKD_MCLKDIV(n)	(n)		// same coding for MCLK
 #define AHUB_I2S_RXDIF_CONT(n)		MEM(AHUB_I2S_BASE(n) + 0x20)
+// The HDMI path's APBIF client: the vendor audio driver's HDMI card
+// (sun50i-h616.dtsi ahub1_plat) pairs apb_num = 1 with tdm_num = 1, so the
+// HDMI stream is fed by APBIF_TXDIF1, not TXDIF0.
+#define AHUB_HDMI_APBIF			1
+#define AHUB_HDMI_I2S			1
+// The stream's data source is the DMA controller, as in the vendor driver:
+// the HDMI card's dmas = <&dma 4> is destination DRQ port 4 = AHUB_drqt1,
+// the APBIF_TXDIF1 request (manual table 3-7). The channel number is free
+// to pick, no other driver in this framework uses the H616 DMA controller.
+#define AHUB_HDMI_DMA_REQ		4
+#define AHUB_HDMI_DMA_CHANNEL		4
 #define AHUB_I2S_RXDIF_TXDIF0		BIT(31)	// APBIF_TXDIF0 feeds this I2S
+#define AHUB_I2S_RXDIF_TXDIF1		BIT(30)	// APBIF_TXDIF1 feeds this I2S
 #define AHUB_I2S_RXDIF_TXDIF_I2S1	BIT(26)	// "I2S1_TXDIF(HDMI)" - names the
 						// HDMI-connected interface
 #define AHUB_I2S_CHCFG(n)		MEM(AHUB_I2S_BASE(n) + 0x24)
 #define AHUB_I2S_CHCFG_RX_CHAN(n)	((n) << 4)	// channels/slots: 0 = 1, 1 = 2 ...
 #define AHUB_I2S_CHCFG_TX_CHAN(n)	(n)
 #define AHUB_I2S_CHCFG_TX_HIZ		BIT(8)	// Hi-Z between the slots (TDM)
+// I2Sn_IRQ_CTRL 0x0228 / I2Sn_IRQ_STS 0x022C (manual 8.1.7.24/25): the I2S
+// block's own FIFOs, i.e. the RXDIF (APBIF -> serializer) side. A TX
+// underrun means the serializer ran the clocks with no sample available.
+#define AHUB_I2S_IRQ_CTRL(n)		MEM(AHUB_I2S_BASE(n) + 0x28)
+#define AHUB_I2S_IRQ_STS(n)		MEM(AHUB_I2S_BASE(n) + 0x2c)
+#define AHUB_I2S_IRQ_STS_ALL		0x3	// W1C: RX overrun, TX underrun
 #define AHUB_I2S_SDOUT0_SLOTCTR(n)	MEM(AHUB_I2S_BASE(n) + 0x30)
+#define AHUB_I2S_SDOUT_CHMAP0(i, m)	MEM(AHUB_I2S_BASE(i) + 0x34 + (m) * 0x10)
+#define AHUB_I2S_SDOUT_CHMAP1(i, m)	MEM(AHUB_I2S_BASE(i) + 0x38 + (m) * 0x10)
 #define AHUB_I2S_SDOUT_OFFSET(n)	((n) << 20)	// data offset to LRCK in BCLKs
 						// (1 = the I2S standard offset)
 #define AHUB_I2S_SDOUT_SLOT_NUM(n)	((n) << 16)	// slots on this line - 1
@@ -206,6 +236,13 @@ void audio_queue_samples(void);
 // PLL_AUDIO (24.576 MHz = 512 * 48 kHz) bring-up; shared by the codec and the
 // HDMI/audio hub path (defined in audio_i2s.c).
 void audio_pll_init(void);
+
+// Start the DMA-fed HDMI stream, after audio_hdmi_init() has configured the
+// audio hub and the HDMI transmitter (audio_hdmi.c), and keep the DMA ring
+// fed; audio_hdmi_dma_service() is called from the DMA package interrupt and
+// from the display vblank as a safety net.
+void audio_hdmi_start(void);
+void audio_hdmi_dma_service(void);
 
 #define AC_BASE		0x5096000
 #define AC_DAC_TXDATA	MEM(AC_BASE + 0x20)
@@ -267,6 +304,10 @@ void audio_pll_init(void);
 void hook_audio_get_sample(int16_t *l, int16_t *r);
 
 void audio_start(int buf_len);
+
+// Console snapshot of the audio output path's registers and stream counters;
+// the pipeline has no other feedback when a sink stays silent.
+void audio_dump_status(void);
 
 #ifdef __cplusplus
 }

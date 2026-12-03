@@ -278,6 +278,7 @@ void main(void)
 	audio_start(AUDIO_BUF_LEN);
 	printf("[%8llu ms] Audio started, %d frames per DMA buffer\n",
 	       (unsigned long long)sys_get_msec(), AUDIO_BUF_LEN);
+	audio_dump_status();
 	fflush(stdout);
 
 	/* Beep forever; the status panel is refreshed at about 10 Hz. */
@@ -289,11 +290,14 @@ void main(void)
 
 		if (beep_cycles != last_cycles) {
 			last_cycles = beep_cycles;
-			printf("[%8llu ms] Beep cycle %lu, screen updates %u,"
+			printf("[%8llu ms] Beep cycle %lu, loops %u,"
 			       " %lu KiB heap free\n",
 			       (unsigned long long)sys_get_msec(),
 			       (unsigned long)last_cycles, screens,
 			       (unsigned long)sys_mem_free() / 1024);
+			/* Register state of the audio output path: lets a
+			 * silent speaker be diagnosed from the UART log. */
+			audio_dump_status();
 			fflush(stdout);
 		}
 

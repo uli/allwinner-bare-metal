@@ -1,6 +1,7 @@
 #include <stdint.h>
 
 #include "audio.h"
+#include "dma.h"
 #include "display.h"
 #include "interrupts.h"
 #include "ports.h"
@@ -93,17 +94,15 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
     audio_queue_samples();
     break;
 
-  case HDMI_AUDIO_IRQ: // audio hub (SPI 56): the APBIF_TXDIF0 TX FIFO of the
-		       // HDMI audio stream fell to its empty trigger level
-		       // (enabled by audio_ahub_start(), audio_i2s.c).
-    // Acknowledge first: APBIF_TXnIRQ_STS bits 1:0 are W1C (manual 8.1.7.5),
-    // for the same reason as the codec case above.
-    AHUB_APBIF_TXIRQ_STS(0) = AHUB_APBIF_TXIRQ_STS_OI |
-			      AHUB_APBIF_TXIRQ_STS_EI;
+  case DMA_IRQ: // H616 DMA controller (manual 3.8.1: SPI 74): one descriptor
+    // of the HDMI audio ring has been transferred, so a period of the ring is
+    // free again. Acknowledge the channel's package bit first (write-back to
+    // clear, H616_User_Manual 3.9.6.3); the AudioHub line (SPI 56) stays
+    // unused: the vendor driver paces the stream with the DMA request, not
+    // with the FIFO-empty interrupt.
+    dma_irq_clear(AHUB_HDMI_DMA_CHANNEL);
     if (audio_hdmi_enabled)
-      audio_queue_samples();
-    // The refill writes to both FIFOs, so this case and the codec case above
-    // keep the HDMI and the analog output sample-locked.
+      audio_hdmi_dma_service();
     break;
 
   // Acknowledge only the TCON that fired: TCON_TV1 (LCD1) has its clock gate
@@ -118,12 +117,16 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
     // edge-triggered here, so a flag left set means no further edge.
     LCD0_GINT0 &= ~(LCD0_GINT0_LINE_FLAG | LCD0_GINT0_VB_FLAG);
     hook_display_vblank();
+    if (audio_hdmi_enabled)
+      audio_hdmi_dma_service();  // idempotent catch-up net for the audio ring
     break;
 
   case LCD1_IRQ:
     tick_counter++;
     LCD1_GINT0 &= ~LCD0_GINT0_VB_FLAG;
     hook_display_vblank();
+    if (audio_hdmi_enabled)
+      audio_hdmi_dma_service();  // idempotent catch-up net for the audio ring
     break;
 
   // USB OHCI host controllers (one per port): the tinyusb handler

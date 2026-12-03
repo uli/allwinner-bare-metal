@@ -65,7 +65,12 @@
 	#define HDMI_IH_AHBDMAAUD_STAT0_BUFFFULL	0x02
 	#define HDMI_IH_AHBDMAAUD_STAT0_BUFFEMPTY	0x01
 
+// ih_fc_stat0 bits (databook 6.2.1): 7 AUDI, 6 ACP, 5 HBR, 4 MAS, 3 NVBI,
+// 2 AUDS (audio sample packet), 1 ACR, 0 NULL. The frame composer masks bits
+// 2 and 0 by default, so ihfc0 alone can never confirm audio sample packets.
 #define HDMI_IH_MUTE_FC_STAT0			HDMI_REG8(0x0180)
+	#define HDMI_IH_MUTE_FC_STAT0_AUDS	0x04
+	#define HDMI_IH_MUTE_FC_STAT0_NULL	0x01
 #define HDMI_IH_MUTE_FC_STAT1			HDMI_REG8(0x0181)
 
 #define HDMI_IH_MUTE_FC_STAT2			HDMI_REG8(0x0182)
@@ -315,6 +320,10 @@
 	#define HDMI_FC_AUDICONF1_SS_MASK	0x18
 	#define HDMI_FC_AUDICONF1_SF_OFFSET	0x0
 	#define HDMI_FC_AUDICONF1_SF_MASK	0x7
+	// Databook 6.5.35 puts SS in bits 5:4, where the CEA-861 code 001 is
+	// "16 bit samples" and 000 is "define by stream".
+	#define HDMI_FC_AUDICONF1_SS_DEFINE_STREAM	0x00
+	#define HDMI_FC_AUDICONF1_SS_16BIT		0x10
 
 #define HDMI_FC_AUDICONF2			HDMI_REG8(0x1027)
 
@@ -425,15 +434,21 @@
 	#define HDMI_FC_AUDSCHNLS6_OIEC_CH3_OFFSET	0x4
 	#define HDMI_FC_AUDSCHNLS6_OIEC_CH3_MASK	0xf0
 
+// dw_hdmi_set_channel_status() copies IEC60958 channel status bytes 3 and 4
+// here verbatim, so the values are the IEC60958 encodings
+// (include/sound/asoundef.h in Linux), not Synopsys field names.
 #define HDMI_FC_AUDSCHNLS7			HDMI_REG8(0x106E)
-	#define HDMI_FC_AUDSCHNLS7_ACCURACY_OFFSET	0x4
-	#define HDMI_FC_AUDSCHNLS7_ACCURACY_MASK	0x30
+	#define HDMI_FC_AUDSCHNLS7_SAMPLINGFREQUENCY_MASK 0x0f
+	#define HDMI_FC_AUDSCHNLS7_ACCURACY_1000PPM	0x00
+	#define HDMI_FC_AUDSCHNLS7_FREQUENCY_48KHZ	0x02
 
 #define HDMI_FC_AUDSCHNLS8			HDMI_REG8(0x106F)
 	#define HDMI_FC_AUDSCHNLS8_ORIGSAMPFREQ_MASK	0xf0
 	#define HDMI_FC_AUDSCHNLS8_ORIGSAMPFREQ_OFFSET	0x4
-	#define HDMI_FC_AUDSCHNLS8_WORDLEGNTH_MASK	0x0f
-	#define HDMI_FC_AUDSCHNLS8_WORDLEGNTH_OFFSET	0x0
+	#define HDMI_FC_AUDSCHNLS8_WORDLEGNTH_MASK	0x07
+	#define HDMI_FC_AUDSCHNLS8_WORDLEGNTH_OFFSET	0x1
+	#define HDMI_FC_AUDSCHNLS8_ORIGSAMPFREQ_NOTID	0x00
+	#define HDMI_FC_AUDSCHNLS8_WORDLEGNTH_20_16	0x02
 
 #define HDMI_FC_DATACH0FILL			HDMI_REG8(0x1070)
 #define HDMI_FC_DATACH1FILL			HDMI_REG8(0x1071)
@@ -756,9 +771,21 @@
 
 #define HDMI_AUD_INT				HDMI_REG8(0x3102)
 #define HDMI_AUD_CONF2				HDMI_REG8(0x3103)
+	// Reset value 0x1: the controller generates the B/P/C/U/V bits of the
+	// audio packets itself. With 0 the incoming I2S sub-frame must carry
+	// them, and aud_conf1.I2S_width then counts them as part of the
+	// sub-frame (5 bits of the sample are lost).
+	#define HDMI_AUD_CONF2_INSERT_PCUV	0x04
+	#define HDMI_AUD_CONF2_NLPCM		0x02
+	#define HDMI_AUD_CONF2_HBR		0x01
+#define HDMI_AUD_INT1				HDMI_REG8(0x3104)
 #define HDMI_AUD_N1				HDMI_REG8(0x3200)
 #define HDMI_AUD_N2				HDMI_REG8(0x3201)
 #define HDMI_AUD_N3				HDMI_REG8(0x3202)
+	// Databook 6.8.3: with bit 7 set the N and CTS bytes are only latched
+	// when aud_n1 is written - the write order below relies on it.
+	#define HDMI_AUD_N3_NCTS_ATOMIC_WRITE	0x80
+	#define HDMI_AUD_N3_AUDN19_16_MASK	0x0f
 #define HDMI_AUD_CTS1				HDMI_REG8(0x3203)
 #define HDMI_AUD_CTS2				HDMI_REG8(0x3204)
 
@@ -779,6 +806,10 @@
 	#define HDMI_AUD_INPUTCLKFS_256FS	0x1
 	#define HDMI_AUD_INPUTCLKFS_512FS	0x2
 	#define HDMI_AUD_INPUTCLKFS_64FS	0x4
+
+// Databook 6.8.8: dividend/divisor scale the CTS that goes into the ACR
+// packets, and they matter in N/CTS manual mode; both reset to 1.
+#define HDMI_AUD_CTS_DITHER			HDMI_REG8(0x3207)
 
 #define HDMI_AUD_SPDIFINT			HDMI_REG8(0x3302)
 #define HDMI_AUD_CONF0_HBR			HDMI_REG8(0x3400)
