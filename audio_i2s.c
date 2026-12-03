@@ -85,32 +85,70 @@ void audio_queue_samples(void)
 
 // PLL_AUDIO bring-up. The codec's digital part and the audio hub are both
 // clocked from PLL_AUDIO(1X), so this PLL is shared by the two audio paths.
-// The recipe is mainline's (ccu-sun50i-h616.c, pll_audio_sdm_table[]): fields
-// N 40, M 5, M0 1, M1 0 and the pattern 0xc001eb85, which mainline's rate
-// formula (1X = 24 MHz * (N + WAVE_BOT/2^17) / M / 8, WAVE_BOT = pattern
-// bits 16:0) resolves to exactly 24.576 MHz = 512 * 48 kHz.
-// The exactness is not a detail: the sink drains its audio buffer at the
-// sampling rate the ACR packets declare, so an LRCK that runs 0.68 % fast
-// (which is what the datasheet's "recommended" factor/pattern pair measures,
-// 24.74 MHz) overflows that buffer a second after playback starts.
-// Programming order per manual 3.3.2: factors, PLL_SDM_ENABLE, PAT0, restart
-// the lock detector, wait for LOCK, PLL_ENABLE.
+// The I2S link divides it by 512 (BCLKDIV /8, 64 BCLK per frame), so 48 kHz
+// needs 1X = 24.576 MHz. Manual 3.3.5.12: 4X = 24 MHz*N/M0/M1/P, 1X = 4X/4,
+// and the datasheet's recipe for that rate is N 16, M0 2, M1 1, P 2 plus the
+// sigma-delta pattern 0xe000c49b - the integer factors give 24.000 MHz and
+// the pattern adds the 0.384 factor (24.576/24), which no N/M0/M1/P can
+// express (48 kHz from 24 MHz needs 128/125, and 125 = 5^3).
+// That pattern is not exact: the effective fraction is not WAVE_BOT/2^17, so
+// audio_pll_trim_wave_bot() below finds the value that makes the stream run
+// at the measured rate.
+// Programming order per manual 3.3.2: factors and PLL_SDM_ENABLE with
+// PLL_ENABLE = 0, PAT0/PAT1, restart the lock detector, wait for LOCK,
+// PLL_ENABLE.
+static unsigned pll_audio_wave_bot = 0xc49b;	// the datasheet's 24.576 MHz
+						// pattern level
+
+static void audio_pll_write_pat0(void)
+{
+	// SIG_DELT_PAT_EN, SPR_FREQ_MODE 11 = "Triangular(n bit)", WAVE_BOT;
+	// WAVE_STEP 0 and FREQ 0 as in the datasheet's value. PLL_INPUT_DIV_M1
+	// is 1 here, for which the manual's note asks for SDM_CLK_SEL = 1
+	// (12 MHz), but the datasheet's own 24.576 MHz value leaves it 0.
+	PLL_AUDIO_PAT0_CTRL_REG = PLL_AUDIO_PAT0_EN | PLL_AUDIO_PAT0_TRIG_N |
+				  PLL_AUDIO_PAT0_BOT(pll_audio_wave_bot);
+}
+
 void audio_pll_init(void)
 {
-	// N 40 (15:8), M 5 (21:16), M0 1 / M1 0 (1:0) - mainline's sigma-delta
-	// pair -, PLL_SDM_ENABLE (24), PLL_OUTPUT_ENABLE (27), LOCK_ENABLE
-	// (29); PLL_ENABLE (31) stays clear while the factors change
-	PLL_AUDIO_CTRL_REG = 0x29052801;
-	PLL_AUDIO_PAT0_CTRL_REG = 0xc001eb85;	// SIG_DELT_PAT_EN (31),
-						// SPR_FREQ_MODE (30:29) = 2 =
-						// "480M-900M", WAVE_BOT 0x1eb85
-	PLL_AUDIO_CTRL_REG &= ~BIT(29);		// LOCK_ENABLE 0 ...
-	PLL_AUDIO_CTRL_REG |= BIT(29);		// ... -> 1, restart lock detect
-	for (int i = 0; i < 100000 && !(PLL_AUDIO_CTRL_REG & BIT(28)); i++)
-		;				// LOCK (bit 28); bounded on
-						// purpose - a clock that never
-						// locks must not hang the boot
-	PLL_AUDIO_CTRL_REG |= BIT(31);		// PLL_ENABLE
+	// N 16, M0 2, M1 1, P 2 -> VCO 192 MHz (in [180 MHz, 3 GHz]),
+	// 4X 96 MHz, 1X 24 MHz before the fraction; PLL_SDM_ENABLE (24) is
+	// what enables the fraction, which the datasheet's 0xa8010f01 leaves
+	// disabled; PLL_OUTPUT_ENABLE (27), LOCK_ENABLE (29)
+	PLL_AUDIO_CTRL_REG = PLL_AUDIO_LOCK_ENABLE | PLL_AUDIO_OUT_ENABLE |
+			     PLL_AUDIO_SDM_ENABLE | PLL_AUDIO_P(2) |
+			     PLL_AUDIO_N(16) | PLL_AUDIO_M1(1) |
+			     PLL_AUDIO_M0(2);
+	PLL_AUDIO_PAT1_CTRL_REG = 0;		// no dither, no FRAC_IN
+	audio_pll_write_pat0();
+	PLL_AUDIO_CTRL_REG &= ~PLL_AUDIO_LOCK_ENABLE;
+	PLL_AUDIO_CTRL_REG |= PLL_AUDIO_LOCK_ENABLE;	// restart lock detect
+	for (int i = 0; i < 100000 && !(PLL_AUDIO_CTRL_REG & PLL_AUDIO_LOCK); i++)
+		;				// LOCK; bounded on purpose - a
+						// clock that never locks must
+						// not hang the boot
+	PLL_AUDIO_CTRL_REG |= PLL_AUDIO_ENABLE;
+}
+
+unsigned audio_pll_wave_bot(void)
+{
+	return pll_audio_wave_bot;
+}
+
+// Nudge the sigma-delta pattern level, i.e. the fractional part of N. Writing
+// PAT0 with the PLL running only changes the pattern's average level, which is
+// what a spread-spectrum modulator does, so no re-lock is needed.
+void audio_pll_trim_wave_bot(int delta)
+{
+	int v = (int)pll_audio_wave_bot + delta;
+
+	if (v < 1)
+		v = 1;
+	if (v > (int)PLL_AUDIO_PAT0_BOT_MAX)
+		v = (int)PLL_AUDIO_PAT0_BOT_MAX;
+	pll_audio_wave_bot = (unsigned)v;
+	audio_pll_write_pat0();
 }
 
 #if AUDIO_ANALOG_CODEC
@@ -283,12 +321,14 @@ void audio_start(int buf_len)
   (void)buf_len;
 
   // The analog codec path (CPU-fed, SPI 90) and the HDMI path (DMA-fed,
-  // SPI 74) are independent; they share only the sample producer
-  // hook_audio_get_sample() and PLL_AUDIO. BOARD-SPECIFIC (board.h):
-  // AWBM_BOARD_HAS_ANALOG_CODEC = 0 skips the codec; audio_hdmi_init() then
-  // brings up PLL_AUDIO for the only path left.
+  // SPI 74) share the sample producer hook_audio_get_sample(), which has one
+  // position. Running both consumers advances that position at the sum of two
+  // unrelated rates, so each output gets a garbled stream - only one of them
+  // can run. BOARD-SPECIFIC (board.h): AWBM_BOARD_HAS_ANALOG_CODEC = 0 skips
+  // the codec; audio_hdmi_init() brings up PLL_AUDIO for the HDMI path.
 #if AUDIO_ANALOG_CODEC
-  audio_codec_init();
+  if (!audio_hdmi_enabled)
+    audio_codec_init();
 #endif
 
   if (audio_hdmi_enabled)

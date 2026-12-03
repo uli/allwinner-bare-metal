@@ -233,9 +233,20 @@ void audio_queue_samples(void);
 #define AHUB_I2S_SDOUT_SLOT_NUM(n)	((n) << 16)	// slots on this line - 1
 #define AHUB_I2S_SDOUT_SLOT_EN(n)	(n)		// bit map of enabled slots
 
+// The stream format the audio hub's I2S1 and the HDMI sampler are configured
+// for: 48 kHz stereo, 16 bit samples in 32 bit slots. The APBIF TX FIFO sees
+// 2 samples (L, R) per frame.
+#define AUDIO_SAMPLE_RATE_HZ	48000
+
 // PLL_AUDIO (24.576 MHz = 512 * 48 kHz) bring-up; shared by the codec and the
 // HDMI/audio hub path (defined in audio_i2s.c).
 void audio_pll_init(void);
+// The sigma-delta pattern level that carries PLL_AUDIO's fractional part
+// (PAT0 WAVE_BOT). audio_pll_trim_wave_bot() changes it at run time; the
+// stream rate moves by ~0.035 samples/s per step, so the HDMI path closes the
+// loop on the measured TX-FIFO drain rate (audio_hdmi.c).
+void audio_pll_trim_wave_bot(int delta);
+unsigned audio_pll_wave_bot(void);
 
 // Start the DMA-fed HDMI stream, after audio_hdmi_init() has configured the
 // audio hub and the HDMI transmitter (audio_hdmi.c), and keep the DMA ring

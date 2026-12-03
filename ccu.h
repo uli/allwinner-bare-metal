@@ -226,7 +226,7 @@ extern "C" {
 #define CCU_H616_PLL_CPUX_DIVP(p)	((p) << 16)
 #define CCU_H616_PLL_CPUX_DIVP_MASK	(0x3 << 16)
 
-// Audio - manual 3.3.5.12 (PLL_AUDIO), 3.3.5.31 (PLL_AUDIO_PAT0),
+// Audio - manual 3.3.5.12 (PLL_AUDIO), 3.3.5.31/32 (PLL_AUDIO_PAT0/PAT1),
 // 3.3.5.95..99 (codec / hub clocks and resets). All offsets are from CCU_BASE
 // (0x03001000).
 //
@@ -235,17 +235,49 @@ extern "C" {
 //   27 PLL_OUTPUT_ENABLE, 24 PLL_SDM_ENABLE (spread spectrum / fractional),
 //   21:16 PLL_POST_DIV_P (P = val + 1), 15:8 PLL_FACTOR_N (N = val + 1),
 //    1 PLL_INPUT_DIV_M1 (M1 = val + 1), 0 PLL_OUTPUT_DIV_M0 (M0 = val + 1)
-//   PLL_AUDIO(1X) = 24 MHz * N / M0 / M1 / P / 4
+//   PLL_AUDIO(4X) = 24 MHz * N / M0 / M1 / P, PLL_AUDIO(1X) = 4X / 4
+//   Constraints: 12 <= N, 7.5 <= N/M0/M1 <= 125, 180 MHz <= 24 MHz*N/M0/M1
+//   <= 3 GHz. NOTE: there is no "M" field at 23:16 - mainline's
+//   ccu-sun50i-h616.c models 21:16 as M and divides by 8 instead of by 4*P,
+//   so its factor table is unusable here (it sets the I2S clock 15 % low).
 //   Recommended for 48 kHz (PLL_AUDIO(1X) = 24.576 MHz):
 //     PLL_AUDIO_CTRL_REG      = 0xa8010f01   (N 16, M0 2, M1 1, P 2,
 //                                             OUT_EN, LOCK_EN, ENABLE)
 //     PLL_AUDIO_PAT0_CTRL_REG = 0xe000c49b   (sigma-delta pattern that makes
 //                                             the fractional 24.576 MHz)
-//   Manual 3.3.2 (line "PLL_AUDIO"): set N/M1/M0/P, set PLL_SDM_ENABLE = 1,
-//   program PAT0, toggle LOCK_ENABLE 0 -> 1, wait for LOCK (bit 28), then
-//   PLL_ENABLE = 1.
+//   The recommended pair is not exact: 24 MHz -> 24.576 MHz needs the factor
+//   1.024 = 128/125, which N/M0/M1/P cannot express (125 = 5^3), so the
+//   fraction comes from the sigma-delta pattern, whose average division ratio
+//   is undocumented (that pair measures 24.74 MHz, +0.68 %).
+//   Manual 3.3.2 (line "PLL_AUDIO"): set N/M1/M0/P with PLL_ENABLE = 0, set
+//   PLL_SDM_ENABLE = 1, program PAT0, toggle LOCK_ENABLE 0 -> 1, wait for
+//   LOCK (bit 28), then PLL_ENABLE = 1.
 #define PLL_AUDIO_CTRL_REG	MEM(CCU_BASE + 0x78)
 #define PLL_AUDIO_PAT0_CTRL_REG	MEM(CCU_BASE + 0x178)
+// PLL_AUDIO_PAT1_CTRL_REG: 24 DITHER_EN, 20 FRAC_EN, 16:0 FRAC_IN. Unused
+// here - the fraction is produced by PAT0's sigma-delta pattern.
+#define PLL_AUDIO_PAT1_CTRL_REG	MEM(CCU_BASE + 0x17c)
+
+// Field encoders for PLL_AUDIO_CTRL_REG (every field stores value - 1)
+#define PLL_AUDIO_N(n)		(((n) - 1) << 8)
+#define PLL_AUDIO_P(p)		(((p) - 1) << 16)
+#define PLL_AUDIO_M0(m)		((m) - 1)
+#define PLL_AUDIO_M1(m)		(((m) - 1) << 1)
+#define PLL_AUDIO_ENABLE	BIT(31)
+#define PLL_AUDIO_LOCK_ENABLE	BIT(29)
+#define PLL_AUDIO_LOCK		BIT(28)
+#define PLL_AUDIO_OUT_ENABLE	BIT(27)
+#define PLL_AUDIO_SDM_ENABLE	BIT(24)
+
+// PLL_AUDIO_PAT0_CTRL_REG: 31 SIG_DELT_PAT_EN, 30:29 SPR_FREQ_MODE
+// (00 DC=0, 01 DC=1, 10 Triangular(1 bit), 11 Triangular(n bit)), 28:20
+// WAVE_STEP, 19 SDM_CLK_SEL (1 if PLL_INPUT_DIV_M1 == 1), 18:17 FREQ
+// (spread), 16:0 WAVE_BOT - the pattern's level, i.e. the fractional part
+// of N in units of 1/2^17 (nominal).
+#define PLL_AUDIO_PAT0_EN	BIT(31)
+#define PLL_AUDIO_PAT0_TRIG_N	(3U << 29)
+#define PLL_AUDIO_PAT0_BOT(x)	((x) & 0x1ffff)
+#define PLL_AUDIO_PAT0_BOT_MAX	0x1ffff
 
 // AUDIO_CODEC_1X/4X_CLK_REG: 31 SCLK_GATING, 25:24 CLK_SRC_SEL
 // (00 PLL_AUDIO(1X), 01 PLL_AUDIO(2X), 10 PLL_AUDIO(4X), 11 PLL_AUDIO(hs)),

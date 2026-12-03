@@ -200,6 +200,54 @@ void audio_hdmi_dma_service(void)
 	}
 }
 
+// Samples/s the TX FIFO drains in a window of win_us: APBIF_TXnFIFO_CNT counts
+// the samples the DMA wrote into the FIFO, and because the DMA only fills on
+// the FIFO's "empty" request the write rate equals the I2S transmitter's drain
+// rate. The interrupts stay enabled while this spins, so the DMA package
+// interrupt keeps the ring fed.
+static long long audio_hdmi_measure_rate(uint64_t win_us)
+{
+	const int apb = AHUB_HDMI_APBIF;
+	const uint32_t cnt = AHUB_APBIF_TXFIFO_CNT(apb);
+	const uint64_t t0 = sys_get_usec();
+
+	while (sys_get_usec() - t0 < win_us)
+		;
+	const uint32_t c = AHUB_APBIF_TXFIFO_CNT(apb);
+	const uint64_t dt = sys_get_usec() - t0;
+
+	if (!dt)
+		return 0;
+	return (uint64_t)(c - cnt) * 1000000ULL / dt;
+}
+
+// PLL_AUDIO's fraction comes from a sigma-delta pattern whose transfer
+// function the manual does not give - its own "24.576 MHz" factor/pattern pair
+// measures 0.68 % fast - and the LRCK rate is what the sink recovers its audio
+// clock from, so the stream rate is trimmed in a closed loop against
+// audio_hdmi_measure_rate() by moving PAT0's WAVE_BOT. Measured slope
+// ~0.035 samples/s per WAVE_BOT step, so the loop's gain is ~24x the error;
+// six 100 ms passes converge from every rate observed on hardware so far.
+static void audio_hdmi_calibrate_rate(void)
+{
+	const long long want = 2LL * AUDIO_SAMPLE_RATE_HZ;	// L + R
+
+	for (int pass = 0; pass < 6; ++pass) {
+		const long long rate = audio_hdmi_measure_rate(100000);
+		const long long err = rate - want;
+
+		if (err > -50 && err < 50)
+			break;
+		long long step = -24 * err;
+
+		if (step > 40000)
+			step = 40000;
+		else if (step < -40000)
+			step = -40000;
+		audio_pll_trim_wave_bot((int)step);
+	}
+}
+
 // Bring the stream up: audio_hdmi_init() has configured the audio hub and the
 // HDMI transmitter, this starts the data flow (vendor prepare() + trigger()).
 void audio_hdmi_start(void)
@@ -244,6 +292,10 @@ void audio_hdmi_start(void)
 
 	irq_enable(DMA_IRQ);
 	dma_start_cyclic(AHUB_HDMI_DMA_CHANNEL, hdma_desc, HDMI_AUDIO_PERIODS);
+
+	audio_hdmi_calibrate_rate();
+	printf("audio hdmi: trimmed rate to %ld samples/s, wave_bot %u\n",
+	       (long)audio_hdmi_measure_rate(100000), audio_pll_wave_bot());
 }
 
 void audio_dump_status(void)
@@ -254,9 +306,9 @@ void audio_dump_status(void)
 		printf("audio: HDMI stream not enabled\n");
 		return;
 	}
-	printf("audio ccu: pll %08lx hubclk %08lx hubbgr %08lx dmabgr %08lx mbusgat %08lx\n",
-	       PLL_AUDIO_CTRL_REG, AUDIO_HUB_CLK_REG, AUDIO_HUB_BGR_REG,
-	       DMA_BGR_REG, MBUS_MAT_CLK_GATING_REG);
+	printf("audio ccu: pll %08lx pat0 %08lx hubclk %08lx hubbgr %08lx dmabgr %08lx mbusgat %08lx\n",
+	       PLL_AUDIO_CTRL_REG, PLL_AUDIO_PAT0_CTRL_REG, AUDIO_HUB_CLK_REG,
+	       AUDIO_HUB_BGR_REG, DMA_BGR_REG, MBUS_MAT_CLK_GATING_REG);
 	dma_get_state(AHUB_HDMI_DMA_CHANNEL, &ds);
 	printf("audio dma: sta %08lx pend %08lx en %lu desc %08lx left %lu pos %d/%d fill %d svc %u periods %u\n",
 	       ds.status, ds.irq_pend, ds.enable, ds.desc_addr, ds.bcnt_left,
