@@ -2,8 +2,8 @@
  * test.c -- system test program for the Allwinner bare-metal framework.
  *
  * It uses the portable driver API only (system.h, uart.h, display.h,
- * audio.h, rtc.h), contains no SoC-specific code and behaves the same on
- * every supported platform:
+ * audio.h, rtc.h, usb.h), contains no SoC-specific code and behaves the same
+ * on every supported platform:
  *
  *  - startup() (the framework's entry point, called by the loader) brings
  *    up the MMU, interrupts, the timer, the framebuffer, the serial
@@ -16,6 +16,13 @@
  *    board emits a continuous "beep ... beep ..." on the codec output, and
  *    - if the HDMI transmitter is up - on the HDMI audio stream as well
  *    (audio_hdmi_enabled, see audio.h).
+ *  - the USB host test pumps the host stack with usb_task(), reports
+ *    whether the keyboard on the test board's USB port enumerated, echoes
+ *    the typed characters on the console and drives the keyboard's LEDs.
+ *    Tinyusb only mentions a device once a class driver has mounted it, so
+ *    the framework prints the enumeration events and the controller state
+ *    (the hooks and usb_dump_status() in usb.c); the test adds the verdict,
+ *    the key trace and the indicators on the screen.
  *
  * configure.sh generates the build rules from examples/test/sources; the
  * object lands in build/examples/test/, the artifacts in build/ and the
@@ -41,12 +48,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
+#include "board.h"
 #include "system.h"
 #include "uart.h"
 #include "display.h"
 #include "audio.h"
 #include "rtc.h"
+#include "usb.h"
 
 #define BEEP_DURATION_MS	500
 #define BEEP_PAUSE_MS		2000
@@ -110,6 +120,271 @@ void hook_audio_get_sample(int16_t *l, int16_t *r)
 static bool beep_active(void)
 {
 	return audio_sample_pos < SAMPLES_PER_BEEP;
+}
+
+/* --------------------------------------------------------------------- USB
+ *
+ * The test board's USB-A socket feeds host port 1, and a keyboard hangs
+ * off it. startup() has already powered the controllers; enumeration only
+ * advances while usb_task() runs, so the test pumps it and reports:
+ *
+ *  - the framework prints the enumeration events and, on a failure, the
+ *    controller and root hub port state (the hooks in usb.c);
+ *  - the test decodes the keyboard reports, echoes the typed characters,
+ *    writes the keyboard's LEDs back and states a verdict.
+ */
+
+#define USB_POLL_SLICE_MS	10	/* usb_task() has to run this often */
+#define USB_ENUM_WAIT_MS	2000	/* time a keyboard needs to enumerate */
+#define USB_KEY_QUEUE_LEN	64	/* characters of keyboard reports */
+
+/*
+ * The keyboard report hook runs in the OHCI interrupt handler, so it only
+ * records what it saw. Printing happens from the main loop, and the LED
+ * write has to happen there: this tinyusb's class control transfer
+ * busy-waits for the interrupt that completes it.
+ */
+static volatile uint32_t usb_kbd_reports;	/* reports received */
+static volatile uint32_t usb_kbd_reports_dropped;
+static volatile uint32_t usb_kbd_keys;		/* key-down edges */
+static volatile uint8_t usb_kbd_keycode;	/* last key pressed */
+static volatile bool usb_kbd_key_down;
+static volatile uint8_t usb_kbd_leds;		/* LED state the test drives */
+static volatile bool usb_leds_dirty;
+static volatile int usb_kbd_hcd;		/* 0: no keyboard mounted */
+static volatile uint8_t usb_kbd_addr;
+static volatile uint32_t usb_devices_failed;
+static char usb_key_queue[USB_KEY_QUEUE_LEN];
+static volatile uint32_t usb_key_head, usb_key_tail;
+
+/*
+ * HID usage id -> ASCII (US layout). The tinyusb table is not built, and a
+ * boot-protocol keyboard's printable codes are 0x04 .. 0x38.
+ */
+static const char usb_key_plain[] = {
+	[HID_KEY_A] = 'a', [HID_KEY_B] = 'b', [HID_KEY_C] = 'c',
+	[HID_KEY_D] = 'd', [HID_KEY_E] = 'e', [HID_KEY_F] = 'f',
+	[HID_KEY_G] = 'g', [HID_KEY_H] = 'h', [HID_KEY_I] = 'i',
+	[HID_KEY_J] = 'j', [HID_KEY_K] = 'k', [HID_KEY_L] = 'l',
+	[HID_KEY_M] = 'm', [HID_KEY_N] = 'n', [HID_KEY_O] = 'o',
+	[HID_KEY_P] = 'p', [HID_KEY_Q] = 'q', [HID_KEY_R] = 'r',
+	[HID_KEY_S] = 's', [HID_KEY_T] = 't', [HID_KEY_U] = 'u',
+	[HID_KEY_V] = 'v', [HID_KEY_W] = 'w', [HID_KEY_X] = 'x',
+	[HID_KEY_Y] = 'y', [HID_KEY_Z] = 'z',
+	[HID_KEY_1] = '1', [HID_KEY_2] = '2', [HID_KEY_3] = '3',
+	[HID_KEY_4] = '4', [HID_KEY_5] = '5', [HID_KEY_6] = '6',
+	[HID_KEY_7] = '7', [HID_KEY_8] = '8', [HID_KEY_9] = '9',
+	[HID_KEY_0] = '0', [HID_KEY_RETURN] = '\n', [HID_KEY_TAB] = '\t',
+	[HID_KEY_SPACE] = ' ', [HID_KEY_MINUS] = '-', [HID_KEY_EQUAL] = '=',
+	[HID_KEY_BRACKET_LEFT] = '[', [HID_KEY_BRACKET_RIGHT] = ']',
+	[HID_KEY_BACKSLASH] = '\\', [HID_KEY_SEMICOLON] = ';',
+	[HID_KEY_APOSTROPHE] = '\'', [HID_KEY_GRAVE] = '`',
+	[HID_KEY_COMMA] = ',', [HID_KEY_PERIOD] = '.', [HID_KEY_SLASH] = '/',
+};
+
+static const char usb_key_shifted[] = {
+	[HID_KEY_A] = 'A', [HID_KEY_B] = 'B', [HID_KEY_C] = 'C',
+	[HID_KEY_D] = 'D', [HID_KEY_E] = 'E', [HID_KEY_F] = 'F',
+	[HID_KEY_G] = 'G', [HID_KEY_H] = 'H', [HID_KEY_I] = 'I',
+	[HID_KEY_J] = 'J', [HID_KEY_K] = 'K', [HID_KEY_L] = 'L',
+	[HID_KEY_M] = 'M', [HID_KEY_N] = 'N', [HID_KEY_O] = 'O',
+	[HID_KEY_P] = 'P', [HID_KEY_Q] = 'Q', [HID_KEY_R] = 'R',
+	[HID_KEY_S] = 'S', [HID_KEY_T] = 'T', [HID_KEY_U] = 'U',
+	[HID_KEY_V] = 'V', [HID_KEY_W] = 'W', [HID_KEY_X] = 'X',
+	[HID_KEY_Y] = 'Y', [HID_KEY_Z] = 'Z',
+	[HID_KEY_1] = '!', [HID_KEY_2] = '@', [HID_KEY_3] = '#',
+	[HID_KEY_4] = '$', [HID_KEY_5] = '%', [HID_KEY_6] = '^',
+	[HID_KEY_7] = '&', [HID_KEY_8] = '*', [HID_KEY_9] = '(',
+	[HID_KEY_0] = ')', [HID_KEY_RETURN] = '\n', [HID_KEY_TAB] = '\t',
+	[HID_KEY_SPACE] = ' ', [HID_KEY_MINUS] = '_', [HID_KEY_EQUAL] = '+',
+	[HID_KEY_BRACKET_LEFT] = '{', [HID_KEY_BRACKET_RIGHT] = '}',
+	[HID_KEY_BACKSLASH] = '|', [HID_KEY_SEMICOLON] = ':',
+	[HID_KEY_APOSTROPHE] = '"', [HID_KEY_GRAVE] = '~',
+	[HID_KEY_COMMA] = '<', [HID_KEY_PERIOD] = '>', [HID_KEY_SLASH] = '?',
+};
+
+static char usb_key_ascii(uint8_t code, uint8_t modifier)
+{
+	bool shift = (modifier & (KEYBOARD_MODIFIER_LEFTSHIFT |
+				  KEYBOARD_MODIFIER_RIGHTSHIFT)) != 0;
+	bool caps = (usb_kbd_leds & KEYBOARD_LED_CAPSLOCK) != 0;
+	bool upper;
+
+	if (code >= sizeof(usb_key_plain))
+		return 0;
+	upper = (code >= HID_KEY_A && code <= HID_KEY_Z) ? (shift != caps)
+							 : shift;
+	return upper ? usb_key_shifted[code] : usb_key_plain[code];
+}
+
+static void usb_key_enqueue(char c)
+{
+	uint32_t next = (usb_key_head + 1) % USB_KEY_QUEUE_LEN;
+
+	if (c == 0)
+		return;
+	if (next == usb_key_tail) {	/* the console is too slow: drop */
+		usb_kbd_reports_dropped++;
+		return;
+	}
+	usb_key_queue[usb_key_head] = c;
+	usb_key_head = next;
+}
+
+/* -------------------------------- keyboard and enumeration events, from USB */
+
+void hook_usb_keyboard_mounted(int hcd, uint8_t dev_addr)
+{
+	usb_kbd_hcd = hcd;
+	usb_kbd_addr = dev_addr;
+	printf("USB: keyboard enumerated, host port %d, address %u: type on "
+	       "it to see the characters, Caps Lock sets its LED\n",
+	       hcd, dev_addr);
+	fflush(stdout);
+}
+
+void hook_usb_keyboard_unmounted(int hcd, uint8_t dev_addr)
+{
+	printf("USB: keyboard of host port %d, address %u, unmounted\n", hcd,
+	       dev_addr);
+	usb_kbd_hcd = 0;
+	usb_kbd_key_down = false;
+	fflush(stdout);
+}
+
+/*
+ * Invoked from the OHCI interrupt handler, and the test board has a single
+ * keyboard, so one "keys held last time" array is enough to find the
+ * key-down edges.
+ */
+void hook_usb_keyboard_report(int hcd, uint8_t dev_addr,
+			      hid_keyboard_report_t *r)
+{
+	static uint8_t held[6];
+	bool down = false;
+
+	for (unsigned int i = 0; i < sizeof(r->keycode); i++) {
+		uint8_t code = r->keycode[i];
+		bool seen = false;
+
+		if (code == 0)
+			continue;
+		down = true;
+		for (unsigned int j = 0; j < sizeof(held); j++)
+			if (held[j] == code) {
+				seen = true;
+				break;
+			}
+		if (seen)
+			continue;
+		usb_kbd_keys++;
+		usb_kbd_keycode = code;
+		if (code == HID_KEY_CAPS_LOCK) {
+			usb_kbd_leds ^= KEYBOARD_LED_CAPSLOCK;
+			usb_leds_dirty = true;
+		} else {
+			usb_key_enqueue(usb_key_ascii(code, r->modifier));
+		}
+	}
+	memcpy(held, r->keycode, sizeof(held));
+	usb_kbd_key_down = down;
+	usb_kbd_reports++;
+	(void)hcd;
+	(void)dev_addr;
+}
+
+void hook_usb_device_failed(int hcd, tusb_error_t error)
+{
+	usb_devices_failed++;
+	printf("USB: the device of host port %d did not enumerate, error %d\n",
+	       hcd, (int)error);
+	usb_dump_status();	/* says why: gates, clocks, port state */
+	fflush(stdout);
+}
+
+/* ------------------------------------------------------- keyboard, main loop */
+
+static void usb_report_keys(void)
+{
+	while (usb_key_tail != usb_key_head) {
+		char c = usb_key_queue[usb_key_tail];
+
+		usb_key_tail = (usb_key_tail + 1) % USB_KEY_QUEUE_LEN;
+		putchar(c);
+	}
+	if (usb_kbd_reports_dropped) {
+		printf("USB: %lu character(s) dropped\n",
+		       (unsigned long)usb_kbd_reports_dropped);
+		usb_kbd_reports_dropped = 0;
+	}
+	fflush(stdout);
+}
+
+/*
+ * SET_REPORT is a control transfer, so it runs in task context only, with
+ * the interrupt handler able to complete it.
+ */
+static void usb_apply_leds(void)
+{
+	int hcd = usb_kbd_hcd;
+	uint8_t leds = usb_kbd_leds;
+	bool ok;
+
+	if (!usb_leds_dirty)
+		return;
+	usb_leds_dirty = false;
+	if (hcd == 0)
+		return;
+	ok = usb_keyboard_set_leds(hcd, usb_kbd_addr, leds);
+	printf("USB: wrote LEDs 0x%02x of host port %d, address %u: %s\n",
+	       leds, hcd, usb_kbd_addr, ok ? "ok" : "the device did not accept them");
+	fflush(stdout);
+}
+
+/*
+ * Pump the host stack: usb_task() has to run this often for a device to
+ * enumerate and for its periodic reports to be fetched. The LED write and
+ * the console echo happen here, in task context.
+ */
+static void usb_pump(unsigned int msec)
+{
+	for (unsigned int i = 0; i < msec / USB_POLL_SLICE_MS; i++) {
+		usb_task();
+		udelay(USB_POLL_SLICE_MS * 1000);
+		usb_apply_leds();
+		usb_report_keys();
+	}
+}
+
+/*
+ * Verdict of the USB host test. A device that was plugged before the
+ * controller came up can be missed, so the root hub port power is cycled
+ * once if nothing mounted.
+ */
+static void usb_host_test(void)
+{
+	printf("[%8llu ms] USB: %d host port(s), pumping the host stack\n",
+	       (unsigned long long)sys_get_msec(), AWBM_BOARD_USB_HOST_PORTS);
+	usb_dump_status();
+	usb_pump(USB_ENUM_WAIT_MS);
+
+	if (usb_kbd_hcd == 0) {
+		printf("[%8llu ms] USB: no keyboard mounted, cycling the root "
+		       "hub port power\n",
+		       (unsigned long long)sys_get_msec());
+		for (int port = 1; port <= AWBM_BOARD_USB_HOST_PORTS; port++)
+			usb_port_power_cycle(port);
+		usb_pump(USB_ENUM_WAIT_MS);
+	}
+
+	printf("[%8llu ms] USB host test: %s (%lu report(s), %lu key press(es), "
+	       "%lu enumeration failure(s))\n",
+	       (unsigned long long)sys_get_msec(),
+	       usb_kbd_hcd ? "PASS, keyboard mounted" : "FAIL, no keyboard mounted",
+	       (unsigned long)usb_kbd_reports, (unsigned long)usb_kbd_keys,
+	       (unsigned long)usb_devices_failed);
+	usb_dump_status();
+	fflush(stdout);
 }
 
 /* ---------------------------------------------------------------- drawing */
@@ -177,6 +452,45 @@ static void draw_test_pattern(void)
 }
 
 /*
+ * USB indicators, a 2x2 grid under the beep box. The framework has no font,
+ * so the state of an indicator is its colour:
+ *
+ *   enumeration   green: the keyboard completed enumeration, red: a device
+ *                          on a host port failed to enumerate
+ *   keyboard      cyan:  a keyboard is mounted and reports
+ *   key           yellow: a key is currently held down
+ *   caps lock     magenta: the test drives the keyboard's Caps Lock LED
+ */
+static void draw_usb_indicators(void)
+{
+	int panel_width = screen_width / PANEL_DIVISOR;
+	int panel_x = screen_width - panel_width;
+	int cell = panel_width / 4, gap = panel_width / 16;
+	int grid_x = panel_x + panel_width / 8;
+	int grid_y = screen_height / 8 + panel_width / 4 + gap;
+	bool keyboard = usb_kbd_hcd != 0;
+	bool caps = (usb_kbd_leds & KEYBOARD_LED_CAPSLOCK) != 0;
+	bool on[4] = { usb_devices_failed || keyboard, keyboard,
+		usb_kbd_key_down, caps };
+	uint32_t color[4] = {
+		usb_devices_failed ? COLOR_RED :
+			(keyboard ? COLOR_GREEN : COLOR_BLACK),
+		keyboard ? COLOR_CYAN : COLOR_BLACK,
+		usb_kbd_key_down ? COLOR_YELLOW : COLOR_BLACK,
+		caps ? COLOR_MAGENTA : COLOR_BLACK,
+	};
+
+	for (int i = 0; i < 4; i++) {
+		int x = grid_x + (i & 1) * (cell + gap);
+		int y = grid_y + (i >> 1) * (cell + gap);
+
+		draw_rect(x, y, cell, cell, 4, COLOR_WHITE);
+		fill_rect(x + 4, y + 4, cell - 8, cell - 8,
+			  on[i] ? color[i] : COLOR_BLACK);
+	}
+}
+
+/*
  * Status panel: a "beep" indicator box and a timeline of the 2.5 s cycle
  * with a marker tracking the audio stream. Drawn over the right quarter of
  * the test pattern.
@@ -200,6 +514,7 @@ static void draw_status_panel(void)
 		  box_width * BEEP_DURATION_MS / BEEP_PERIOD_MS, bar_height,
 		  COLOR_GREEN);
 	fill_rect(box_x + marker, bar_y - 4, 4, bar_height + 8, COLOR_RED);
+	draw_usb_indicators();
 }
 
 /* Prints "BEEP" / "quiet" whenever the audio output changes state. */
@@ -227,7 +542,7 @@ static void print_system_report(void)
 
 	uart_print("----------------------------------------------\n");
 	uart_print(" Allwinner bare-metal framework: system test\n");
-	uart_print(" UART, display test pattern and square wave beep\n");
+	uart_print(" UART, display test pattern, square wave beep, USB\n");
 	uart_print("----------------------------------------------\n");
 	printf("Built on %s %s\n", __DATE__, __TIME__);
 	printf("Heap: %lu KiB free\n", (unsigned long)sys_mem_free() / 1024);
@@ -237,6 +552,10 @@ static void print_system_report(void)
 	       BEEP_FREQUENCY_HZ, AUDIO_AMPLITUDE, BEEP_DURATION_MS,
 	       BEEP_PAUSE_MS);
 	printf(", HDMI audio %s\n", audio_hdmi_enabled ? "on" : "off");
+	printf("USB: %d host port(s), keyboard test on the port with the "
+	       "board's USB-A socket\n", AWBM_BOARD_USB_HOST_PORTS);
+	printf("USB screen indicators: enumeration, keyboard, key, caps lock; "
+	       "type to test them\n");
 	if (year > 0 && month > 0 && day > 0)
 		printf("RTC: %04d-%02d-%02d, weekday %d, "
 		       "%02d:%02d:%02d\n", year, month, day, weekday, hour,
@@ -281,7 +600,14 @@ void main(void)
 	audio_dump_status();
 	fflush(stdout);
 
-	/* Beep forever; the status panel is refreshed at about 10 Hz. */
+	/* Does the USB host stack bring the keyboard up? */
+	usb_host_test();
+
+	/*
+	 * Beep forever; the status panel is refreshed at about 10 Hz, and
+	 * the 2.5 s cycle is walked in slices, because the USB host stack
+	 * only advances while usb_task() runs.
+	 */
 	for (;;) {
 		report_beep_state();
 		draw_status_panel();
@@ -298,10 +624,22 @@ void main(void)
 			/* Register state of the audio output path: lets a
 			 * silent speaker be diagnosed from the UART log. */
 			audio_dump_status();
+			printf("[%8llu ms] USB: %lu report(s),"
+			       " %lu key press(es), last key 0x%02x,"
+			       " LEDs 0x%02x, keyboard %s\n",
+			       (unsigned long long)sys_get_msec(),
+			       (unsigned long)usb_kbd_reports,
+			       (unsigned long)usb_kbd_keys,
+			       (unsigned)usb_kbd_keycode,
+			       (unsigned)usb_kbd_leds,
+			       usb_kbd_hcd ? "mounted" : "absent");
+			if (last_cycles == 1)
+				usb_dump_status();
 			fflush(stdout);
 		}
 
-		udelay(BEEP_PERIOD_MS * 100);	/* a tenth of the cycle */
+		/* A tenth of a cycle, sliced so the USB host stack runs. */
+		usb_pump(BEEP_PERIOD_MS / 10);
 	}
 }
 

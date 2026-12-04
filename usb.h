@@ -130,8 +130,34 @@ void usb_task();
  */
 void usb_vbus_enable(int port);
 
+/*
+ * Enumeration events of a host port (hcd = 1..3). usb.c has weak defaults
+ * that print them, so "did the device enumerate, and if not, why" is on the
+ * console without any application code; an application overrides a hook to
+ * react to the device. hook_usb_device_failed() is reached when tinyusb
+ * detects a device on a port and then aborts its enumeration.
+ */
+void hook_usb_device_attached(int hcd, const tusb_desc_device_t *desc);
+void hook_usb_device_enumerated(int hcd, uint8_t dev_addr);
+void hook_usb_device_failed(int hcd, tusb_error_t error);
+
+/*
+ * Console snapshot of the host ports: the gates and clocks, the controller
+ * and root hub port state of each port and the devices tinyusb enumerated.
+ */
+void usb_dump_status(void);
+
+/*
+ * Cycle the root hub port power of one host port: the attach edge of a
+ * device that was already plugged when the controller came up can be lost,
+ * and re-powering the port is what makes it show up as a connect.
+ */
+void usb_port_power_cycle(int port);
+
 bool usb_keyboard_set_leds(int hcd, uint8_t dev_addr, uint8_t leds);
 
+void hook_usb_keyboard_mounted(int hcd, uint8_t dev_addr);
+void hook_usb_keyboard_unmounted(int hcd, uint8_t dev_addr);
 void hook_usb_keyboard_report(int hcd, uint8_t dev_addr, hid_keyboard_report_t *);
 void hook_usb_mouse_report(int hcd, uint8_t dev_addr, hid_mouse_report_t *r);
 void hook_usb_generic_report(int hcd, uint8_t dev_addr, hid_generic_report_t *data);

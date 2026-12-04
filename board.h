@@ -190,6 +190,12 @@
 // the include above (an H3 build without BOARD=) a no-op and gives an H3 board
 // file selected with BOARD= the same fallbacks.
 #include "board_h3.h"
+// How many host ports usb.c brings up (ports 1..n): three OHCI/EHCI pairs on
+// every H3, and no H3 board file names the knob - its Type-A ports are
+// hard-wired, there is no VBUS switch to describe.
+#ifndef AWBM_BOARD_USB_HOST_PORTS
+#define AWBM_BOARD_USB_HOST_PORTS 3
+#endif
 #endif  // AWBM_PLATFORM_h3
 
 #endif  // __BOARD_H__

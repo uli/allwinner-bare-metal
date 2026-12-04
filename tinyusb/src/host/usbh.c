@@ -652,7 +652,11 @@ bool usbh_task_body(void)
     {
       case HCD_EVENT_DEVICE_ATTACH:
       case HCD_EVENT_DEVICE_REMOVE:
-        enum_task(&event);
+        /* enum_task aborts with TU_ASSERT at the first failed transfer, and
+         * that message carries no host controller. Report the abort here so
+         * a device that is detected but does not enumerate is visible. */
+        if (!enum_task(&event) && tuh_device_mount_failed_cb)
+          tuh_device_mount_failed_cb(TUSB_ERROR_USBH_MOUNT_DEVICE_NOT_RESPOND, NULL);
       break;
 
       default: break;
