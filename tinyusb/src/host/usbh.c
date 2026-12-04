@@ -54,6 +54,16 @@
 #define CFG_TUH_TASK_PRIO 0
 #endif
 
+/*
+ * Timeout of one stage of a control transfer, in ms. OSAL_TIMEOUT_NORMAL
+ * (10 ms) is far too tight: OHCI serves one control packet per frame
+ * (1 ms/frame), so a GET_DESCRIPTOR of 64 bytes on an 8-byte EP0 needs
+ * ~10 frames on its own, and a device NAKing while it prepares its
+ * descriptor needs considerably longer. A stage that is given up on
+ * aborts enumeration of an otherwise working device.
+ */
+#define CONTROL_XFER_STAGE_TIMEOUT 1000u
+
 
 //--------------------------------------------------------------------+
 // INCLUDE
@@ -189,6 +199,20 @@ bool usbh_init(void)
   return true;
 }
 
+// One stage of a control transfer: wait for the controller's completion
+// event. A stage that times out leaves its TD queued, so the controller can
+// still post that completion later; clearing the semaphore keeps that stale
+// post from running the stage accounting of the next transfer one post
+// ahead. The caller has to release the control mutex.
+static bool control_stage_wait(usbh_device_t* dev)
+{
+  if (osal_semaphore_wait(dev->control.sem_hdl, CONTROL_XFER_STAGE_TIMEOUT))
+    return true;
+
+  osal_semaphore_reset(dev->control.sem_hdl);
+  return false;
+}
+
 //------------- USBH control transfer -------------//
 bool usbh_control_xfer (uint8_t dev_addr, tusb_control_request_t* request, uint8_t* data)
 {
@@ -202,18 +226,29 @@ bool usbh_control_xfer (uint8_t dev_addr, tusb_control_request_t* request, uint8
 
   // Setup Stage
   hcd_setup_send(rhport, dev_addr, (uint8_t*) &dev->control.request);
-  TU_VERIFY(osal_semaphore_wait(dev->control.sem_hdl, OSAL_TIMEOUT_NORMAL));
+  // A timed-out stage has to release the mutex, the next control transfer of
+  // this device would otherwise see it locked and time out as well.
+  if (!control_stage_wait(dev)) {
+    osal_mutex_unlock(dev->control.mutex_hdl);
+    return false;
+  }
 
   // Data stage : first data toggle is always 1
   if ( request->wLength )
   {
     hcd_edpt_xfer(rhport, dev_addr, edpt_addr(0, request->bmRequestType_bit.direction), data, request->wLength);
-    TU_VERIFY(osal_semaphore_wait(dev->control.sem_hdl, OSAL_TIMEOUT_NORMAL));
+    if (!control_stage_wait(dev)) {
+      osal_mutex_unlock(dev->control.mutex_hdl);
+      return false;
+    }
   }
 
   // Status : data toggle is always 1
   hcd_edpt_xfer(rhport, dev_addr, edpt_addr(0, 1-request->bmRequestType_bit.direction), NULL, 0);
-  TU_VERIFY(osal_semaphore_wait(dev->control.sem_hdl, OSAL_TIMEOUT_NORMAL));
+  if (!control_stage_wait(dev)) {
+    osal_mutex_unlock(dev->control.mutex_hdl);
+    return false;
+  }
 
   osal_mutex_unlock(dev->control.mutex_hdl);
 

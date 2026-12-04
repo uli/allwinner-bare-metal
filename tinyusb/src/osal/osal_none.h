@@ -96,12 +96,20 @@ static inline void osal_semaphore_reset(osal_semaphore_t sem_hdl)
   sem_hdl->count = 0;
 }
 
-// TODO blocking for now
+// Blocking, with the timeout the OSAL API asks for. Honoring "msec" matters
+// here: the caller is the application's main loop (usbh_task() is pumped by
+// it), so an unbounded spin on a transfer the controller never completes
+// freezes everything that shares the loop, not just the USB stack.
+// tusb_hal_millis() runs off a free-running counter, so it advances with
+// interrupts masked; OSAL_TIMEOUT_WAIT_FOREVER keeps the old forever-wait.
 static inline bool osal_semaphore_wait (osal_semaphore_t sem_hdl, uint32_t msec)
 {
-  (void) msec;
+  uint32_t const start = tusb_hal_millis();
 
-  while (sem_hdl->count == 0) { }
+  while (sem_hdl->count == 0) {
+    if (msec != OSAL_TIMEOUT_WAIT_FOREVER && (tusb_hal_millis() - start) >= msec)
+      return false;
+  }
   sem_hdl->count--;
 
   return true;

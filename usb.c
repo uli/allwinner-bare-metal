@@ -55,6 +55,49 @@ void usb3_tusb_task(void);
 // be used; a table serves both SoCs.
 static const uint32_t usb_port_base[3] = { USB1_BASE, USB2_BASE, USB3_BASE };
 
+/*
+ * HcControl.InterruptRouting (bit 8) tags the HC as owned by "SMM" software:
+ * while it is set the core ignores HCD writes to HcControl, HcCommandStatus
+ * and the HcInterrupt* registers, so an init that does not take ownership
+ * leaves the controller in USBReset - no SOFs (HcFmNumber frozen), no
+ * interrupts, no TD completion, and enumeration stalls. The H616's firmware
+ * leaves IR set (HcControl read 0x101 after the init writes, and
+ * HcInterruptEnable stayed 0). Ask for ownership like Linux's ohci_init():
+ * HcCommandStatus bit 3 = OwnershipChangeRequest is one of the few writes the
+ * core accepts while IR is set, and the H616 core has no OwnershipChange
+ * interrupt-enable bit (HcInterruptEnable 30:7 is reserved), so poll.
+ * Nothing acknowledges the request when no SMM is running, and a software
+ * reset keeps IR while a hardware reset clears HcControl (manual 9.5.5.2 /
+ * 9.5.5.3) - hence the module reset fallback (bgr_reset_bit, 0 = none).
+ */
+static void usb_ohci_take_ownership(uint32_t module_base, uint32_t bgr_reset_bit)
+{
+  volatile uint32_t *hcontrol = (volatile uint32_t *)(module_base + 0x404);
+  volatile uint32_t *hcommand = (volatile uint32_t *)(module_base + 0x408);
+
+  if ((*hcontrol & BIT(8)) == 0)
+    return;
+
+  *hcommand = BIT(3);			// OwnershipChangeRequest
+  for (int i = 0; i < 30 && (*hcontrol & BIT(8)); i++)
+    udelay(1000);
+
+#ifdef AWBM_PLATFORM_h616
+  if (bgr_reset_bit && (*hcontrol & BIT(8))) {
+    USB_BGR_REG &= ~bgr_reset_bit;	// hard reset, clears HcControl
+    udelay(10);
+    USB_BGR_REG |= bgr_reset_bit;
+    udelay(10);
+  }
+#else
+  (void)bgr_reset_bit;
+#endif
+
+  if (*hcontrol & BIT(8))
+    printf("usb: port at 0x%lx keeps HcControl.InterruptRouting set, HcControl 0x%08lx\n",
+           (unsigned long)module_base, (unsigned long)*hcontrol);
+}
+
 // Clock, reset and PHY bring-up is SoC-specific: the H3 has one bus gating
 // register plus a SYSCON USBPHY_CFG, the H616 one clock register per port in
 // the CCU. Everything below - tinyusb / diskio init, the interrupt plumbing,
@@ -110,6 +153,8 @@ static void h3_usb_bringup(void) {
   USB3_HCI_ICR  = 0x00000701;
   USB3_HCI_UNK1 = 0;
 
+  for (int i = 0; i < 3; i++)
+    usb_ohci_take_ownership(usb_port_base[i], 0);
 }
 
 #else	/* AWBM_PLATFORM_h616 */
@@ -117,9 +162,13 @@ static void h3_usb_bringup(void) {
 // Bring-up of one host port (port = 1..3); the H616 equivalent of the H3
 // sequence above:
 //  - open the bus gates and de-assert the resets of the port in
-//    USB_BGR_REG: OHCI gate bit port-1, OHCI reset bit 16+port-1, EHCI gate
-//    bit 4+port-1, EHCI reset bit 20+port-1. Reading a gated block stalls
-//    the AHB, so this has to happen before any module register is touched.
+//    USB_BGR_REG: OHCI gate bit port, EHCI gate bit 4+port, OHCI reset bit
+//    16+port, EHCI reset bit 20+port. The gate / reset index is the index of
+//    the controller, and host port n is controller n (port 1 is the module
+//    at 0x05200000, USB2.0_HOST1, IRQ 61); bit 0 and bit 4 belong to the
+//    OTG controller at 0x05101000, which no host port uses. Reading a gated
+//    block stalls the AHB, so this has to happen before any module register
+//    is touched.
 //    The EHCI block is opened although no EHCI driver is built (high-speed
 //    devices do not enumerate on either platform): the module's gates are
 //    interdependent (the EHCI block needs the OHCI bus clock) and the PHY /
@@ -138,6 +187,7 @@ static void h3_usb_bringup(void) {
 //  - configure the AHB master (INCR8, INCR4, INCRX align) and select the
 //    UTMI (non-ULPI) PHY interface in the HCI interface register
 //    (module +0x800), exactly as the H3 code does.
+//  - take the OHCI core away from the "SMM" owner (HcControl.InterruptRouting).
 // The PHY has to be running before the OHCI core is reset, and tinyusb's
 // ohci init() performs that reset right after usb_init().
 static void h616_usb_port_init(int port)
@@ -145,8 +195,8 @@ static void h616_usb_port_init(int port)
   uint32_t base = usb_port_base[port - 1];
   uint32_t clk;
 
-  USB_BGR_REG |= BIT(port - 1) | BIT(4 + port - 1) |
-                 BIT(16 + port - 1) | BIT(20 + port - 1);
+  USB_BGR_REG |= BIT(port) | BIT(4 + port) |
+                 BIT(16 + port) | BIT(20 + port);
 
   clk = USBn_CLK_REG(port);
   clk &= ~(BIT(24) | BIT(25));
@@ -155,17 +205,24 @@ static void h616_usb_port_init(int port)
 
   udelay(1000);
 
+  // Before the PHY / HCI window is set up: taking ownership may hard-reset the
+  // module, which also clears those registers.
+  usb_ohci_take_ownership(base, BIT(16 + port));
+
   *(volatile uint32_t *)(base + 0x810) = 0;	// PHY control: clear SIDDQ
   *(volatile uint32_t *)(base + 0x800) = 0x701;	// bursts + UTMI PHY
 
   // A gated / unclocked Allwinner block reads 0: HcRevision 0x00 here means
   // gates, resets or clocks are missing, and tinyusb's ohci_init() would
   // then hang in its controller_reset loop. A live module reports the OHCI
-  // revision (reset value 0x10 = 1.0a, manual 9.5.5.1).
+  // revision (reset value 0x10 = 1.0a, manual 9.5.5.1). HcControl must read 0
+  // at this point: a non-zero bit 8 means the ownership handover failed, and
+  // every write of the tinyusb init that follows is dropped.
   // uint32_t is "unsigned long" in this newlib, so the 32 bit value needs
   // the "l" length modifier (-Wall -Wextra build).
-  printf("usb%d: HcRevision 0x%02x HcCommandStatus 0x%08lx\n", port,
+  printf("usb%d: HcRevision 0x%02x HcControl 0x%08lx HcCommandStatus 0x%08lx\n", port,
          *(volatile uint8_t *)(base + 0x400),
+         (unsigned long)*(volatile uint32_t *)(base + 0x404),
          (unsigned long)*(volatile uint32_t *)(base + 0x408));
 }
 
@@ -575,23 +632,27 @@ static void usb_dump_devices(int hcd)
 static void usb_dump_port(int hcd)
 {
   static const char *const hc_state[] = {
-    "reset", "operational", "suspended", "resume"
+    "reset", "resume", "operational", "suspend"	// HcControl HCFS 7:6 encodings
   };
   uint32_t const module = usb_port_base[hcd - 1];
-  uint32_t const ohci = module + 0x400;
-  uint32_t const hcr = *(volatile uint32_t *)(ohci + 0x404);
-  uint32_t const rhp = *(volatile uint32_t *)(ohci + 0x454);
+  uint32_t const ohci = module + 0x400;		// OHCI register block
+  uint32_t const hcr = *(volatile uint32_t *)(ohci + 0x004);
+  uint32_t const rhp = *(volatile uint32_t *)(ohci + 0x054);
 
   printf("usb%d: phy %08lx ctrl %08lx\n", hcd,
          (unsigned long)*(volatile uint32_t *)(module + 0x810),
          (unsigned long)*(volatile uint32_t *)(module + 0x800));
   printf("usb%d: ohci rev %02lx state %s hcr %08lx hcs %08lx int %08lx/%08lx fmnum %08lx\n",
          hcd, (unsigned long)*(volatile uint8_t *)(ohci),
-         hc_state[(hcr >> 2) & 3], (unsigned long)hcr,
-         (unsigned long)*(volatile uint32_t *)(ohci + 0x408),
-         (unsigned long)*(volatile uint32_t *)(ohci + 0x40c),
-         (unsigned long)*(volatile uint32_t *)(ohci + 0x410),
-         (unsigned long)*(volatile uint32_t *)(ohci + 0x43c));
+         hc_state[(hcr >> 6) & 3], (unsigned long)hcr,
+         (unsigned long)*(volatile uint32_t *)(ohci + 0x008),
+         (unsigned long)*(volatile uint32_t *)(ohci + 0x00c),
+         (unsigned long)*(volatile uint32_t *)(ohci + 0x010),
+         (unsigned long)*(volatile uint32_t *)(ohci + 0x03c));	// HcFmNumber
+  printf("usb%d: rh desc %08lx/%08lx status %08lx\n", hcd,
+         (unsigned long)*(volatile uint32_t *)(ohci + 0x048),	// HcRhDescriptorA
+         (unsigned long)*(volatile uint32_t *)(ohci + 0x04c),	// HcRhDescriptorB
+         (unsigned long)*(volatile uint32_t *)(ohci + 0x050));	// HcRhStatus
   printf("usb%d: port %08lx connect %d enable %d suspend %d reset %d overcurrent %d lowspeed %d power %d\n",
          hcd, (unsigned long)rhp, !!(rhp & RHPORT_CONNECT),
          !!(rhp & RHPORT_ENABLE), !!(rhp & RHPORT_SUSPEND),
@@ -971,24 +1032,37 @@ void usb_dump_status(void)
 /*
  * Cycle the root hub port power of one host port. The attach edge of a
  * device that was already plugged when the controller came up can be lost,
- * and a powered port is what makes the controller report a connect again;
- * with per-port power switching (HcRHDescA bit 0) the port power bits are
- * the write-1 forms 7 = clear, 8 = set, with global switching the whole
- * power domain is HcRHStatus bits 17 = clear, 16 = set (OHCI 7.4.2 / 7.4.4,
- * H616 manual 9.5.5). 100 ms off covers the OHCI 7.4.4 discharge time.
+ * and a power cycle is what makes the controller report a connect again.
+ * Which register takes the command depends on the root hub's power
+ * switching: HcRhDescriptorA bit 8 = no power switching (nothing to cycle),
+ * bit 9 = per-port mode, and the port answers the per-port commands only if
+ * HcRhDescriptorB bit 1 is set (that is the mask bit of this core's single
+ * port, bit 0 is reserved) - the reset defaults DescriptorA 0x02001201 and
+ * DescriptorB 0 leave it on the global switch (manual 9.5.5.19 / 9.5.5.20).
+ * Write-1 forms: HcRhPortStatus 7 = clear power, 8 = set power; in
+ * HcRhStatus, ClearGlobalPower is bit 0 and SetGlobalPower bit 16, not the
+ * OHCI spec's 9 / 8 (bit 17 there only clears the over-current change bit).
+ * 100 ms off covers the OHCI 7.4.4 discharge time.
  */
 void usb_port_power_cycle(int port)
 {
   uint32_t const ohci = usb_port_base[port - 1] + 0x400;
+  uint32_t const desc_a = *(volatile uint32_t *)(ohci + 0x048);
+  uint32_t const desc_b = *(volatile uint32_t *)(ohci + 0x04c);
 
-  if (*(volatile uint32_t *)(ohci + 0x448) & BIT_(0)) {
-    *(volatile uint32_t *)(ohci + 0x454) = BIT_(7);
+  if (desc_a & BIT_(8)) {			// NoPowerSwitching
+    printf("usb%d: root hub has no power switching, cannot cycle the port\n", port);
+    return;
+  }
+
+  if ((desc_a & BIT_(9)) && (desc_b & BIT_(1))) {	// port 1 has per-port power
+    *(volatile uint32_t *)(ohci + 0x054) = BIT_(7);
     udelay(100000);
-    *(volatile uint32_t *)(ohci + 0x454) = BIT_(8);
+    *(volatile uint32_t *)(ohci + 0x054) = BIT_(8);
   } else {
-    *(volatile uint32_t *)(ohci + 0x450) = BIT_(17);
+    *(volatile uint32_t *)(ohci + 0x050) = BIT_(0);	// ClearGlobalPower
     udelay(100000);
-    *(volatile uint32_t *)(ohci + 0x450) = BIT_(16);
+    *(volatile uint32_t *)(ohci + 0x050) = BIT_(16);
   }
   udelay(100000);
   usb_dump_port(port);

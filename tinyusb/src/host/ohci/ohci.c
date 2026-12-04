@@ -179,7 +179,11 @@ bool hcd_init(void)
 
   // reset controller
   OHCI_REG->command_status_bit.controller_reset = 1;
-  while( OHCI_REG->command_status_bit.controller_reset ) {} // should not take longer than 10 us
+  // HcCommandStatus.HCR self-clears within 10 us (OHCI 5.1.1.4). The bound
+  // keeps a controller that never comes out of reset (gated / unclocked block)
+  // from freezing the caller: this osal has no task switch, the caller is the
+  // application's usb_init().
+  for (uint32_t i = 0; i < 1000000u && OHCI_REG->command_status_bit.controller_reset; i++) {}
 
   //------------- init ohci registers -------------//
   OHCI_REG->control_head_ed = (uint32_t) &ohci_data.control[0].ed;
