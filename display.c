@@ -75,11 +75,8 @@ int display_init(const struct display_phys_mode_t *mode)
   if (display_hw_init() == 0) {
     display_is_digital = 1;
     LCD0_GINT1         = LCD0_TICK_INT_LINE;
-    // Arm this platform's tick interrupt (see display_h3.h / display_h616.h):
-    // a line interrupt at the line GINT1 selects, once per frame. Writing 0 to
-    // GINT0 clears the latched flags, and the enable goes in only after
-    // irq_enable(): the GIC inputs here are edge-triggered, so the source must
-    // be seen to rise.
+    // Tick = the TCON vblank, once per frame (display_h3.h / display_h616.h).
+    // GINT0 = 0 clears the latched flags; the enable goes in after irq_enable().
     LCD0_GINT0         = 0;
     irq_enable(LCD0_IRQ);
     LCD0_GINT0         = LCD0_TICK_INT_EN;

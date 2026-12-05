@@ -49,14 +49,17 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
 
   // LCD controllers 0 and 1
   // NB: Only one of these will be enabled at any time.
+  // Clear every flag: the TCON's GIC input is level-sensitive and there is no
+  // IAR/EOIR handshake here, so a flag left set keeps the interrupt pending and
+  // the handler re-enters forever.
   if (irq_pending(LCD0_IRQ)) {
     tick_counter++;
-    LCD0_GINT0 &= ~(1 << 14);
+    LCD0_GINT0 &= ~(LCD0_GINT0_VB_FLAG | LCD0_GINT0_LINE_FLAG);
     hook_display_vblank();
   }
   if (irq_pending(LCD1_IRQ)) {
     tick_counter++;
-    LCD1_GINT0 &= ~(1 << 14);
+    LCD1_GINT0 &= ~(LCD0_GINT0_VB_FLAG | LCD0_GINT0_LINE_FLAG);
     hook_display_vblank();
   }
 

@@ -37,14 +37,13 @@
 #define LCD1_TCON_CEU_COEF_MUL(n)  MEM(LCD1_BASE + 0x110 + (n) * 4)
 #define LCD1_TCON_CEU_COEF_RANG(n) MEM(LCD1_BASE + 0x140 + (n) * 4)
 
-// GINT0: the bit layout is the TCON's, the H3's HDMI output runs on TCON0's
-// channel 1 (the datasheet's "TCON1_*" names). Writing 0 to a flag bit clears
-// it. The tick is the channel-1 line interrupt at line 1 (GINT1 = 1).
+// GINT0: HDMI is TCON0 channel 1, which the datasheet names "TCON1_*"; a flag
+// bit clears on a write of 0. Tick = channel-1 vblank (enable 30, flag 14).
 #define LCD0_GINT0_LINE_INT_EN  BIT(28)
 #define LCD0_GINT0_VB_INT_EN    BIT(30)
 #define LCD0_GINT0_VB_FLAG      BIT(14)
 #define LCD0_GINT0_LINE_FLAG    BIT(12)
-#define LCD0_TICK_INT_EN        LCD0_GINT0_LINE_INT_EN
+#define LCD0_TICK_INT_EN        LCD0_GINT0_VB_INT_EN
 #define LCD0_TICK_INT_LINE      1
 
 #define LCD0_IRQ 118

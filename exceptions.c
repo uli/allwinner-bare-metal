@@ -63,12 +63,12 @@ void __attribute__((interrupt("SWI"))) except_swi(void)
 	halt();
 }
 
-#ifdef AWBM_PLATFORM_h616
 #pragma GCC push_options
 #pragma GCC optimize ("no-stack-protector")
-// Runs at AArch32 EL1 in Non-secure state: the mode stacks boot.S prepares
-// make the "interrupt" prologue and stack_dump() safe, and the DFSR/DFAR/
-// IFSR/IFAR "mrc" accesses are valid there.
+// Runs at the framework's privilege level (H616: AArch32 EL1 in Non-secure
+// state, H3: Supervisor/System at PL1). The mode stacks boot.S prepares make
+// the "interrupt" prologue and stack_dump() safe, and the DFSR/DFAR/IFSR/IFAR
+// "mrc" accesses are valid there.
 // FSR is printed raw; with short descriptors (TTBCR.EAE = 0, mmu_init())
 // FS[4:0] = bits[10,3:0], WnR = bit[11] (1 = write), CM = bit[13], FnV =
 // bit[16], Domain = bits[9:5] (DDI0487M G8.2.47). FAR is only meaningful
@@ -122,19 +122,6 @@ void __attribute__((interrupt("ABORT"))) except_data_abort(void)
 	halt();
 }
 #pragma GCC pop_options
-#else
-void __attribute__((interrupt("ABORT"))) except_prefetch_abort(void)
-{
-	uart_print("prefetch abort\r\n");
-	halt();
-}
-
-void __attribute__((interrupt("ABORT"))) except_data_abort(void)
-{
-	asm("cps #0x13; cpsie if");
-	hook_data_abort();
-}
-#endif	// AWBM_PLATFORM_h616
 
 void __attribute__((interrupt("FIQ"))) except_fiq(void)
 {

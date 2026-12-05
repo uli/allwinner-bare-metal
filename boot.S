@@ -147,7 +147,6 @@ movt sp, #0x2
 mov sp, #0xc000
 #endif
 
-#ifdef AWBM_PLATFORM_h616
 // ABT / UND / FIQ mode stacks.
 //
 // The exception handlers in exceptions.c carry the GCC "interrupt"
@@ -157,19 +156,33 @@ mov sp, #0xc000
 // are discarded, no fault is reported, and the handler then prints the
 // contents of the BROM instead of the caller's frame. The IRQ stack is set
 // by init_sp_irq() from startup.c; do the remaining modes here, before any
-// exception can occur, from the areas reserved by linker_h616.ld.
-ldr r0, =_exc_abt_sp
+// exception can occur.
+#ifdef AWBM_PLATFORM_h616
+	// Areas reserved for this purpose by linker_h616.ld.
+	#define EXC_ABT_SP _exc_abt_sp
+	#define EXC_UND_SP _exc_und_sp
+	#define EXC_FIQ_SP _exc_fiq_sp
+#else
+	// H3: SRAM A1 (64 KB at 0x0), which install_ivt() fills with the IVT
+	// (0x0-0x3f). The SVC stack grows down from 0xc000 and the page table
+	// occupies 0xc000-0xffff, so the four mode stacks (the IRQ stack top is
+	// 0x2000, set by startup.c) go into the 0x1000-0x2000 window: 1 KB each,
+	// enough for the "interrupt" prologue plus one handler frame.
+	#define EXC_ABT_SP 0x1800
+	#define EXC_UND_SP 0x1400
+	#define EXC_FIQ_SP 0x1c00
+#endif
+ldr r0, =EXC_ABT_SP
 cps #0x17
 mov sp, r0
-ldr r0, =_exc_und_sp
+ldr r0, =EXC_UND_SP
 cps #0x1b
 mov sp, r0
-ldr r0, =_exc_fiq_sp
+ldr r0, =EXC_FIQ_SP
 cps #0x11
 mov sp, r0
 cps #0x1f
 	early_msg .Lmsg_stacks_done
-#endif
 
 bl init_bss
 movw r0, #0x4541
