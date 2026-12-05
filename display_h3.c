@@ -68,6 +68,12 @@ static void de2_init(void)
   for (uint32_t addr = DE_MIXER0 + 0x0000; addr < DE_MIXER0 + 0xC000; addr += 4)
     *(volatile uint32_t *)(addr) = 0;
 
+  // The vi_scaler's coefficient RAM is in the DE2 SRAM: not reset with the
+  // mixer, and read whenever COEFF_RDY is set, so a filter-off configuration
+  // must still see defined coefficients. The mixer reset (H616) clears it.
+  for (uint32_t addr = DE_MIXER0 + 0x20200; addr < DE_MIXER0 + 0x20900; addr += 4)
+    *(volatile uint32_t *)(addr) = 0;
+
   DE_MIXER0_GLB_CTL  = 1;
   DE_MIXER0_GLB_SIZE = ((DISPLAY_PHYS_RES_Y - 1) << 16) | (DISPLAY_PHYS_RES_X - 1);
 
@@ -100,9 +106,10 @@ static void de2_init(void)
   DE_MIXER0_VS_C_HSTEP  = (uint32_t)scale_x;
   DE_MIXER0_VS_C_VSTEP  = (uint32_t)scale_y;
 
+  // Loads the coefficient tables and enables the scaler with COEFF_RDY
+  // (bit4) in one write. A following VS_CTRL = 1 would clear COEFF_RDY and
+  // leave the scaler reading coefficient RAM it was never armed with.
   de2_update_filter(0);
-
-  DE_MIXER0_VS_CTRL     = 1;
 
   DE_MIXER0_GLB_DBUFFER = 1;
 }
