@@ -1,6 +1,6 @@
-// H616 (sun50i) display backend: the DE33 mixer 0 pipeline (blender and
-// channel 0's single XRGB8888 layer), the TCON TOP, TCON-TV0 and the
-// DesignWare HDMI transmitter.
+// H616 (sun50i) display backend: the TCON TOP, TCON-TV0 and the DesignWare
+// HDMI transmitter, plus the DE33-specific steps of the mixer 0 pipeline,
+// which is set up by the shared code in display_de.c.
 // Compiled for the H616 only; the shared frame buffer and mode handling is in
 // display.c.
 
@@ -14,7 +14,7 @@
 #include "util.h"
 
 // The H616 display pipeline: DE33 mixer 0, channel 0 (the "VI" channel)
-// and its single XRGB8888 layer (no scaler)
+// with its single XRGB8888 layer and that layer's vi_scaler
 //   -> TCON TOP -> TCON-TV0 (pixel clock from PLL_VIDEO0(1X))
 //   -> DesignWare HDMI TX; its "HDMI 3D TX PHY" has no memory mapped
 //      registers and is written over the controller's internal i2c master.
@@ -398,93 +398,65 @@ static int h616_hdmi_init(void)
   return 0;
 }
 
-// DE33 mixer 0: the "top" (global) registers, the sub-engines, the blender
-// and channel 0 (the "VI" channel) with its single layer. The frame buffer
-// address itself is programmed by display_swap_buffers(), not here.
-static void h616_de33_mixer_init(void)
+// The DE33-specific steps of the shared mixer 0 setup in display_de.c. The
+// frame buffer address itself is programmed by display_swap_buffers(), not
+// there.
+
+void de_hw_clocks_pre(void)
 {
-  // 1) Clocks and reset of mixer 0 in the DE33 clock controller (DE_BASE +
-  // 0x8000): 0x00 module gate, 0x04 bus gate, 0x08 RST_MIXER0 (1 =
-  // de-asserted), 0x0c bits 3:0 mixer0-div. Enable the bus clock, then the
-  // module clock, deassert the reset, and only then write the two undocumented
-  // registers below. The parent "de" clock is PLL_DE / de_clk at 600 MHz / 1
-  // (see h616_display_clocks_init()), so mixer0-div must be /1, i.e. 0.
-  DE_SCLK_DIV    = 0;
-  DE_HCLK_GATE  |= BIT(0);
-  DE_AHB_RESET  |= BIT(0);
-  DE_SCLK_GATE  |= BIT(0);
-  DE33_CCU_UNKNOWN0 = 0;      // undocumented register (offset 0x24)
-  DE33_CCU_UNKNOWN1 = 0xa980; // undocumented register (offset 0x28)
+  // Quiesce mixer 0 first, so that a warm boot leaves no half-configured
+  // windows behind the erase below.
+  DE_MIXER0_GLB_CTL = 0;
+  DE_MIXER0_GLB_CLK = 0;
+  DE_AHB_RESET     &= ~BIT(0);
+  DE_SCLK_GATE     &= ~BIT(0);
+  DE_HCLK_GATE     &= ~BIT(0);
+  udelay(100);
+  // The parent "de" clock is PLL_DE with de_clk /1 at 600 MHz
+  // (h616_display_clocks_init()), so mixer0-div has to be /1 = 0 before the
+  // module clock is enabled.
+  DE_SCLK_DIV = 0;
 
-  // NOTE: DE_DE2TCON_MUX (DE clock offset 0x10) is a DE2/DE3 register; the DE33
-  // has no TCON mux (the mixer -> TCON routing lives in TCON TOP), so it is
-  // not touched here.
+  // The shared code's DE_DE2TCON_MUX (clock offset 0x10) is a DE2/DE3
+  // register: the DE33 has no TCON mux, its mixer -> TCON routing lives in
+  // TCON TOP, so nothing is done here.
+}
 
-  // 2) Clear the blocks that are programmed below (they are undefined after a
-  // warm boot) and disable the enhancement sub-engines.
+void de_hw_clocks_post(void)
+{
+  // Undocumented DE33 CCU registers (offsets 0x24, 0x28); written once the
+  // clocks run.
+  DE33_CCU_UNKNOWN0 = 0;
+  DE33_CCU_UNKNOWN1 = 0xa980;
+}
+
+void de_hw_extra_reset(void)
+{
+  // What the shared erase of the mixer window does not reach: the enhancement
+  // sub-engines, and the blender, which sits in the separate "disp" window at
+  // DE_BASE + 0x280000 + 0x1000.
   static const uint32_t de33_sub_engine_en[] = {
     DE33_EN_FCE,  DE33_EN_PEAK, DE33_EN_LCTI, DE33_EN_BLS,  DE33_EN_FCC,
     DE33_EN_DNS,  DE33_EN_DRC,  DE33_EN_FMT,  DE33_EN_CDC0, DE33_EN_CDC1
   };
   for (unsigned i = 0; i < sizeof(de33_sub_engine_en) / sizeof(de33_sub_engine_en[0]); ++i)
     *(volatile uint32_t *)(de33_sub_engine_en[i]) = 0;
-  for (uint32_t addr = DE33_BLD_BASE; addr < DE33_BLD_BASE + 0x100; addr += 4)
+  for (uint32_t addr = DE_MIXER0_BLD; addr < DE_MIXER0_BLD + 0x100; addr += 4)
     *(volatile uint32_t *)(addr) = 0;
+}
 
-  // 3) The "top" window at DE_BASE + 0x8100: enable the mixer, set its clock
-  // (1) and program the mixer output size.
-  DE_MIXER0_GLB_CTL  = BIT(0);
-  DE_MIXER0_GLB_CLK  = 1;
-  DE_MIXER0_GLB_SIZE = DE_SIZE(DISPLAY_PHYS_RES_X, DISPLAY_PHYS_RES_Y);
+void de_hw_mixer_clk(void)
+{
+  // The "top" window's mixer clock enable, which the DE2 does not have.
+  DE_MIXER0_GLB_CLK = 1;
+}
 
-  // 4) Blender, "disp" window at DE_BASE + 0x280000 + 0x1000: black background
-  // and fill color, the "DEF" blend mode (global alpha 0xff, per-layer alpha)
-  // for all 4 pipelines, and all pipeline enables cleared.
-  DE33_BLD_BKCOLOR     = DE33_BLEND_COLOR_BLACK;
-  DE33_BLD_PIPE_CTL    = DE33_BLD_PIPE_CTL_FC_EN(0);
-  DE33_BLD_FC_COLOR(0) = DE33_BLEND_COLOR_BLACK;
-  for (int pipe = 0; pipe < 4; ++pipe)
-    DE33_BLD_MODE(pipe) = DE33_BLD_MODE_DEF;
-  // PIPE_CTL already holds only FC_EN(0), so no pipeline is enabled here.
-  DE33_BLD_PREMUL = 0;   // no premultiplied source
-  DE33_BLD_OUTCTL = 0;   // progressive (bit 1 = interlaced)
-
-  // 5) Layer of channel 0 (the VI channel), geometry 1:1: the DE33 vi_scaler
-  // is not implemented here and display_set_mode() enforces fb size == mode
-  // size. A 1:1 RGB layer bypasses the scaler, and the VI channel's global
-  // alpha lives in the FCC unit, not in the ATTR alpha field.
+void de_hw_channel_extra(void)
+{
+  // A DE33's VI channel global alpha lives in the FCC unit, not in the layer
+  // ATTR alpha field; the CSC stays off, the frame buffer is RGB.
   DE33_FCC_GLOBAL_ALPHA = DE33_FCC_SET_GLOBAL_ALPHA(0xff);
-  DE33_CSC_CTRL(0)      = 0;   // no color space conversion, the fb is RGB
-
-  DE33_LAYER_ATTR(0)     = DE33_LAYER_ATTR_FMT(DE33_LAYER_FMT_XRGB8888)
-                         | DE33_LAYER_ATTR_RGB;
-  DE33_LAYER_SIZE(0)     = DE_SIZE(dsp.x, dsp.y);   // source size
-  DE33_LAYER_OVL_SIZE(0) = DE_SIZE(dsp.x, dsp.y);   // "overlay" size, same
-  DE33_LAYER_COOR(0)     = 0;                        // no source offset
-  DE33_LAYER_PITCH0(0)   = dsp.fb_width * 4;         // bytes per line
-  display_hw_set_layer_buffer(display_active_buffer + dsp.fb_width * dsp.ovy + dsp.ovx);
-  DE33_LAYER_HDS_Y(0)    = 0;   // no coarse scaling
-  DE33_LAYER_HDS_UV(0)   = 0;
-  DE33_LAYER_VDS_Y(0)    = 0;
-  DE33_LAYER_VDS_UV(0)   = 0;
-  DE33_VS_CTRL(0)        = 0;   // vi_scaler disabled
-
-  // 6) Blender geometry: COORD is the destination position, INSIZE the size
-  // the pipeline delivers, OUTSIZE the mixer output size.
-  DE33_BLD_COORD(0)  = 0;
-  DE33_BLD_INSIZE(0) = DE_SIZE(DISPLAY_PHYS_RES_X, DISPLAY_PHYS_RES_Y);
-  DE33_BLD_OUTSIZE   = DE_SIZE(DISPLAY_PHYS_RES_X, DISPLAY_PHYS_RES_Y);
-
-  // 7) Route channel 0 to pipeline 0 and enable layer and pipeline. Nothing
-  // else switches a DE33 channel on, and no channel register is written:
-  // linux's DE33 driver leaves PIPELINE_MODE at its reset value.
-  DE33_BLD_ROUTE = 0;   // pipeline 0 <- channel 0, the other pipelines unrouted
-  DE33_LAYER_ATTR(0) |= DE33_LAYER_ATTR_EN;
-  DE33_BLD_PIPE_CTL |= DE33_BLD_PIPE_CTL_EN(0);
-
-  // 9) Latch all double-buffered registers of the mixer (the global double
-  // buffer register is at top + 0x10; see display_swap_buffers()).
-  DE_MIXER0_GLB_DBUFFER = BIT(0);
+  DE33_CSC_CTRL(0)      = 0;
 }
 
 int display_hw_init(void)
@@ -527,34 +499,9 @@ void display_hw_default_mode(void)
                                       : (DISPLAY_FLAGS_HSYNC_HIGH | DISPLAY_FLAGS_VSYNC_HIGH);
 }
 
-void display_hw_fb_geometry(int *x, int *y, int *ovx, int *ovy)
-{
-  // The DE33 vi_scaler is not implemented here, and the layer geometry is
-  // set up 1:1, so the frame buffer must have the size of the HDMI mode:
-  // no scaling, no overscan margins.
-  *x   = DISPLAY_PHYS_RES_X;
-  *y   = DISPLAY_PHYS_RES_Y;
-  *ovx = 0;
-  *ovy = 0;
-}
-
-void display_hw_set_layer_buffer(volatile uint32_t *buf)
-{
-  // The DE33 VI layer's frame buffer address is a channel register, the
-  // DE2 OVL_V window does not exist in the DE33 engine window.
-  DE33_LAYER_L0ADDR(0) = (uint32_t)buf;
-}
-
-void display_hw_filter_update(int onoff)
-{
-  // The DE33 runs 1:1 (display_hw_fb_geometry() fixes the frame buffer size to
-  // the mode size), so there is no scaler to filter.
-  (void)onoff;
-}
-
 void display_hw_mixer_init(void)
 {
-  h616_de33_mixer_init();
+  display_de_init();
 
   // The console is the only remote view of the pipeline, and a black
   // connector gives no feedback at all: the scan line has to advance (TCON
@@ -580,9 +527,14 @@ void display_hw_mixer_init(void)
     printf("Display path: TCON_TOP sel 0x%x gate 0x%x, bld CTL 0x%x route 0x%x, "
            "layer ATTR 0x%x addr 0x%x pitch %u, mixer SIZE 0x%x\n",
            (unsigned)TCON_TOP_PORT_SEL, (unsigned)TCON_TOP_GATE_SRC,
-           (unsigned)DE33_BLD_PIPE_CTL, (unsigned)DE33_BLD_ROUTE,
-           (unsigned)DE33_LAYER_ATTR(0), (unsigned)DE33_LAYER_L0ADDR(0),
-           (unsigned)DE33_LAYER_PITCH0(0), (unsigned)DE_MIXER0_GLB_SIZE);
+           (unsigned)DE_MIXER0_BLD_FILL_COLOR_CTL, (unsigned)DE_MIXER0_BLD_CH_RTCTL,
+           (unsigned)DE_MIXER0_OVL_V_ATTCTL(0), (unsigned)DE_MIXER0_OVL_V_TOP_LADD0(0),
+           (unsigned)DE_MIXER0_OVL_V_PITCH0(0), (unsigned)DE_MIXER0_GLB_SIZE);
+    // The scaler is what turns a small frame buffer into a full screen: CTRL
+    // bit 0 must be set and the out/in pair must match mode/layer size.
+    printf("Display scaler: CTRL 0x%x out 0x%x in 0x%x, layer size 0x%x\n",
+           (unsigned)DE_MIXER0_VS_CTRL, (unsigned)DE_MIXER0_VS_OUT_SIZE,
+           (unsigned)DE_MIXER0_VS_Y_SIZE, (unsigned)DE_MIXER0_OVL_V_MBSIZE(0));
     // The DE33 SCLK (module) gate decides whether the engine/disp windows
     // run at all: the top register file is reachable over the AHB (HCLK)
     // even when SCLK is off, so a working GLB_SIZE with a dead layer is the

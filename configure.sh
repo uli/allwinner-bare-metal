@@ -292,7 +292,7 @@ tr '()\t' '{} ' <$LWIPDIR/Filelists.mk |grep -v '#'|grep -v '^$'|sed 's, ,\\ ,g'
 . lwip.files
 rm lwip.files
 
-SOURCES="boot.S startup.c uart.c ports.c mmu.c system.c display.c display_h3.c \
+SOURCES="boot.S startup.c uart.c ports.c mmu.c system.c display.c display_de.c display_h3.c \
 	interrupts.c interrupts_h3.c \
 	audio_hdmi.c audio_i2s.c exceptions.c cache.S display_filter.c \
 	dma.c rtc.c smp.c spinlock.c ubsan.c tve.c \
@@ -339,7 +339,7 @@ fi
 #  - gdb/tzvecs.S is an ARMv7 hyp-mode vector table (not available on
 #    Cortex-A53 in AArch32).
 if test "$PLATFORM" == h616; then
-  SOURCES="boot.S startup.c uart.c ports.c mmu.c system.c display.c display_h616.c \
+  SOURCES="boot.S startup.c uart.c ports.c mmu.c system.c display.c display_de.c display_h616.c \
       interrupts.c interrupts_h616.c \
       audio_hdmi.c audio_i2s.c exceptions.c cache.S display_filter.c \
       dma.c rtc.c smp.c spinlock.c ubsan.c tve.c emac_h616.c fs.c usb.c \

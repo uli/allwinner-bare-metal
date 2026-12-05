@@ -1,6 +1,6 @@
-// H3 (sun8i) display backend: the DE2 mixer 0 pipeline (blender, video layer,
-// vi_scaler) and the DE2 writeback unit. The clocks, the TCONs and the HDMI
-// controller come up in lib-h3's h3_de2_init().
+// H3 (sun8i) display backend: the clocks, the TCONs and the HDMI controller
+// come up in lib-h3's h3_de2_init(), the mixer 0 pipeline is the shared one in
+// display_de.c, and the DE2 writeback unit feeds the frame grabber below.
 // Compiled for the H3 only; the shared frame buffer and mode handling is in
 // display.c.
 
@@ -25,98 +25,35 @@ void display_hw_default_mode(void)
 {
 }
 
-void display_hw_fb_geometry(int *x, int *y, int *ovx, int *ovy)
+// The DE2 has nothing beyond the shared setup in display_de_init(): no mixer
+// clock enable, no sub-engines, no channel block, and its VI layer needs no
+// global alpha.
+
+void de_hw_clocks_pre(void)
 {
-  (void)x;
-  (void)y;
-  (void)ovx;
-  (void)ovy;
-}
-
-void display_hw_set_layer_buffer(volatile uint32_t *buf)
-{
-  DE_MIXER0_OVL_V_TOP_LADD0(0) = (uint32_t)buf;
-}
-
-// 0 = nearest neighbour, 1 = the scaler's interpolation tables.
-static int filter_enabled = 0;
-
-static void de2_update_filter(int sub)
-{
-  if (!filter_enabled)
-    display_scaler_nearest_neighbour();
-  else
-    display_scaler_set_coeff(DE_MIXER0_VS_C_HSTEP, sub);
-
-  DE_MIXER0_VS_CTRL = 1 | BIT(4);
-}
-
-void display_hw_filter_update(int onoff)
-{
-  filter_enabled = !!onoff;
-  de2_update_filter(onoff - 1);
-}
-
-static void de2_init(void)
-{
-  DE_AHB_RESET |= BIT(0);
-  DE_SCLK_GATE |= BIT(0);
-  DE_HCLK_GATE |= BIT(0);
+  // The DE2's TCON mux: channel 0 of TCON0 (the HDMI one) from mixer 0.
   DE_DE2TCON_MUX &= ~BIT(0);
+}
 
-  // Erase the whole of MIXER0. This contains uninitialized data.
-  for (uint32_t addr = DE_MIXER0 + 0x0000; addr < DE_MIXER0 + 0xC000; addr += 4)
-    *(volatile uint32_t *)(addr) = 0;
+void de_hw_clocks_post(void)
+{
+}
 
-  // The vi_scaler's coefficient RAM is in the DE2 SRAM: not reset with the
-  // mixer, and read whenever COEFF_RDY is set, so a filter-off configuration
-  // must still see defined coefficients. The mixer reset (H616) clears it.
-  for (uint32_t addr = DE_MIXER0 + 0x20200; addr < DE_MIXER0 + 0x20900; addr += 4)
-    *(volatile uint32_t *)(addr) = 0;
+void de_hw_extra_reset(void)
+{
+}
 
-  DE_MIXER0_GLB_CTL  = 1;
-  DE_MIXER0_GLB_SIZE = ((DISPLAY_PHYS_RES_Y - 1) << 16) | (DISPLAY_PHYS_RES_X - 1);
+void de_hw_mixer_clk(void)
+{
+}
 
-  DE_MIXER0_BLD_FILL_COLOR_CTL = 0x100;
-  DE_MIXER0_BLD_CH_RTCTL       = 0;
-  DE_MIXER0_BLD_SIZE           = ((DISPLAY_PHYS_RES_Y - 1) << 16) | (DISPLAY_PHYS_RES_X - 1);
-  DE_MIXER0_BLD_CH_ISIZE(0)    = ((DISPLAY_PHYS_RES_Y - 1) << 16) | (DISPLAY_PHYS_RES_X - 1);
-
-  DE_MIXER0_OVL_V_ATTCTL(0)    = BIT(15);
-
-  // The output takes a dsp.x*dsp.y area from a total (dsp.x+dsp.ovx)*(dsp.y+dsp.ovy) buffer
-  DE_MIXER0_OVL_V_MBSIZE(0)    = ((dsp.y - 1) << 16) | (dsp.x - 1);
-  DE_MIXER0_OVL_V_COOR(0)      = 0;
-  DE_MIXER0_OVL_V_PITCH0(0)    = dsp.fb_width * 4;  // Scan line in bytes including overscan
-  display_hw_set_layer_buffer(display_active_buffer + dsp.fb_width * dsp.ovy + dsp.ovx);
-
-  DE_MIXER0_OVL_V_SIZE = ((dsp.y - 1) << 16) | (dsp.x - 1);
-
-  DE_MIXER0_OVL_V_ATTCTL(0) |= BIT(0);
-
-  DE_MIXER0_VS_CTRL     = 0;
-
-  DE_MIXER0_VS_OUT_SIZE = ((DISPLAY_PHYS_RES_Y - 1) << 16) | (DISPLAY_PHYS_RES_X - 1);
-  DE_MIXER0_VS_Y_SIZE   = ((dsp.y - 1) << 16) | (dsp.x - 1);
-  double scale_x        = (double)dsp.x * (double)0x100000 / (double)DISPLAY_PHYS_RES_X;
-  DE_MIXER0_VS_Y_HSTEP  = (uint32_t)scale_x;
-  double scale_y        = (double)dsp.y * (double)0x100000 / (double)DISPLAY_PHYS_RES_Y;
-  DE_MIXER0_VS_Y_VSTEP  = (uint32_t)scale_y;
-  DE_MIXER0_VS_C_SIZE   = ((dsp.y - 1) << 16) | (dsp.x - 1);
-  DE_MIXER0_VS_C_HSTEP  = (uint32_t)scale_x;
-  DE_MIXER0_VS_C_VSTEP  = (uint32_t)scale_y;
-
-  // Loads the coefficient tables and enables the scaler with COEFF_RDY
-  // (bit4) in one write. A following VS_CTRL = 1 would clear COEFF_RDY and
-  // leave the scaler reading coefficient RAM it was never armed with.
-  de2_update_filter(0);
-
-  DE_MIXER0_GLB_DBUFFER = 1;
+void de_hw_channel_extra(void)
+{
 }
 
 void display_hw_mixer_init(void)
 {
-  de2_init();
+  display_de_init();
 }
 
 // Coefficients for RT-WB fine scaling (1:1).

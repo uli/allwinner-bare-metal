@@ -88,7 +88,7 @@ int display_init(const struct display_phys_mode_t *mode)
 }
 
 // Allocates the frame buffers and configures the display engine for the
-// requested mode. The H3 scales to the HDMI resolution, the H616 does not.
+// requested mode.
 void display_set_mode(int x, int y, int ovx, int ovy)
 {
   free(framebuffer1);

@@ -52,54 +52,20 @@
 // DE2
 #define DE_CLOCK_BASE		      DE_BASE
 
+// Mixer 0. Its global registers start the mixer window, its blender and the
+// VI layer window sit at a fixed offset inside it, and the vi_scaler 0x20000
+// into it; all of them use the shared register names in display.h.
 #define DE_MIXER0		      (DE_BASE + 0x100000)
 #define DE_MIXER0_GLB		      (DE_MIXER0 + 0x0)
-#define DE_MIXER0_GLB_CTL             MEM(DE_MIXER0_GLB + 0x000)
-#define DE_MIXER0_GLB_STS             MEM(DE_MIXER0_GLB + 0x004)
-#define DE_MIXER0_GLB_DBUFFER         MEM(DE_MIXER0_GLB + 0x008)
-#define DE_MIXER0_GLB_SIZE            MEM(DE_MIXER0_GLB + 0x00C)
+#define DE_GLB_DBUFFER_OFF	      0x008
+#define DE_GLB_SIZE_OFF		      0x00C
 
 #define DE_MIXER0_BLD		      (DE_MIXER0 + 0x1000)
-#define DE_MIXER0_BLD_FILL_COLOR_CTL  MEM(DE_MIXER0_BLD + 0x000)
-#define DE_MIXER0_BLD_FILL_COLOR(x)   MEM(DE_MIXER0_BLD + 0x004 + x * 0x10)
-#define DE_MIXER0_BLD_CH_ISIZE(x)     MEM(DE_MIXER0_BLD + 0x008 + x * 0x10)
-#define DE_MIXER0_BLD_CH_OFFSET(x)    MEM(DE_MIXER0_BLD + 0x00C + x * 0x10)
-#define DE_MIXER0_BLD_CH_RTCTL        MEM(DE_MIXER0_BLD + 0x080)
-#define DE_MIXER0_BLD_PREMUL_CTL      MEM(DE_MIXER0_BLD + 0x084)
-#define DE_MIXER0_BLD_BK_COLOR        MEM(DE_MIXER0_BLD + 0x088)
-#define DE_MIXER0_BLD_SIZE            MEM(DE_MIXER0_BLD + 0x08C)
-#define DE_MIXER0_BLD_CTL(x)          MEM(DE_MIXER0_BLD + 0x090 + x * 0x4)
-#define DE_MIXER0_BLD_KEY_CTL         MEM(DE_MIXER0_BLD + 0x0B0)
-#define DE_MIXER0_BLD_KEY_CON         MEM(DE_MIXER0_BLD + 0x0B4)
-#define DE_MIXER0_BLD_KEY_MAX(x)      MEM(DE_MIXER0_BLD + 0x0C0 + x * 0x4)
-#define DE_MIXER0_BLD_KEY_MIN(x)      MEM(DE_MIXER0_BLD + 0x0E0 + x * 0x4)
-#define DE_MIXER0_BLD_OUT_COLOR       MEM(DE_MIXER0_BLD + 0x0FC)
-
 #define DE_MIXER0_OVL_V	              (DE_MIXER0 + 0x2000)
-#define DE_MIXER0_OVL_V_ATTCTL(x)     MEM(DE_MIXER0_OVL_V + 0x00 + x * 0x30)
-#define DE_MIXER0_OVL_V_MBSIZE(x)     MEM(DE_MIXER0_OVL_V + 0x04 + x * 0x30)
-#define DE_MIXER0_OVL_V_COOR(x)       MEM(DE_MIXER0_OVL_V + 0x08 + x * 0x30)
-#define DE_MIXER0_OVL_V_PITCH0(x)     MEM(DE_MIXER0_OVL_V + 0x0C + x * 0x30)
-#define DE_MIXER0_OVL_V_PITCH1(x)     MEM(DE_MIXER0_OVL_V + 0x10 + x * 0x30)
-#define DE_MIXER0_OVL_V_PITCH2(x)     MEM(DE_MIXER0_OVL_V + 0x14 + x * 0x30)
-#define DE_MIXER0_OVL_V_TOP_LADD0(x)  MEM(DE_MIXER0_OVL_V + 0x18 + x * 0x30)
-#define DE_MIXER0_OVL_V_TOP_LADD1(x)  MEM(DE_MIXER0_OVL_V + 0x1C + x * 0x30)
-#define DE_MIXER0_OVL_V_TOP_LADD2(x)  MEM(DE_MIXER0_OVL_V + 0x20 + x * 0x30)
-#define DE_MIXER0_OVL_V_BOT_LADD0(x)  MEM(DE_MIXER0_OVL_V + 0x24 + x * 0x30)
-#define DE_MIXER0_OVL_V_BOT_LADD1(x)  MEM(DE_MIXER0_OVL_V + 0x28 + x * 0x30)
-#define DE_MIXER0_OVL_V_BOT_LADD2(x)  MEM(DE_MIXER0_OVL_V + 0x2C + x * 0x30)
-#define DE_MIXER0_OVL_V_FILL_COLOR(x) MEM(DE_MIXER0_OVL_V + 0xC0 + x * 0x4)
-#define DE_MIXER0_OVL_V_TOP_HADD0     MEM(DE_MIXER0_OVL_V + 0xD0)
-#define DE_MIXER0_OVL_V_TOP_HADD1     MEM(DE_MIXER0_OVL_V + 0xD4)
-#define DE_MIXER0_OVL_V_TOP_HADD2     MEM(DE_MIXER0_OVL_V + 0xD8)
-#define DE_MIXER0_OVL_V_BOT_HADD0     MEM(DE_MIXER0_OVL_V + 0xDC)
-#define DE_MIXER0_OVL_V_BOT_HADD1     MEM(DE_MIXER0_OVL_V + 0xE0)
-#define DE_MIXER0_OVL_V_BOT_HADD2     MEM(DE_MIXER0_OVL_V + 0xE4)
-#define DE_MIXER0_OVL_V_SIZE          MEM(DE_MIXER0_OVL_V + 0xE8)
-
-// The vi_scaler of mixer 0; the register layout of its DE2 vi_scaler is what
-// the shared DE_MIXER0_VS_* macros in display.h encode.
 #define DE_MIXER0_VS_BASE	      (DE_MIXER0 + 0x20000)
+// The VI layer ignores the alpha of format 0 (ARGB8888), which is what the
+// frame buffer is.
+#define DE_LAYER_FMT_XRGB8888	      (0 << 8)
 
 // Mixer 1
 #define DE_MIXER1                     (DE_BASE + 0x200000)
@@ -221,17 +187,5 @@
 #define DE_WB_FS_HSTEP     MEM(DE_WB + 0x88)
 #define DE_WB_FS_VSTEP     MEM(DE_WB + 0x8C)
 #define DE_WB_INT          MEM(DE_WB + 0x48)
-
-// What the shared display.c calls; implemented in display_h3.c.
-
-// Bring up the pipeline; returns 0 on success.
-int  display_hw_init(void);
-// The board's default video mode; the H3 scales, so it has none.
-void display_hw_default_mode(void);
-// The H3 scales the frame buffer to the mode, so any geometry is accepted.
-void display_hw_fb_geometry(int *x, int *y, int *ovx, int *ovy);
-void display_hw_mixer_init(void);
-void display_hw_set_layer_buffer(volatile uint32_t *buf);
-void display_hw_filter_update(int onoff);
 
 #endif // __DISPLAY_H3_H__
