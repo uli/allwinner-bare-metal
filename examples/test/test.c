@@ -2,8 +2,9 @@
  * test.c -- system test program for the Allwinner bare-metal framework.
  *
  * It uses the portable driver API only (system.h, uart.h, display.h,
- * audio.h, rtc.h, usb.h), contains no SoC-specific code and behaves the same
- * on every supported platform:
+ * audio.h, rtc.h, usb.h, network.h) plus lwIP's raw API for the DHCP client,
+ * contains no SoC-specific code and behaves the same on every supported
+ * platform:
  *
  *  - startup() (the framework's entry point, called by the loader) brings
  *    up the MMU, interrupts, the timer, the framebuffer, the serial
@@ -23,6 +24,15 @@
  *    the framework prints the enumeration events and the controller state
  *    (the hooks and usb_dump_status() in usb.c); the test adds the verdict,
  *    the key trace and the indicators on the screen.
+ *  - the Ethernet test brings the link up with network_if_start(), starts
+ *    DHCP on the framework's lwIP interface and pumps it with network_task()
+ *    until DHCP binds a lease, printing address, netmask, gateway, DNS server
+ *    and lease time. Not every board has an Ethernet port (board.h
+ *    AWBM_BOARD_HAS_EMAC) and a cable may be missing, so both are reported:
+ *    the port is skipped on a board without an EMAC, and a link that stays
+ *    down or a network with no DHCP server ends in a bounded timeout. The
+ *    pump runs on forever, so a cable plugged later still gets a lease and a
+ *    lease is renewed.
  *
  * configure.sh generates the build rules from examples/test/sources; the
  * object lands in build/examples/test/, the artifacts in build/ and the
@@ -57,6 +67,12 @@
 #include "audio.h"
 #include "rtc.h"
 #include "usb.h"
+#include "lwip/dhcp.h"
+#include "lwip/dns.h"
+#include "lwip/ip4_addr.h"
+#include "lwip/netif.h"
+#include "lwip/prot/dhcp.h"
+#include "network.h"
 
 #define BEEP_DURATION_MS	500
 #define BEEP_PAUSE_MS		2000
@@ -134,7 +150,7 @@ static bool beep_active(void)
  *    writes the keyboard's LEDs back and states a verdict.
  */
 
-#define USB_POLL_SLICE_MS	10	/* usb_task() has to run this often */
+#define PUMP_SLICE_MS		10	/* usb_task() / network_task() this often */
 #define USB_ENUM_WAIT_MS	2000	/* time a keyboard needs to enumerate */
 #define USB_KEY_QUEUE_LEN	64	/* characters of keyboard reports */
 
@@ -341,16 +357,21 @@ static void usb_apply_leds(void)
 	fflush(stdout);
 }
 
+/* The Ethernet test below pumps the same slices; declared here because its
+ * section follows the USB one. */
+static void net_poll(void);
+
 /*
- * Pump the host stack: usb_task() has to run this often for a device to
- * enumerate and for its periodic reports to be fetched. The LED write and
- * the console echo happen here, in task context.
+ * Pump the cooperative stacks: usb_task() and network_task() have to run this
+ * often for a device to enumerate, for frames to reach lwIP and for its timers
+ * to run. The LED write and the console echo happen here, in task context.
  */
-static void usb_pump(unsigned int msec)
+static void pump_ms(unsigned int msec)
 {
-	for (unsigned int i = 0; i < msec / USB_POLL_SLICE_MS; i++) {
+	for (unsigned int i = 0; i < msec / PUMP_SLICE_MS; i++) {
 		usb_task();
-		udelay(USB_POLL_SLICE_MS * 1000);
+		net_poll();
+		udelay(PUMP_SLICE_MS * 1000);
 		usb_apply_leds();
 		usb_report_keys();
 	}
@@ -366,7 +387,7 @@ static void usb_host_test(void)
 	printf("[%8llu ms] USB: %d host port(s), pumping the host stack\n",
 	       (unsigned long long)sys_get_msec(), AWBM_BOARD_USB_HOST_PORTS);
 	usb_dump_status();
-	usb_pump(USB_ENUM_WAIT_MS);
+	pump_ms(USB_ENUM_WAIT_MS);
 
 	if (usb_kbd_hcd == 0) {
 		printf("[%8llu ms] USB: no keyboard mounted, cycling the root "
@@ -374,7 +395,7 @@ static void usb_host_test(void)
 		       (unsigned long long)sys_get_msec());
 		for (int port = 1; port <= AWBM_BOARD_USB_HOST_PORTS; port++)
 			usb_port_power_cycle(port);
-		usb_pump(USB_ENUM_WAIT_MS);
+		pump_ms(USB_ENUM_WAIT_MS);
 	}
 
 	printf("[%8llu ms] USB host test: %s (%lu report(s), %lu key press(es), "
@@ -385,6 +406,212 @@ static void usb_host_test(void)
 	       (unsigned long)usb_devices_failed);
 	usb_dump_status();
 	fflush(stdout);
+}
+
+/* ------------------------------------------------------------- Ethernet
+ *
+ * startup() has built lwIP's "en" interface for a board that has an EMAC
+ * behind a PHY (board.h AWBM_BOARD_HAS_EMAC) and left the link down. The
+ * stack is cooperative (NO_SYS=1), so it only advances while network_task()
+ * runs, which the pump above calls:
+ *
+ *  - a board without an Ethernet port has no interface at all and is skipped;
+ *  - a link that stays down means no cable. Only the H616 driver reports a
+ *    link state (network.c polls emac_get_link_state() there), so on the H3 a
+ *    missing cable shows up as a DHCP timeout;
+ *  - no DHCP server ends in a bounded timeout, and lwIP later falls back to a
+ *    link-local address, not in a stall.
+ *
+ * The verdict is printed once, the pump continues from the main loop, so a
+ * cable plugged in later gets a lease and a lease is renewed.
+ */
+
+#define NET_DHCP_TIMEOUT_MS	30000	/* DISCOVER retries, address check, probes */
+#define NET_IP_STR_LEN		16	/* "255.255.255.255" */
+#define NET_IND_FIRST_ROW	2	/* indicator rows below the USB grid */
+
+#if AWBM_BOARD_HAS_EMAC
+static bool net_link_up;
+static bool net_dhcp_running;	/* a lease is being waited for */
+static bool net_dhcp_failed;	/* the wait ended without one */
+static bool net_has_addr;	/* the interface has an IPv4 address */
+static bool net_link_local;	/* 169.254.x.x: lwIP's fallback, no server */
+static ip4_addr_t net_last_addr;	/* last address seen, to spot changes */
+static uint64_t net_lease_deadline;
+static char net_ip[NET_IP_STR_LEN];	/* the address, for the status lines */
+
+#define NET_IP_FMT		"%u.%u.%u.%u"
+#define NET_IP_ARG(ip4)		ip4_addr1(ip4), ip4_addr2(ip4), \
+				ip4_addr3(ip4), ip4_addr4(ip4)
+
+/* The address, and what a lease came with: netmask, gateway, DNS, lease. */
+static void net_report_addr(void)
+{
+	const struct dhcp *dhcp = netif_dhcp_data(&netif_eth0);
+	const ip4_addr_t *ip = netif_ip4_addr(&netif_eth0);
+	const ip4_addr_t *netmask = netif_ip4_netmask(&netif_eth0);
+	const ip4_addr_t *gw = netif_ip4_gw(&netif_eth0);
+	const ip_addr_t *dns = dns_getserver(0);
+	const char *kind = net_link_local ? "link-local address" : "DHCP lease";
+
+	printf("[%8llu ms] Network: %s " NET_IP_FMT ", netmask " NET_IP_FMT
+	       ", gateway " NET_IP_FMT ", DNS " NET_IP_FMT ", lease %lu s\n",
+	       (unsigned long long)sys_get_msec(), kind,
+	       NET_IP_ARG(ip), NET_IP_ARG(netmask), NET_IP_ARG(gw),
+	       NET_IP_ARG(ip_2_ip4(dns)),
+	       (unsigned long)(dhcp ? dhcp->offered_t0_lease : 0));
+	fflush(stdout);
+}
+
+/*
+ * The H616 driver evaluates the PHY inside network_task(), so the interface's
+ * link state - and with it a cable plugged in later - is only visible after
+ * that call.
+ */
+static void net_check_link(void)
+{
+	bool up = netif_is_link_up(&netif_eth0) != 0;
+
+	if (up == net_link_up)
+		return;
+	net_link_up = up;
+	printf("[%8llu ms] Network: link %s\n",
+	       (unsigned long long)sys_get_msec(), up ? "up" : "down");
+	fflush(stdout);
+}
+
+/*
+ * Follow the address, not the DHCP state: a renewal runs through RENEWING and
+ * REBINDING with the address unchanged, and lwIP's link-local fallback is not
+ * a lease.
+ */
+static void net_check_addr(void)
+{
+	const ip4_addr_t *ip = netif_ip4_addr(&netif_eth0);
+
+	if (ip4_addr_eq(ip, &net_last_addr))
+		return;
+	ip4_addr_copy(net_last_addr, *ip);
+	ip4addr_ntoa_r(ip, net_ip, sizeof(net_ip));
+	net_has_addr = !ip4_addr_isany(ip);
+	net_link_local = net_has_addr && ip4_addr_islinklocal(ip);
+	if (!net_has_addr) {
+		printf("[%8llu ms] Network: address released, link %s\n",
+		       (unsigned long long)sys_get_msec(),
+		       net_link_up ? "up" : "down");
+		fflush(stdout);
+		return;
+	}
+	net_report_addr();
+	if (!net_link_local) {
+		net_dhcp_running = false;
+		net_dhcp_failed = false;
+	}
+}
+
+static void net_check_timeout(void)
+{
+	if (!net_dhcp_running || sys_get_msec() < net_lease_deadline)
+		return;
+	net_dhcp_running = false;
+	net_dhcp_failed = true;
+	printf("[%8llu ms] Network: no DHCP address in %u ms, link %s\n",
+	       (unsigned long long)sys_get_msec(), NET_DHCP_TIMEOUT_MS,
+	       net_link_up ? "up (DHCP server present?)" : "down (cable?)");
+	fflush(stdout);
+}
+
+/* One word for the client in the periodic status line. */
+static const char *net_dhcp_state_str(void)
+{
+	if (net_dhcp_running)
+		return "running";
+	if (net_link_local)
+		return "no server";
+	if (net_has_addr)
+		return "bound";
+	return net_dhcp_failed ? "timed out" : "off";
+}
+
+static void net_start(void)
+{
+	err_t err;
+
+	printf("[%8llu ms] Network: bringing the interface up\n",
+	       (unsigned long long)sys_get_msec());
+	fflush(stdout);
+	network_if_start();	/* waits for auto-negotiation, up to ~5 s */
+	net_poll();		/* the link state is only current after this */
+
+	/* On a link that is down this only goes to INIT; the link-up from
+	 * network_task() starts the negotiation, so a late cable works. */
+	err = dhcp_start(&netif_eth0);
+	if (err != ERR_OK) {
+		net_dhcp_failed = true;
+		printf("[%8llu ms] Network: dhcp_start() failed, error %d\n",
+		       (unsigned long long)sys_get_msec(), (int)err);
+		fflush(stdout);
+		return;
+	}
+	net_dhcp_running = true;
+	net_lease_deadline = sys_get_msec() + NET_DHCP_TIMEOUT_MS;
+	printf("[%8llu ms] Network: DHCP started, link %s\n",
+	       (unsigned long long)sys_get_msec(), net_link_up ? "up" : "down");
+	fflush(stdout);
+}
+#endif  /* AWBM_BOARD_HAS_EMAC */
+
+/* One slice of the cooperative stack. Safe on a board without an EMAC: its
+ * netif is zeroed, so network_task() drains the loop interface only. */
+static void net_poll(void)
+{
+	network_task();
+#if AWBM_BOARD_HAS_EMAC
+	net_check_link();
+	net_check_addr();
+	net_check_timeout();
+#endif
+}
+
+static void net_dump_status(void)
+{
+#if AWBM_BOARD_HAS_EMAC
+	printf("[%8llu ms] Network: link %s, DHCP %s, address %s\n",
+	       (unsigned long long)sys_get_msec(),
+	       net_link_up ? "up" : "down", net_dhcp_state_str(),
+	       net_has_addr ? net_ip : "none");
+	fflush(stdout);
+#endif
+}
+
+/* Does the port get a link, and does DHCP configure an address? */
+static void network_test(void)
+{
+#if !AWBM_BOARD_HAS_EMAC
+	printf("[%8llu ms] Ethernet test: SKIP, this board has no Ethernet port\n",
+	       (unsigned long long)sys_get_msec());
+	fflush(stdout);
+#else
+	const char *verdict;
+
+	net_start();
+	while (net_dhcp_running)
+		pump_ms(PUMP_SLICE_MS);
+
+	if (net_has_addr && !net_link_local)
+		verdict = "PASS, address configured by DHCP";
+	else if (net_link_local)
+		verdict = "FAIL, link-local address, no DHCP server";
+	else if (!net_link_up)
+		verdict = "FAIL, no link (cable connected?)";
+	else
+		verdict = "FAIL, no DHCP address (server answering?)";
+
+	printf("[%8llu ms] Ethernet test: %s (link %s, address %s)\n",
+	       (unsigned long long)sys_get_msec(), verdict,
+	       net_link_up ? "up" : "down", net_has_addr ? net_ip : "none");
+	fflush(stdout);
+#endif
 }
 
 /* ---------------------------------------------------------------- drawing */
@@ -452,8 +679,32 @@ static void draw_test_pattern(void)
 }
 
 /*
- * USB indicators, a 2x2 grid under the beep box. The framework has no font,
- * so the state of an indicator is its colour:
+ * Indicator boxes under the beep box: the framework has no font, so a box's
+ * colour is its state. Boxes are numbered left to right, two per row, from the
+ * given row of the grid on. The cell size keeps every test's rows above the
+ * timeline bar of the panel.
+ */
+static void draw_indicator_grid(int first_row, const bool *on,
+				const uint32_t *color, int count)
+{
+	int panel_width = screen_width / PANEL_DIVISOR;
+	int panel_x = screen_width - panel_width;
+	int cell = panel_width / 6, gap = panel_width / 16;
+	int grid_x = panel_x + panel_width / 8;
+	int grid_y = screen_height / 8 + panel_width / 4 + gap;
+
+	for (int i = 0; i < count; i++) {
+		int x = grid_x + (i & 1) * (cell + gap);
+		int y = grid_y + (first_row + i / 2) * (cell + gap);
+
+		draw_rect(x, y, cell, cell, 4, COLOR_WHITE);
+		fill_rect(x + 4, y + 4, cell - 8, cell - 8,
+			  on[i] ? color[i] : COLOR_BLACK);
+	}
+}
+
+/*
+ * USB indicators, the first two rows:
  *
  *   enumeration   green: the keyboard completed enumeration, red: a device
  *                          on a host port failed to enumerate
@@ -463,16 +714,11 @@ static void draw_test_pattern(void)
  */
 static void draw_usb_indicators(void)
 {
-	int panel_width = screen_width / PANEL_DIVISOR;
-	int panel_x = screen_width - panel_width;
-	int cell = panel_width / 4, gap = panel_width / 16;
-	int grid_x = panel_x + panel_width / 8;
-	int grid_y = screen_height / 8 + panel_width / 4 + gap;
 	bool keyboard = usb_kbd_hcd != 0;
 	bool caps = (usb_kbd_leds & KEYBOARD_LED_CAPSLOCK) != 0;
-	bool on[4] = { usb_devices_failed || keyboard, keyboard,
+	const bool on[4] = { usb_devices_failed || keyboard, keyboard,
 		usb_kbd_key_down, caps };
-	uint32_t color[4] = {
+	const uint32_t color[4] = {
 		usb_devices_failed ? COLOR_RED :
 			(keyboard ? COLOR_GREEN : COLOR_BLACK),
 		keyboard ? COLOR_CYAN : COLOR_BLACK,
@@ -480,14 +726,28 @@ static void draw_usb_indicators(void)
 		caps ? COLOR_MAGENTA : COLOR_BLACK,
 	};
 
-	for (int i = 0; i < 4; i++) {
-		int x = grid_x + (i & 1) * (cell + gap);
-		int y = grid_y + (i >> 1) * (cell + gap);
+	draw_indicator_grid(0, on, color, 4);
+}
 
-		draw_rect(x, y, cell, cell, 4, COLOR_WHITE);
-		fill_rect(x + 4, y + 4, cell - 8, cell - 8,
-			  on[i] ? color[i] : COLOR_BLACK);
-	}
+/*
+ * Ethernet indicators, the rows below the USB ones:
+ *
+ *   link      green:   the PHY reports a link
+ *   DHCP      yellow:  a lease is being negotiated
+ *   address   magenta: an address configured by DHCP
+ *   failure   red:     no address, or lwIP's link-local fallback
+ */
+static void draw_network_indicators(void)
+{
+#if AWBM_BOARD_HAS_EMAC
+	const bool on[4] = { net_link_up, net_dhcp_running,
+		net_has_addr && !net_link_local,
+		net_dhcp_failed || net_link_local };
+	const uint32_t color[4] = { COLOR_GREEN, COLOR_YELLOW, COLOR_MAGENTA,
+		COLOR_RED };
+
+	draw_indicator_grid(NET_IND_FIRST_ROW, on, color, 4);
+#endif
 }
 
 /*
@@ -515,6 +775,7 @@ static void draw_status_panel(void)
 		  COLOR_GREEN);
 	fill_rect(box_x + marker, bar_y - 4, 4, bar_height + 8, COLOR_RED);
 	draw_usb_indicators();
+	draw_network_indicators();
 }
 
 /* Prints "BEEP" / "quiet" whenever the audio output changes state. */
@@ -542,7 +803,7 @@ static void print_system_report(void)
 
 	uart_print("----------------------------------------------\n");
 	uart_print(" Allwinner bare-metal framework: system test\n");
-	uart_print(" UART, display test pattern, square wave beep, USB\n");
+	uart_print(" UART, display test pattern, beep, USB, Ethernet\n");
 	uart_print("----------------------------------------------\n");
 	printf("Built on %s %s\n", __DATE__, __TIME__);
 	printf("Heap: %lu KiB free\n", (unsigned long)sys_mem_free() / 1024);
@@ -556,6 +817,15 @@ static void print_system_report(void)
 	       "board's USB-A socket\n", AWBM_BOARD_USB_HOST_PORTS);
 	printf("USB screen indicators: enumeration, keyboard, key, caps lock; "
 	       "type to test them\n");
+	/* BOARD-SPECIFIC (board.h AWBM_BOARD_HAS_EMAC): not every board has a
+	 * PHY behind its EMAC, and the ones that have one may have no cable. */
+#if AWBM_BOARD_HAS_EMAC
+	printf("Ethernet: lwIP interface \"en\", DHCP client, link and DHCP "
+	       "indicators on the screen\n");
+#else
+	printf("Ethernet: this board has no Ethernet port, the test is "
+	       "skipped\n");
+#endif
 	if (year > 0 && month > 0 && day > 0)
 		printf("RTC: %04d-%02d-%02d, weekday %d, "
 		       "%02d:%02d:%02d\n", year, month, day, weekday, hour,
@@ -603,10 +873,14 @@ void main(void)
 	/* Does the USB host stack bring the keyboard up? */
 	usb_host_test();
 
+	/* Does the Ethernet port get a link and a DHCP address? */
+	network_test();
+
 	/*
 	 * Beep forever; the status panel is refreshed at about 10 Hz, and
-	 * the 2.5 s cycle is walked in slices, because the USB host stack
-	 * only advances while usb_task() runs.
+	 * the 2.5 s cycle is walked in slices, because the USB host stack and
+	 * lwIP only advance while their task functions run. Pumping them also
+	 * keeps the DHCP lease alive and picks up a cable plugged later.
 	 */
 	for (;;) {
 		report_beep_state();
@@ -633,13 +907,14 @@ void main(void)
 			       (unsigned)usb_kbd_keycode,
 			       (unsigned)usb_kbd_leds,
 			       usb_kbd_hcd ? "mounted" : "absent");
+			net_dump_status();
 			if (last_cycles == 1)
 				usb_dump_status();
 			fflush(stdout);
 		}
 
-		/* A tenth of a cycle, sliced so the USB host stack runs. */
-		usb_pump(BEEP_PERIOD_MS / 10);
+		/* A tenth of a cycle, sliced so the cooperative stacks run. */
+		pump_ms(BEEP_PERIOD_MS / 10);
 	}
 }
 
