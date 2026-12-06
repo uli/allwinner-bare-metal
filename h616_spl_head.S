@@ -80,6 +80,12 @@ spl_head:
   .align 2
   .global _start
 _start:
+  mov r5, sp
+  mov r6, lr
+  mrs r7, cpsr
+  mrc p15, 0, r8, c1, c0, 0 // SCTLR_EL3
+  mrc p15, 0, r9, c12, c0, 0 // VBAR_EL3
+
   ldr sp, =AWBM_BOARD_SPL_STACK_TOP
 
   // Zero .bss. The section is NOLOAD, so the image the BROM loads carries no
@@ -94,6 +100,13 @@ _start:
   strlo r2, [r0]
   addlo r0, r0, #4
   blo 2b
+
+  ldr r0, =spl_fel_state
+  str r5, [r0, #0]  // sp
+  str r6, [r0, #4]  // lr
+  str r7, [r0, #8]  // cpsr
+  str r8, [r0, #12] // sctlr
+  str r9, [r0, #16] // vbar
 
   // Install the SPL's exception vectors (see the table below): the vector base
   // of a core out of reset is 0, and on H616 0x0 is the read-only BROM, so an
@@ -283,5 +296,40 @@ spl_enter_el1_svc:
   .ltorg        // the =0x03022000 literal of the GICC access above
   .size spl_enter_el1_svc, . - spl_enter_el1_svc
 
+// void spl_return_to_fel(void) - hand the board back to the BROM, the way out
+// of an SPL that sunxi-fel loaded over USB and that cannot find an SD card.
+  .align 2
+  .global spl_return_to_fel
+  .type spl_return_to_fel, %function
+spl_return_to_fel:
+  ldr r0, =spl_fel_state
+  ldr r1, [r0, #0] // sp
+  cmp r1, #0
+  beq spl_exc_park // _start never filled the stash: nothing to return to
+  ldr r2, [r0, #4] // lr
+  ldr r3, [r0, #8] // cpsr
+  ldr r4, [r0, #12] // sctlr
+  ldr r5, [r0, #16] // vbar
+  mcr p15, 0, r5, c12, c0, 0 // VBAR_EL3
+  mcr p15, 0, r4, c1, c0, 0 // SCTLR_EL3
+  isb
+  mov sp, r1
+  mov lr, r2
+  msr cpsr, r3 // the BROM's mode and its IRQ / FIQ mask bits
+  bx lr
+  .ltorg
+  .size spl_return_to_fel, . - spl_return_to_fel
+
+// The stash of _start, in .bss (it has to exist before DRAM does). The field
+// order is struct spl_fel_state of h616_spl.h, and SP == 0 = never filled.
+  .bss
+  .align 2
+  .global spl_fel_state
+  .type spl_fel_state, %object
+spl_fel_state:
+  .space 20
+  .size spl_fel_state, . - spl_fel_state
+
 #endif // AWBM_PLATFORM_h616
+
 

@@ -81,6 +81,16 @@ U-Boot console are:
   fatload mmc 0 0x4ff00000 aarch64_shim.bin
   go 0x4ff00000
 
+A board with no card in the slot is the third way in: power on and the BROM
+sits in its USB FEL loop, and sunxi-fel of sunxi-tools loads this SPL into SRAM
+A1 and runs it there. The SPL brings up the clocks and the DRAM, finds no card,
+and hands the board back to the BROM's FEL loop with the DRAM live, which is
+how u-boot's SPL is used over USB (u-boot/board/sunxi/README.nand):
+
+  sunxi-fel spl build/h616_spl.bin
+  sunxi-fel write 0x40000000 <name>.bin
+  sunxi-fel exe 0x40000000
+
 Original README:
 
 This repository represents an attempt to run bare metal code on an Allwinner SoC.

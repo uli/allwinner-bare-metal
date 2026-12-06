@@ -100,6 +100,44 @@ static void spl_report_sdmmc(void) {
   spl_puts("\r\n");
 }
 
+// The head of this image, the first 96 bytes of the SPL in SRAM A1
+// (h616_spl_head.S). The BROM compares its 8 magic bytes with "eGON.BT0"
+// before it executes the image, and the fel tool rewrites them when it loads
+// an SPL over USB, so a magic that is not "eGON.BT0" says the BROM called this
+extern const char spl_head[];
+
+static uint32_t spl_booted_from_fel(void) {
+  static const char egon_magic[] = "eGON.BT0"; // struct boot_file_head, 0x04
+
+  for (uint32_t i = 0; i < sizeof(egon_magic) - 1; i++)
+    if (spl_head[4 + i] != egon_magic[i])
+      return 1;
+  return 0;
+}
+
+static void spl_sd_failed(const char* where, uint32_t reason)
+  __attribute__((noreturn));
+
+static void spl_sd_failed(const char* where, uint32_t reason) {
+  spl_report_sdmmc();
+  if (!spl_booted_from_fel())
+    spl_fatal(where, reason);
+
+  spl_puts("[ SPL ] ");
+  spl_puts(where);
+  spl_puts(" (0x");
+  spl_puthex(reason);
+  spl_puts("), booted over USB: back to the BROM\r\n");
+  if (spl_wdt_is_armed())
+    spl_puts("[ SPL ] watchdog alive and the BROM will not feed it: the board "
+             "resets in 16 s\r\n");
+  // Let the last line leave the UART before the BROM takes the hardware back
+  // (one byte is ~87 us at 115200).
+  udelay(1000);
+  spl_wdt_feed();
+  spl_return_to_fel();
+}
+
 // ---------------------------------------------------------------------------
 // Legacy U-Boot image header ("uImage", the format rule uimg produces).
 // u-boot/include/image.h image_header_t; every field big-endian, 64 bytes,
@@ -288,16 +326,12 @@ static void load_and_start(uint32_t dram_size) {
   spl_puthex(AWBM_BOARD_APP_SD_BYTE);
   spl_puts(")\r\n");
 
-  if (mmc_disk_initialize(0) != 0) {
-    spl_report_sdmmc();
-    spl_fatal("SD card init failed (no card?)", sdmmc_wait_failure());
-  }
+  if (mmc_disk_initialize(0) != 0)
+    spl_sd_failed("SD card init failed (no card?)", sdmmc_wait_failure());
   spl_wdt_feed();
 
-  if (mmc_disk_read(0, sHeader, AWBM_BOARD_APP_SD_SECTOR, 1) != 0) {
-    spl_report_sdmmc();
-    spl_fatal("SD card header read failed", sdmmc_wait_failure());
-  }
+  if (mmc_disk_read(0, sHeader, AWBM_BOARD_APP_SD_SECTOR, 1) != 0)
+    spl_sd_failed("SD card header read failed", sdmmc_wait_failure());
 
   magic = header_u32(header, 0);
   if (magic != UIMAGE_MAGIC) {
@@ -384,10 +418,9 @@ static void load_and_start(uint32_t dram_size) {
       // loop with a feed per chunk.
       spl_wdt_feed();
       if (mmc_disk_read(0, (BYTE*)(dest + head_bytes),
-                        AWBM_BOARD_APP_SD_SECTOR + 1, sectors) != 0) {
-        spl_report_sdmmc();
-        spl_fatal("SD card payload read failed", sdmmc_wait_failure());
-      }
+                        AWBM_BOARD_APP_SD_SECTOR + 1, sectors) != 0)
+        spl_sd_failed("SD card payload read failed", sdmmc_wait_failure());
+
       spl_wdt_feed();
     }
   }

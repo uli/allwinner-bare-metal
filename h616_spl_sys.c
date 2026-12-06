@@ -245,5 +245,9 @@ void spl_wdt_feed(void) {
     wr32(WDOG_CTRL_REG, WDOG_CTRL_KEY | WDOG_CTRL_RESTART);
 }
 
+// The BROM's FEL loop never feeds the watchdog, so a stage that hands the
+// board to it has to know when an alive watchdog will reset the board.
+int spl_wdt_is_armed(void) { return wdt_armed; }
+
 #endif // AWBM_PLATFORM_h616
 

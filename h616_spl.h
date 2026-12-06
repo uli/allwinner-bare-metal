@@ -76,6 +76,21 @@ void spl_fatal(const char* where, uint32_t reason)
 //    nothing otherwise. Call it at every stage boundary of the boot.
 void spl_wdt_guard(void);
 void spl_wdt_feed(void);
+int spl_wdt_is_armed(void);
+
+// _start of h616_spl_head.S records the core state the BROM entered with, in
+// the same fields u-boot's 32-bit SPL keeps (arch/arm/mach-sunxi/board.c
+// struct fel_stash): sp = 0 says the stash was never filled.
+struct spl_fel_state {
+  uint32_t sp;
+  uint32_t lr; // the BROM's boot-device scan, which ends in the FEL loop
+  uint32_t cpsr;
+  uint32_t sctlr;
+  uint32_t vbar;
+};
+extern struct spl_fel_state spl_fel_state;
+
+void spl_return_to_fel(void) __attribute__((noreturn));
 
 // ---- Replacement for the C library pieces the SPL uses ----
 
