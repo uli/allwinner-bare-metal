@@ -17,8 +17,14 @@
 uint8_t libh3_coherent_region[1048576]  __attribute__ ((section ("UNCACHED")));
 #endif
 
-static uint32_t sys_freq;
-static uint32_t sys_per_usec;
+// The arch timer's rate in ticks/s, measured by sys_init_timer(). The initial
+// value is the 24 MHz oscillator that clocks that timer on both SoCs, so a
+// clock read before the measurement is close and never divides by 0. The rate,
+// not a ticks-per-microsecond divisor, is what carries the precision: the
+// 23999820 measured on hardware truncates to 23 ticks/us, a 4.35 % time base
+// that the HDMI audio rate loop (audio_hdmi.c) chases as a phantom sample-rate
+// error until its sigma-delta pattern saturates.
+static uint32_t sys_freq = 24000000;
 
 // used before the stack guard is set up
 void __attribute__((optimize("-fno-stack-protector"))) init_bss()
@@ -46,34 +52,42 @@ uint64_t sys_get_tick(void)
 
 uint64_t sys_get_usec(void)
 {
-  return sys_get_tick() / sys_per_usec;
+  // tick * 1e6 / sys_freq, split so the product cannot overflow: the sub-second
+  // remainder of the division is < sys_freq, far below 2^64/1e6.
+  const uint64_t t = sys_get_tick();
+  const uint64_t s = t / sys_freq;
+
+  return s * 1000000 + (t - s * sys_freq) * 1000000 / sys_freq;
 }
 
 uint64_t sys_get_msec(void)
 {
-  return sys_get_tick() / sys_per_usec / 1000;
+  return sys_get_usec() / 1000;
 }
 
+// Calibrate the arch timer against the 60 Hz tick: the display vblank, or
+// HSTIMER0 when there is no display (startup.c).
 void sys_init_timer(void)
 {
-  uint32_t t;
-  uint64_t t1, t2;
+  // A 60 Hz frame is 400000 ticks at 24 MHz and the tick's interrupt latency
+  // enters the window at both ends, so one frame carries a few 1e-6 of jitter;
+  // averaging 16 frames cuts that ~4x. The arch timer needs no initialization.
+  const uint32_t frames = 16;
 
-  // arch timer doesn't seem to need initialization
+  uint32_t c = tick_counter;
+  while (tick_counter == c)
+    ;
+  const uint64_t t1 = sys_get_tick();
+  c = tick_counter;
+  while (tick_counter - c < frames)
+    ;
+  const uint64_t t2 = sys_get_tick();
+  // n read after t2: a tick landing in the gap is counted by n and is a
+  // microsecond from t2, the smaller of the two mismatches.
+  const uint32_t n = tick_counter - c;
 
-  t = tick_counter;
-  while (t == tick_counter) {}
-
-  t1 = sys_get_tick();
-
-  t = tick_counter;
-  while (t == tick_counter) {}
-
-  t2 = sys_get_tick();
-
-  sys_freq     = (t2 - t1) * 60;
-  sys_per_usec = sys_freq / 1000000;
-  printf("freq %lu per usec %lu\n", sys_freq, sys_per_usec);
+  sys_freq = (uint32_t)(((t2 - t1) * 60 + n / 2) / n);
+  printf("freq %lu\n", sys_freq);
 }
 
 #ifdef AWBM_PLATFORM_h616
@@ -361,8 +375,8 @@ void sys_set_cpu_multiplier(int factor)
   // above that. It is bounded on purpose: the SPL's version of this loop
   // calls spl_fatal() if the PLL never locks, and an application has no
   // loader to fall back to. sys_get_usec() is not an option for a deadline
-  // here, its divisor is only valid after sys_init_timer() (before it the
-  // division is a division by zero).
+  // here: its rate is only calibrated by sys_init_timer(), which this can
+  // run before.
   int locked = 0;
   for (uint32_t i = 0; i < 4000000u; i++)
     if (CCU_H616_PLL_CPUX_CTRL_REG & CCU_H616_PLL_LOCK) {
