@@ -33,6 +33,12 @@
  *    down or a network with no DHCP server ends in a bounded timeout. The
  *    pump runs on forever, so a cable plugged later still gets a lease and a
  *    lease is renewed.
+ *  - the CPU test releases a second core of the cluster with
+ *    smp_start_secondary_core() and runs a task on it: the task reports the
+ *    core id it got, exercises its own stack, computes a checksum and beats
+ *    until the end. Core 0 states the verdict, shows "core up" and "beating"
+ *    on the screen and prints the beat count in every cycle. The task
+ *    publishes state instead of printing, because the console is unlocked.
  *
  * configure.sh generates the build rules from examples/test/sources; the
  * object lands in build/examples/test/, the artifacts in build/ and the
@@ -59,6 +65,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <arm/synchronize.h>	/* dmb(), for the secondary core's report */
 
 #include "board.h"
 #include "system.h"
@@ -73,6 +80,7 @@
 #include "lwip/netif.h"
 #include "lwip/prot/dhcp.h"
 #include "network.h"
+#include "smp.h"
 
 #define BEEP_DURATION_MS	500
 #define BEEP_PAUSE_MS		2000
@@ -90,6 +98,10 @@
 
 /* The status panel on the right occupies a quarter of the screen. */
 #define PANEL_DIVISOR		4
+
+/* Indicator grid width in boxes; three columns and four rows fit on the
+ * panel, above its timeline bar. */
+#define IND_GRID_COLUMNS	2
 
 #define SCREENSHOT_UNUSED	4	/* one tenth of a cycle, in ms */
 
@@ -614,6 +626,131 @@ static void network_test(void)
 #endif
 }
 
+/* ------------------------------------------------------------------ CPU (SMP)
+ *
+ * smp_start_secondary_core() (smp.c) releases a core of the cluster: on the
+ * H616 the register block depends on the die revision startup() printed, and
+ * the core is released in AArch32 EL3, from where boot.S hands it over to
+ * Non-secure EL1. Three constraints shape the task below:
+ *
+ *  - smp.c calls the task in a loop, so it must never return;
+ *  - that hand-off masks IRQ and FIQ in its SPSR, so the task may not wait
+ *    for an interrupt;
+ *  - the console has no inter-core lock, so the task publishes state and
+ *    core 0 prints it.
+ */
+
+#define SMP_SECONDARY_CPUID	1	/* the core this test releases */
+#define SMP_TASK_STACK_SIZE	(16 * 1024)
+#define SMP_BOOT_TIMEOUT_MS	1000	/* time a released core gets to report */
+#define SMP_HEARTBEAT_MS	200	/* rate of the secondary's counter */
+#define SMP_STACK_CHECK_WORDS	256	/* words of the task's local array */
+#define SMP_WORK_ITERATIONS	100000	/* bounded computation on the core */
+#define SMP_IND_FIRST_ROW	2	/* beside the Ethernet indicators, in */
+#define SMP_IND_FIRST_COL	2	/* the grid's free third column */
+
+/* Its stack: smp.c starts the core at stack + size - 0x400 and the core is
+ * the only user, so ordinary cached memory is right. */
+static uint32_t smp_task_stack[SMP_TASK_STACK_SIZE / sizeof(uint32_t)]
+	__attribute__((aligned(64)));
+
+/* The released core's report, in one cache line: written by core 1, read by
+ * core 0. */
+static struct {
+	volatile uint32_t core_id;	/* MPIDR[1:0], as the task reads it */
+	volatile bool alive;		/* the task runs */
+	volatile bool stack_ok;		/* its stack reads back */
+	volatile uint32_t checksum;	/* result of the bounded computation */
+	volatile uint32_t beats;	/* one per SMP_HEARTBEAT_MS */
+	volatile uint64_t beat_msec;	/* time of the last beat */
+} smp_secondary __attribute__((aligned(64)));
+
+static bool smp_core_up;		/* core 0's verdict */
+static bool smp_beating;		/* heartbeat moved at the last refresh */
+static uint32_t smp_last_beats;
+
+static void smp_secondary_task(void)
+{
+	uint32_t stack_check[SMP_STACK_CHECK_WORDS];
+	bool stack_ok = true;
+	uint32_t checksum = 1;
+	uint64_t next_beat;
+
+	smp_secondary.core_id = smp_get_core_id();
+
+	for (unsigned int i = 0; i < SMP_STACK_CHECK_WORDS; i++)
+		stack_check[i] = 0x5a5a0000u + i;
+	for (unsigned int i = 0; i < SMP_STACK_CHECK_WORDS; i++)
+		if (stack_check[i] != 0x5a5a0000u + i)
+			stack_ok = false;
+
+	/* Bounded, and the array is its input, so the stack writes survive. */
+	for (uint32_t i = 0; i < SMP_WORK_ITERATIONS; i++)
+		checksum = checksum * 31 + i +
+			stack_check[i % SMP_STACK_CHECK_WORDS];
+
+	smp_secondary.checksum = checksum;
+	smp_secondary.stack_ok = stack_ok;
+	smp_secondary.beat_msec = sys_get_msec();
+	smp_secondary.beats = 1;
+	dmb();				/* those fields precede "alive" */
+	smp_secondary.alive = true;
+
+	next_beat = sys_get_usec() + (uint64_t)SMP_HEARTBEAT_MS * 1000;
+	for (;;) {
+		uint64_t now = sys_get_usec();
+
+		if (now < next_beat)
+			continue;
+		smp_secondary.beat_msec = now / 1000;
+		smp_secondary.beats++;
+		next_beat += (uint64_t)SMP_HEARTBEAT_MS * 1000;
+	}
+}
+
+/* Does a second core come up and run a task? */
+static void cpu_test(void)
+{
+	const uint64_t deadline = sys_get_msec() + SMP_BOOT_TIMEOUT_MS;
+	const char *verdict;
+	uint32_t core_id;
+	bool stack_ok;
+
+	printf("[%8llu ms] CPU: releasing core %d\n",
+	       (unsigned long long)sys_get_msec(), SMP_SECONDARY_CPUID);
+	fflush(stdout);
+
+	smp_start_secondary_core(SMP_SECONDARY_CPUID, smp_secondary_task,
+	                         smp_task_stack, SMP_TASK_STACK_SIZE);
+
+	/* Pump the cooperative stacks while the core comes up: boot.S and
+	 * smp.c print the released core's markers in this window. */
+	while (!smp_secondary.alive && sys_get_msec() < deadline)
+		pump_ms(PUMP_SLICE_MS);
+
+	smp_core_up = smp_secondary.alive;
+	dmb();				/* "alive" precedes the fields below */
+	core_id = smp_secondary.core_id;
+	stack_ok = smp_secondary.stack_ok;
+
+	if (!smp_core_up)
+		verdict = "FAIL, the core never reported its task";
+	else if (core_id != SMP_SECONDARY_CPUID)
+		verdict = "FAIL, the task runs on the wrong core";
+	else if (!stack_ok)
+		verdict = "FAIL, the task's stack is broken";
+	else
+		verdict = "PASS";
+
+	printf("[%8llu ms] CPU test: %s (core id %u, stack %s, checksum"
+	       " 0x%08x, %lu beat(s), last beat at %llu ms)\n",
+	       (unsigned long long)sys_get_msec(), verdict, (unsigned)core_id,
+	       stack_ok ? "ok" : "broken", (unsigned)smp_secondary.checksum,
+	       (unsigned long)smp_secondary.beats,
+	       (unsigned long long)smp_secondary.beat_msec);
+	fflush(stdout);
+}
+
 /* ---------------------------------------------------------------- drawing */
 
 /*
@@ -680,12 +817,13 @@ static void draw_test_pattern(void)
 
 /*
  * Indicator boxes under the beep box: the framework has no font, so a box's
- * colour is its state. Boxes are numbered left to right, two per row, from the
- * given row of the grid on. The cell size keeps every test's rows above the
- * timeline bar of the panel.
+ * colour is its state. A group is `columns` boxes wide and anchored at
+ * (first_col, first_row), filled left to right, top down. The cell size keeps
+ * four rows above the timeline bar of the panel.
  */
-static void draw_indicator_grid(int first_row, const bool *on,
-				const uint32_t *color, int count)
+static void draw_indicator_grid(int first_row, int first_col, int columns,
+				const bool *on, const uint32_t *color,
+				int count)
 {
 	int panel_width = screen_width / PANEL_DIVISOR;
 	int panel_x = screen_width - panel_width;
@@ -694,8 +832,8 @@ static void draw_indicator_grid(int first_row, const bool *on,
 	int grid_y = screen_height / 8 + panel_width / 4 + gap;
 
 	for (int i = 0; i < count; i++) {
-		int x = grid_x + (i & 1) * (cell + gap);
-		int y = grid_y + (first_row + i / 2) * (cell + gap);
+		int x = grid_x + (first_col + i % columns) * (cell + gap);
+		int y = grid_y + (first_row + i / columns) * (cell + gap);
 
 		draw_rect(x, y, cell, cell, 4, COLOR_WHITE);
 		fill_rect(x + 4, y + 4, cell - 8, cell - 8,
@@ -726,7 +864,7 @@ static void draw_usb_indicators(void)
 		caps ? COLOR_MAGENTA : COLOR_BLACK,
 	};
 
-	draw_indicator_grid(0, on, color, 4);
+	draw_indicator_grid(0, 0, IND_GRID_COLUMNS, on, color, 4);
 }
 
 /*
@@ -746,8 +884,27 @@ static void draw_network_indicators(void)
 	const uint32_t color[4] = { COLOR_GREEN, COLOR_YELLOW, COLOR_MAGENTA,
 		COLOR_RED };
 
-	draw_indicator_grid(NET_IND_FIRST_ROW, on, color, 4);
+	draw_indicator_grid(NET_IND_FIRST_ROW, 0, IND_GRID_COLUMNS, on, color,
+			    4);
 #endif
+}
+
+/*
+ * CPU indicators, the column beside the Ethernet grid:
+ *
+ *   core up   green:  core 1 runs its task
+ *   beating   yellow: its heartbeat advanced since the last refresh
+ */
+static void draw_smp_indicators(void)
+{
+	const uint32_t beats = smp_secondary.beats;
+	const bool on[2] = { smp_core_up, smp_beating };
+	const uint32_t color[2] = { COLOR_GREEN, COLOR_YELLOW };
+
+	smp_beating = beats != smp_last_beats;
+	smp_last_beats = beats;
+	draw_indicator_grid(SMP_IND_FIRST_ROW, SMP_IND_FIRST_COL, 1, on, color,
+			    2);
 }
 
 /*
@@ -776,6 +933,7 @@ static void draw_status_panel(void)
 	fill_rect(box_x + marker, bar_y - 4, 4, bar_height + 8, COLOR_RED);
 	draw_usb_indicators();
 	draw_network_indicators();
+	draw_smp_indicators();
 }
 
 /* Prints "BEEP" / "quiet" whenever the audio output changes state. */
@@ -803,7 +961,7 @@ static void print_system_report(void)
 
 	uart_print("----------------------------------------------\n");
 	uart_print(" Allwinner bare-metal framework: system test\n");
-	uart_print(" UART, display test pattern, beep, USB, Ethernet\n");
+	uart_print(" UART, display test pattern, beep, USB, Ethernet, CPU\n");
 	uart_print("----------------------------------------------\n");
 	printf("Built on %s %s\n", __DATE__, __TIME__);
 	printf("Heap: %lu KiB free\n", (unsigned long)sys_mem_free() / 1024);
@@ -826,6 +984,8 @@ static void print_system_report(void)
 	printf("Ethernet: this board has no Ethernet port, the test is "
 	       "skipped\n");
 #endif
+	printf("CPU: core %d runs a task of its own, screen indicators: core"
+	       " up, beating\n", SMP_SECONDARY_CPUID);
 	if (year > 0 && month > 0 && day > 0)
 		printf("RTC: %04d-%02d-%02d, weekday %d, "
 		       "%02d:%02d:%02d\n", year, month, day, weekday, hour,
@@ -876,6 +1036,10 @@ void main(void)
 	/* Does the Ethernet port get a link and a DHCP address? */
 	network_test();
 
+	/* Can a second core run a task? The released core prints its own boot
+	 * markers (boot.S, smp.c), so it comes up while core 0 only pumps. */
+	cpu_test();
+
 	/*
 	 * Beep forever; the status panel is refreshed at about 10 Hz, and
 	 * the 2.5 s cycle is walked in slices, because the USB host stack and
@@ -908,6 +1072,13 @@ void main(void)
 			       (unsigned)usb_kbd_leds,
 			       usb_kbd_hcd ? "mounted" : "absent");
 			net_dump_status();
+			printf("[%8llu ms] CPU%d: %lu beat(s), last beat at"
+			       " %llu ms, core id %u\n",
+			       (unsigned long long)sys_get_msec(),
+			       SMP_SECONDARY_CPUID,
+			       (unsigned long)smp_secondary.beats,
+			       (unsigned long long)smp_secondary.beat_msec,
+			       (unsigned)smp_secondary.core_id);
 			if (last_cycles == 1)
 				usb_dump_status();
 			fflush(stdout);
