@@ -648,6 +648,9 @@ static void network_test(void)
 #define SMP_HEARTBEAT_MS	200	/* rate of the secondary's counter */
 #define SMP_STACK_CHECK_WORDS	256	/* words of the task's local array */
 #define SMP_WORK_ITERATIONS	100000	/* bounded computation on the core */
+#define SMP_CACHE_TEST_WORDS	1024	/* words per cache-test buffer (4 KiB) */
+#define SMP_CACHE_TEST_PASSES	512	/* timed passes per buffer */
+#define SMP_CACHE_MIN_SPEEDUP	3	/* uncached loop must be >= 3x slower */
 #define SMP_IND_FIRST_ROW	2	/* beside the Ethernet indicators, in */
 #define SMP_IND_FIRST_COL	2	/* the grid's free third column */
 
@@ -656,15 +659,28 @@ static void network_test(void)
 static uint32_t smp_task_stack[SMP_TASK_STACK_SIZE / sizeof(uint32_t)]
 	__attribute__((aligned(64)));
 
+/* The cache test's two buffers, same size and alignment: a write-back
+ * .bss array vs one in the "UNCACHED" section (mmu.c maps 0x41000000
+ * Normal Non-cacheable on both platforms). */
+static volatile uint32_t smp_cache_buf[SMP_CACHE_TEST_WORDS]
+	__attribute__((aligned(64)));
+static volatile uint32_t smp_cache_buf_nc[SMP_CACHE_TEST_WORDS]
+	__attribute__((section("UNCACHED"), aligned(64)));
+
 /* The released core's report, in one cache line: written by core 1, read by
  * core 0. */
 static struct {
 	volatile uint32_t core_id;	/* MPIDR[1:0], as the task reads it */
 	volatile bool alive;		/* the task runs */
 	volatile bool stack_ok;		/* its stack reads back */
+	volatile bool fpu_ok;		/* floating-point arithmetic works */
+	volatile bool cache_enabled;	/* cached reads faster than uncached */
+	volatile bool mmio_ok;		/* MMIO read via uart_tx_ready() */
 	volatile uint32_t checksum;	/* result of the bounded computation */
 	volatile uint32_t beats;	/* one per SMP_HEARTBEAT_MS */
 	volatile uint64_t beat_msec;	/* time of the last beat */
+	volatile uint64_t cache_wb_ticks;	/* cached read loop, in ticks */
+	volatile uint64_t cache_nc_ticks;	/* uncached read loop, in ticks */
 } smp_secondary __attribute__((aligned(64)));
 
 static bool smp_core_up;		/* core 0's verdict */
@@ -675,7 +691,11 @@ static void smp_secondary_task(void)
 {
 	uint32_t stack_check[SMP_STACK_CHECK_WORDS];
 	bool stack_ok = true;
+	bool fpu_ok = false;
+	bool cache_enabled = false;
+	bool mmio_ok = false;
 	uint32_t checksum = 1;
+	uint64_t wb_ticks, nc_ticks;
 	uint64_t next_beat;
 
 	smp_secondary.core_id = smp_get_core_id();
@@ -691,8 +711,52 @@ static void smp_secondary_task(void)
 		checksum = checksum * 31 + i +
 			stack_check[i % SMP_STACK_CHECK_WORDS];
 
+	/* FPU test: volatile operands force a runtime FPU multiply (no folding). */
+	{
+		volatile float a = 1.5f, b = 2.5f;
+		float result = a * b;
+		fpu_ok = (result == 3.75f);
+	}
+
+	/* Cache test: the same read loop over a write-back buffer and an
+	 * UNCACHED-section buffer. Caches on: L1 hits vs a DRAM trip per
+	 * read; off: both sides are DRAM reads and come out equal. The
+	 * ratio cancels row-buffer speedups, which slow both alike. */
+	{
+		uint32_t sum_wb = 0, sum_nc = 0;
+		uint64_t t0, t1, t2;
+
+		for (int i = 0; i < SMP_CACHE_TEST_WORDS; i++) {
+			smp_cache_buf[i] = i * 11 + 37;
+			smp_cache_buf_nc[i] = i * 11 + 37;
+		}
+		for (int i = 0; i < SMP_CACHE_TEST_WORDS; i++)
+			sum_wb += smp_cache_buf[i];	/* warm L1, untimed */
+		t0 = sys_get_tick();
+		for (int p = 0; p < SMP_CACHE_TEST_PASSES; p++)
+			for (int i = 0; i < SMP_CACHE_TEST_WORDS; i++)
+				sum_wb += smp_cache_buf[i];
+		t1 = sys_get_tick();
+		for (int p = 0; p < SMP_CACHE_TEST_PASSES; p++)
+			for (int i = 0; i < SMP_CACHE_TEST_WORDS; i++)
+				sum_nc += smp_cache_buf_nc[i];
+		t2 = sys_get_tick();
+		checksum ^= sum_wb ^ sum_nc;
+		wb_ticks = t1 - t0;
+		nc_ticks = t2 - t1;
+		cache_enabled = nc_ticks >= wb_ticks * SMP_CACHE_MIN_SPEEDUP;
+	}
+
+	/* MMIO test: uart_tx_ready() reads the UART's USR register (MMIO). */
+	mmio_ok = (uart_tx_ready(0) != 0);
+
 	smp_secondary.checksum = checksum;
 	smp_secondary.stack_ok = stack_ok;
+	smp_secondary.fpu_ok = fpu_ok;
+	smp_secondary.cache_enabled = cache_enabled;
+	smp_secondary.cache_wb_ticks = wb_ticks;
+	smp_secondary.cache_nc_ticks = nc_ticks;
+	smp_secondary.mmio_ok = mmio_ok;
 	smp_secondary.beat_msec = sys_get_msec();
 	smp_secondary.beats = 1;
 	dmb();				/* those fields precede "alive" */
@@ -716,7 +780,7 @@ static void cpu_test(void)
 	const uint64_t deadline = sys_get_msec() + SMP_BOOT_TIMEOUT_MS;
 	const char *verdict;
 	uint32_t core_id;
-	bool stack_ok;
+	bool stack_ok, fpu_ok, cache_enabled, mmio_ok;
 
 	printf("[%8llu ms] CPU: releasing core %d\n",
 	       (unsigned long long)sys_get_msec(), SMP_SECONDARY_CPUID);
@@ -734,6 +798,9 @@ static void cpu_test(void)
 	dmb();				/* "alive" precedes the fields below */
 	core_id = smp_secondary.core_id;
 	stack_ok = smp_secondary.stack_ok;
+	fpu_ok = smp_secondary.fpu_ok;
+	cache_enabled = smp_secondary.cache_enabled;
+	mmio_ok = smp_secondary.mmio_ok;
 
 	if (!smp_core_up)
 		verdict = "FAIL, the core never reported its task";
@@ -741,13 +808,25 @@ static void cpu_test(void)
 		verdict = "FAIL, the task runs on the wrong core";
 	else if (!stack_ok)
 		verdict = "FAIL, the task's stack is broken";
+	else if (!fpu_ok)
+		verdict = "FAIL, FPU arithmetic incorrect";
+	else if (!cache_enabled)
+		verdict = "FAIL, D-cache not enabled";
+	else if (!mmio_ok)
+		verdict = "FAIL, MMIO access failed";
 	else
 		verdict = "PASS";
 
-	printf("[%8llu ms] CPU test: %s (core id %u, stack %s, checksum"
+	printf("[%8llu ms] CPU test: %s (core id %u, stack %s, FPU %s,"
+	       " cache %s (%llu wb / %llu nc ticks), MMIO %s, checksum"
 	       " 0x%08x, %lu beat(s), last beat at %llu ms)\n",
 	       (unsigned long long)sys_get_msec(), verdict, (unsigned)core_id,
-	       stack_ok ? "ok" : "broken", (unsigned)smp_secondary.checksum,
+	       stack_ok ? "ok" : "broken", fpu_ok ? "ok" : "fail",
+	       cache_enabled ? "enabled" : "disabled",
+	       (unsigned long long)smp_secondary.cache_wb_ticks,
+	       (unsigned long long)smp_secondary.cache_nc_ticks,
+	       mmio_ok ? "ok" : "fail",
+	       (unsigned)smp_secondary.checksum,
 	       (unsigned long)smp_secondary.beats,
 	       (unsigned long long)smp_secondary.beat_msec);
 	fflush(stdout);
