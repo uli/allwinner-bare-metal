@@ -68,12 +68,21 @@
 // every interrupt (IHI0048B 3.3.2), and stays write-protected for Non-secure
 // accesses until bit 7 is set (IHI0048B 4.4.2 MaskRegWrite).
 //
+// CPUECTLR.SMPEN is one of them: the Cortex-A53 L1 data caches are only
+// coherent with the other cores of the cluster when that bit is set, and its
+// reset value is 0 (DDI0500J 4.5.77, "You must set the SMPEN bit before
+// enabling the data cache"), so it has to happen here, at EL3, where
+// Non-secure EL1 has no write access to CPUECTLR.
+//
 // Constraints: SP is 0, so no stack and no literal pool (movw/movt, adr); the
 // SCR/SPSR writes and the eret exist only at EL3; eret returns to R14 of the
 // mode it runs in, the exception-return link of an AArch32 EL3 mode
 // (DDI 0487 G1.15.1.1). Clobbers r1-r4 and r14, keeps r0 (the secondary path
 // passes its core ID to the target in r0).
 	.macro	el3_handover_to_el1 target
+	mrrc	p15, 1, r1, r2, c15	// CPUECTLR, 64-bit (DDI0500J 4.5.77)
+	orr	r1, r1, #0x40		// SMPEN: snoop this core's L1 caches
+	mcrr	p15, 1, r1, r2, c15
 	mrc	p15, 0, r1, c1, c1, 2	// NSACR
 	orr	r1, r1, #0x00000c00	// cp10 | cp11: let EL1 enable the FPU
 	mcr	p15, 0, r1, c1, c1, 2
@@ -98,7 +107,6 @@
 	isb				// let the EL3 register writes take effect
 	eret
 	.endm
-
 
 .global _reset
 _reset:
