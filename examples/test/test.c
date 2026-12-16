@@ -630,8 +630,10 @@ static void network_test(void)
  *
  * smp_start_secondary_core() (smp.c) releases a core of the cluster: on the
  * H616 the register block depends on the die revision startup() printed, and
- * the core is released in AArch32 EL3, from where boot.S hands it over to
- * Non-secure EL1. Three constraints shape the task below:
+ * the core is released in AArch64 - the only state that takes the programmed
+ * reset vector - whose trampoline switches it to AArch32 EL3, from where
+ * boot.S hands it over to Non-secure EL1. Three constraints shape the task
+ * below:
  *
  *  - smp.c calls the task in a loop, so it must never return;
  *  - that hand-off masks IRQ and FIQ in its SPSR, so the task may not wait

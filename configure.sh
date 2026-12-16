@@ -13,6 +13,7 @@ test -z "$LIBH3DIR" && LIBH3DIR=$OSDIR/lib-h3
 test -z "$LWIPDIR" && LWIPDIR=$OSDIR/lwip/src
 test -z "$SYSROOT" && SYSROOT=~/x-tools/arm-unknown-eabihf/arm-unknown-eabihf
 test -z "$CROSS_COMPILE" && CROSS_COMPILE=~/x-tools/arm-unknown-eabihf/bin/arm-unknown-eabihf-
+test -z "$CROSS_COMPILE_AARCH64" && CROSS_COMPILE_AARCH64=aarch64-linux-gnu-
 test -z "$OBJDIR" && OBJDIR=$OSDIR/build
 
 # The lib-h3 SD backend (lib-h3/lib-hal/src/h3/sdcard/diskio.c, added to
@@ -214,7 +215,33 @@ rule spl_head
 EOT
 fi
 
-# ---------------------------------------------------------------------------
+# THE AArch64 SECONDARY-CORE TRAMPOLINE (PLATFORM=h616 only).
+#
+# smp.c has to release the core in 64-bit mode into smp_a64_trampoline.S,
+# which ERETs from AArch64 EL3 to the AArch32 EL3 entry of boot.S. The
+# three rules below turn that source into an AArch32 data object: as an
+# AArch64 object, objcopy'd to a raw image, and that image wrapped as an ARM
+# object whose symbols _binary_smp_a64_trampoline_bin_start
+# / _end smp.c reads. The last rule works inside $OBJDIR with plain file
+# names so that objcopy derives those symbols from the basename, whatever
+# $OBJDIR is. a64_bin rejects a blob with relocations: objcopy -O binary
+# does not apply them, so such a blob silently runs with their fields left
+# at 0.
+
+if test "$PLATFORM" == h616; then
+cat <<EOT >>build.ninja.common
+rule a64_cc
+  command = ${CROSS_COMPILE_AARCH64}gcc -c -x assembler-with-cpp -ffreestanding -mgeneral-regs-only -D__ASSEMBLY__ -DAWBM_PLATFORM_h616 $BOARD_FLAGS -I $OSDIR -o \$out \$in
+
+rule a64_bin
+  command = ${CROSS_COMPILE_AARCH64}readelf -r \$in | grep -q R_AARCH64 && { echo "ERROR: \$in has a relocation; objcopy -O binary would leave it zero" >&2; exit 1; }; ${CROSS_COMPILE_AARCH64}objcopy -O binary \$in \$out
+
+rule a64_blob
+  command = bash -c "cd $OBJDIR && $OBJCOPY -I binary -O elf32-littlearm -B arm smp_a64_trampoline.bin smp_a64_trampoline_blob.o"
+
+EOT
+fi
+
 # IMAGE GENERATION: "rule uimg" wraps an application .bin in the legacy
 # image header (mkimage -A arm -O u-boot -T firmware -C none -a <load
 # address>) that the SPL of both platforms loads as its second stage, and
@@ -224,7 +251,7 @@ fi
 # The two platforms differ only in the SPL they write at 8 KiB: the
 # prebuilt H3 $OSDIR/sunxi-spl.bin, or the H616 $OBJDIR/h616_spl.bin that
 # the rules above build. Both are 32 KiB images with an "eGON.BT0" head.
-# ---------------------------------------------------------------------------
+
 if test "$PLATFORM" != h616; then
 cat <<EOT >>build.ninja.common
 rule uimg
@@ -477,11 +504,20 @@ echo -n "build libos.a: link_lib "
 for s in $SOURCES ; do
   echo -n "$OBJDIR/${s%.*}.o "
 done
+# H616: the AArch64 trampoline travels as data, and smp.c pulls it out of
+# libos.a through its _binary_smp_a64_trampoline_bin_* symbols.
+test "$PLATFORM" == h616 && echo -n "$OBJDIR/smp_a64_trampoline_blob.o"
 echo
 
 for s in $SOURCES ; do
   echo "build $OBJDIR/${s%.*}.o: cc $s"
 done
+
+if test "$PLATFORM" == h616; then
+  echo "build $OBJDIR/smp_a64_trampoline.o: a64_cc smp_a64_trampoline.S"
+  echo "build $OBJDIR/smp_a64_trampoline.bin: a64_bin $OBJDIR/smp_a64_trampoline.o"
+  echo "build $OBJDIR/smp_a64_trampoline_blob.o: a64_blob $OBJDIR/smp_a64_trampoline.bin"
+fi
 } >>build.ninja
 
 # ---------------------------------------------------------------------------

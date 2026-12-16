@@ -388,7 +388,7 @@ early_hexchars:
 	// that code), so it stays in .text, within +-4096 bytes of it.
 	.align	2
 .Lmsg_trampoline_a32:
-	.asciz	"\r\n[sunxi-boot] secondary core reset in AArch32 EL3, id "
+	.asciz	"\r\n[sunxi-boot] secondary core at Non-secure AArch32 EL1, id "
 	.ltorg
 #endif	// AWBM_BOARD_EARLY_DEBUG
 
@@ -454,8 +454,9 @@ _smp_secondary_sp: .word 0
 // the end).
 #ifdef AWBM_PLATFORM_h616
 // smp.c refers to this symbol: it is the AArch32 entry point that a released
-// core reaches - the ERET target of the AArch32 EL3 entry code below (smp.c
-// releases the cores with C0_CTRL_REG0.AA64NAA32 = 0, i.e. in AArch32 EL3).
+// core reaches - the ERET target of the AArch32 EL3 entry code below (the
+// cores are released in AArch64, the only state that takes the programmed
+// reset vector, and the AArch64 blob of smp_a64_trampoline.S ERETs here).
 .globl start_secondary
 #endif
 start_secondary:
@@ -467,11 +468,10 @@ start_secondary:
 	// disabled and VBAR = 0 (the read-only BROM). The setup below clobbers
 	// r0, hence the core ID is kept in r5.
 	//
-	// The CP10/CP11 write works only because the EL3 hand-off of
-	// _smp_trampoline_a32 (el3_handover_to_el1) granted this core's
-	// Non-secure EL1 access to the FPU through NSACR: with NSACR.cp10 = 0 the
-	// CPACR fields are RAZ/WI and the "VMSR FPEXC,r0" below is an Undefined
-	// Instruction.
+	// The CP10/CP11 write works only because the AArch64 blob's ERET
+	// (smp_a64_trampoline.S) granted this core's Non-secure EL1 access to
+	// the FPU through NSACR: with NSACR.cp10 = 0 the CPACR fields are
+	// RAZ/WI and the "VMSR FPEXC,r0" below is an Undefined Instruction.
 	MRC p15,0,r0,c1,c0,2
 	ORR r0,r0,#0x00f00000
 	MCR p15,0,r0,c1,c0,2
@@ -529,50 +529,40 @@ start_secondary:
 #endif
 
 #ifdef AWBM_PLATFORM_h616
-// H616: entry point of a secondary core that smp.c has just released.
+// H616: AArch32 entry point of a secondary core that smp.c has released.
 //
-// smp.c programs C0_CPUX_CFG RVBARADDRn_L (0x40 + n*8) and releases the core
-// from reset with C0_CTRL_REG0.AA64NAA32 = 0, which is also the reset
-// default, so the core comes out of reset in AArch32 Monitor mode (= EL3) and
-// starts executing here (AA64Naa32: 0 = AArch32, 1 = AArch64, sampled only
-// during reset; u-boot's arch/arm/mach-sunxi/rmr_switch.S records the same
-// fact). On a die revision 2 part smp.c writes the address to the
-// CPU_SUBSYS_CFG registers and clears that block's per-core
-// AArch64/AArch32 bit instead, with the same result, so this entry code needs
-// no die-revision case.
+// smp.c cannot name this address to the hardware: the reset vector is sampled
+// in AArch64 state only (manual 3.2.5.6 "for executing in 64-bit state
+// (AArch64)", the Cortex-A53's RVBARADDRx[39:2] input the same), so the core
+// comes out of reset in AArch64 EL3 at the blob of smp_a64_trampoline.S, and
+// that blob's ERET with SPSR_EL3.M[4:0] = 0b10011 and SCR_EL3.RW = 0 lands
+// here, at Non-secure AArch32 EL1 - the state the primary core reaches through
+// el3_handover_to_el1. Reaching Monitor mode with an ERET from AArch64 EL3 was
+// tried first: the core took no exception and left no trace at all, so the
+// hand-off goes to EL1 directly.
 //
-// Being in AArch32 already, the hand-off is the el3_handover_to_el1 macro
-// above - the one macro every entry of this file uses, the primary core
-// included. No AArch64 instruction is needed anywhere in this file.
+// This entry runs at EL1: SCR, NSACR, SPSR and eret are EL3 registers and
+// fault here, so the AArch64 blob performs every EL3 part of the hand-off.
 //
-// RVBARADDRn_L implements bits [31:5] only - the reset vector is 32-byte
-// aligned (ARM DDI 0464F Cortex-A53 TRM, "Reset Vector Base Address
-// Register") - hence ".align 5": ".align 4" would store this address with bit
-// 5 lost and the core would start in the middle of the entry code.
+// ".align 5" keeps this address representable in the reset-vector registers,
+// whose address bits start at bit 5 (ARM DDI 0464F Cortex-A53 TRM, "Reset
+// Vector Base Address Register"); smp.c's copy of the AArch64 blob is aligned
+// the same way.
 	.align 5
 	.globl _smp_trampoline_a32
 _smp_trampoline_a32:
 	// No stack: a core that has just come out of reset has SP = 0, so
-	// nothing here may push, and the console printers below are stack-
-	// free leaf routines with bounded waits.
+	// nothing here may push, and the console printer below is a stack-free
+	// leaf routine with a bounded wait. ADR reaches the string block above
+	// without a literal pool, which cannot be flushed inside this code.
 #if AWBM_BOARD_EARLY_DEBUG
-	// Marker, printed at EL3 right after the reset: it separates "core
-	// never released" from "released, reached EL3, then took an
-	// exception". ADR, not the early_msg macro's "ldr r0, =label": no
-	// literal pool can be flushed inside the code below, and ADR's
-	// +-4096 byte range reaches the string block above.
 	adr	r0, .Lmsg_trampoline_a32
 	bl	early_puts
-	mrc	p15, 0, r0, c0, c0, 5	// MPIDR
-	and	r0, r0, #3		// core ID
-	bl	early_puthex
 #endif
-	// The hand-over below leaves r0 alone, and start_secondary expects the
-	// core ID there (the AArch32 argument register), so MPIDR[1:0] is read
-	// here.
+	// start_secondary expects the core ID (the AArch32 argument register).
 	mrc	p15, 0, r0, c0, c0, 5	// MPIDR
 	and	r0, r0, #3
-	el3_handover_to_el1 start_secondary
+	b	start_secondary
 
 #endif	// AWBM_PLATFORM_h616
 
