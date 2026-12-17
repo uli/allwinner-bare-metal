@@ -584,24 +584,25 @@ static void emac_update_link(void)
         duplex ? "full" : "half");
     link_speed = speed;
     link_duplex = duplex;
-  }
 
-  uint32_t ctl0;
-  switch (speed)
-  {
-  case 1000:
-    ctl0 = EMAC_SPEED_1000;
-    break;
-  case 100:
-    ctl0 = EMAC_SPEED_100;
-    break;
-  default:
-    ctl0 = EMAC_SPEED_10;
-    break;
+    // Only update the MAC's speed/duplex when it actually changes
+    uint32_t ctl0;
+    switch (speed)
+    {
+    case 1000:
+      ctl0 = EMAC_SPEED_1000;
+      break;
+    case 100:
+      ctl0 = EMAC_SPEED_100;
+      break;
+    default:
+      ctl0 = EMAC_SPEED_10;
+      break;
+    }
+    if (duplex)
+      ctl0 |= EMAC_FULL_DUPLEX;
+    EMAC_REG(0x00) = ctl0;
   }
-  if (duplex)
-    ctl0 |= EMAC_FULL_DUPLEX;
-  EMAC_REG(0x00) = ctl0;
 }
 
 // -----------------------------------------------------------------------------
@@ -815,18 +816,27 @@ void emac_start(bool start)
     EMAC_REG(0x14) = EMAC_TX_DMA_EN | EMAC_TX_MD | EMAC_TX_DMA_START;
     EMAC_REG(0x10) |= EMAC_TX_EN;
 
-    // Give auto-negotiation a chance to finish before the first transfer.
+    // Wait for auto-negotiation to complete before the first transfer.
+    // The LINK bit can be set before auto-negotiation finishes, so we need
+    // to wait for both link up and auto-negotiation complete.
     uint32_t start_ms = sys_get_msec();
     do
     {
       emac_update_link();
       if (link_up)
-        break;
+      {
+        // Check if auto-negotiation is complete
+        int bmsr = mdio_read(phy_addr, MII_BMSR);
+        if (bmsr > 0 && (bmsr & MII_BMSR_ANCOMPL))
+          break;
+      }
       udelay(10 * 1000);
-    } while (sys_get_msec() - start_ms < 4000);
+    } while (sys_get_msec() - start_ms < 5000);
 
     if (!link_up)
-      printf("emac: no link after 4 s (cable connected? PHY powered?)\n");
+      printf("emac: no link after 5 s (cable connected? PHY powered?)\n");
+    else
+      printf("emac: auto-negotiation complete, link stable\n");
   }
   else
   {
