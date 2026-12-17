@@ -229,7 +229,7 @@ static void emac_init_pins(void)
 
 static void emac_init_syscon(bool internal, int phy_address)
 {
-  uint32_t clear = EMAC_XMII_SEL | EMAC_EPHY_CLK_24MHZ | EMAC_EPHY_SHUTDOWN |
+  uint32_t clear = EMAC_XMII_SEL | EMAC_EPHY_CLK_24MHZ |
                    EMAC_PHY_SELECT | EMAC_RMII_EN | EMAC_ERXIE | EMAC_ETXIE |
                    EMAC_EPIT_RGMII | EMAC_ETCS_MASK;
   uint32_t set = 0;
@@ -279,7 +279,7 @@ static void emac_init_syscon(bool internal, int phy_address)
     // sun8i_dwmac_set_syscon() (dwmac-sun8i.c) is the only description of
     // these bits that has ever driven this IP, and it writes
     //   rmii  -> RMII_EN (bit 13) + ETCS = 01, EPIT cleared
-    //   rgmii -> EPIT (bit 17)   + ETCS = 10, RMII_EN cleared
+    //   rgmii -> EPIT (bit 2)    + ETCS = 10, RMII_EN cleared
     //   mii   -> all three cleared
     // The H616 variant of its compatible has soc_has_internal_phy = false,
     // i.e. all three interfaces are legal there.
@@ -762,6 +762,9 @@ void emac_init(void)
 
   emac_init_syscon(false, EMAC_PHY_ADDRESS >= 0 ? EMAC_PHY_ADDRESS : 5);
   emac_soft_reset();
+
+  // Set burst length to 8 (matching Linux driver)
+  EMAC_REG(0x04) = (8 << EMAC_BURST_LEN_SHIFT);
 
   phy_probe();
 #if EMAC_FALL_BACK_TO_INTERNAL_PHY
