@@ -644,14 +644,16 @@ int32_t hardware_get_mac_address(uint8_t *mac_address)
   uint32_t hi = EMAC_REG(0x50);
   uint32_t lo = EMAC_REG(0x54);
 
+  // Mirror of emac_set_mac_address(): the registers hold the address as a
+  // little-endian 48-bit value (bytes 0-3 in LOW, 4-5 in HIGH).
   if (hi && lo != 0xffffffff)
   {
-    mac_address[0] = hi >> 8;
-    mac_address[1] = hi;
-    mac_address[2] = lo >> 24;
-    mac_address[3] = lo >> 16;
-    mac_address[4] = lo >> 8;
-    mac_address[5] = lo;
+    mac_address[0] = lo;
+    mac_address[1] = lo >> 8;
+    mac_address[2] = lo >> 16;
+    mac_address[3] = lo >> 24;
+    mac_address[4] = hi;
+    mac_address[5] = hi >> 8;
     return 0;
   }
 
@@ -692,9 +694,11 @@ int32_t hardware_get_mac_address(uint8_t *mac_address)
 
 static void emac_set_mac_address(const uint8_t *mac)
 {
-  EMAC_REG(0x50) = (mac[0] << 8) | mac[1];
-  EMAC_REG(0x54) = ((uint32_t)mac[2] << 24) | ((uint32_t)mac[3] << 16) |
-                   ((uint32_t)mac[4] << 8) | mac[5];
+  // The DA filter compares these as a little-endian 48-bit value (u-boot
+  // sun8i_emac): bytes 0-3 in ADDR0_LOW, bytes 4-5 in ADDR0_HIGH.
+  EMAC_REG(0x50) = mac[4] | ((uint32_t)mac[5] << 8);
+  EMAC_REG(0x54) = mac[0] | ((uint32_t)mac[1] << 8) |
+                   ((uint32_t)mac[2] << 16) | ((uint32_t)mac[3] << 24);
 }
 
 // -----------------------------------------------------------------------------
