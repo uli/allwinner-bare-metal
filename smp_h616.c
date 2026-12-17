@@ -68,7 +68,7 @@ extern const uint8_t _binary_smp_a64_trampoline_bin_start[];
 extern const uint8_t _binary_smp_a64_trampoline_bin_end[];
 
 // The released core fetches the blob with its MMU and caches off, so it has to
-// sit in the UNCACHED section (mmu.c maps it Non-cacheable - the copies go
+// sit in the UNCACHED section (mmu_h616.c maps it Non-cacheable - the copies go
 // straight to DRAM). 2KB-aligned: the blob doubles as the core's VBAR_EL3
 // vector table, whose base must be 2KB-aligned.
 __attribute__((section("UNCACHED"), aligned(2048)))

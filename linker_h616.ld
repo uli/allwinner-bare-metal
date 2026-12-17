@@ -1,7 +1,7 @@
 /* H616 bare metal: the app is loaded to the DRAM base 0x40000000 (by the
  * SD-card SPL, or by u-boot (AArch64) and entered through the
  * aarch64_shim.S trampoline). The uncached/DMA pool sits behind the image
- * and is mapped Non-cacheable by mmu.c. Same layout as H3's linker.ld.
+ * and is mapped Non-cacheable by mmu_h616.c. Same layout as H3's linker.ld.
  */
 SECTIONS
 {
@@ -41,7 +41,7 @@ SECTIONS
    * reset, so those writes hit the read-only BROM at 0x0 (a write to a
    * device: silently discarded) and the handlers report garbage. Reserve a
    * small stack per mode right behind the .bss (real DRAM, untouched by
-   * init_bss, inside the cacheable DRAM mapping of mmu.c) and hand their
+   * init_bss, inside the cacheable DRAM mapping of mmu_h616.c) and hand their
    * top addresses to boot.S.
    */
   . = ALIGN(8);

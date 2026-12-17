@@ -139,7 +139,7 @@ VMSR FPEXC,r0            // Set EN bit in FPEXC
 
 #ifdef AWBM_PLATFORM_h616
 // Cortex-A53: ACTLR (c1,c0,1) is left at its reset value 0. The H3 build
-// sets bit 6 ("SMP", mmu.c), which does not exist on the A53. The A53
+// sets bit 6 ("SMP", mmu_h3.c), which does not exist on the A53. The A53
 // coherency bits IS (4, "Input coherency Disable"), CC (7, "Cache broadcast
 // Control") and AMP (8, "Enable Multi-core interruption Processing") are all
 // *anti*-coherency settings for asymmetric configurations: they stop the
@@ -439,7 +439,7 @@ init_sp_irq:
 // Secondary-core stack pointers, one word per core (index = core ID).
 //
 // Deliberately in the uncached region: linker_h616.ld puts the "UNCACHED"
-// section at 0x41000000 and mmu.c maps it Normal-Non-cacheable. A released
+// section at 0x41000000 and mmu_h616.c maps it Normal-Non-cacheable. A released
 // core reads its stack pointer in start_secondary() *before* mmu_init(), i.e.
 // with the MMU and the D-cache disabled, so the load goes straight to DRAM. A
 // cached location (.text, as on H3) would be answered from the writing core's

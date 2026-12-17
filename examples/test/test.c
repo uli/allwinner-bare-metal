@@ -660,8 +660,8 @@ static uint32_t smp_task_stack[SMP_TASK_STACK_SIZE / sizeof(uint32_t)]
 	__attribute__((aligned(64)));
 
 /* The cache test's two buffers, same size and alignment: a write-back
- * .bss array vs one in the "UNCACHED" section (mmu.c maps 0x41000000
- * Normal Non-cacheable on both platforms). */
+ * .bss array vs one in the "UNCACHED" section (mmu_h3.c / mmu_h616.c
+ * map 0x41000000 Normal Non-cacheable). */
 static volatile uint32_t smp_cache_buf[SMP_CACHE_TEST_WORDS]
 	__attribute__((aligned(64)));
 static volatile uint32_t smp_cache_buf_nc[SMP_CACHE_TEST_WORDS]
