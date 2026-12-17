@@ -14,8 +14,7 @@ void mmu_flush_dcache_range(void *addr, unsigned long size, int flush);
 #define MMU_DCACHE_INVALIDATE 1
 #define MMU_DCACHE_CLEAN_INVALIDATE 2
 
-// D-cache line size in bytes; mmu_init() sets it from CTR_EL0.DminLine,
-// mmu_flush_dcache_range() strides by it.
+// D-cache line size in bytes; mmu_init() sets it from CTR_EL0.DminLine.
 extern uint32_t cache_line_size;
 
 // XXX: These macros look awful, but make for much more readable code than

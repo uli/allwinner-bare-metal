@@ -1,6 +1,3 @@
-// H3 (sun8i, Cortex-A7) MMU support: the DRAM probe cap.
-// Included by mmu.h for the H3 build only.
-
 #ifndef __MMU_H3_H__
 #define __MMU_H3_H__
 
