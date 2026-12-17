@@ -166,12 +166,15 @@
 // pin, function select, drive strength (0 = keep the pin's reset value,
 // 1 / 2 / 3 = 20 / 30 / 40 mA). The MDIO signals (EMDC / EMDIO) are part of
 // the group - PI14 / PI15 here - so there is no separate MDIO pin setting.
-// dts: emac0_pins group, PI0..PI15 at function 2.
+// dts: ext_rgmii_pins group, PI0..PI5 + PI7..PI16 at function 2,
+// drive-strength = <40>. The reset value (20 mA) makes the 125 MHz RGMII TX
+// edges too slow for the 1 GBit sampling window: link up, but the PHY
+// receives corrupted frames and no traffic flows.
 #define AWBM_BOARD_EMAC_PIN_PORT PORTI
 #define AWBM_BOARD_EMAC_PIN_FIRST 0
 #define AWBM_BOARD_EMAC_PIN_LAST 15
 #define AWBM_BOARD_EMAC_PIN_MUX 2
-#define AWBM_BOARD_EMAC_PIN_DRIVE 0
+#define AWBM_BOARD_EMAC_PIN_DRIVE 3
 // RGMII CLOCK DELAYS - the following settings belong together and have to
 // stay consistent. An RGMII link needs about 2 ns between clock and data in
 // both directions, and that delay is added either by the MAC (the H616's tap

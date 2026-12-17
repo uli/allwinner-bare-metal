@@ -206,8 +206,7 @@ static void emac_init_pins(void)
   {
     set_pin_mode(EMAC_PIN_PORT, pin, EMAC_PIN_MUX);
 #if EMAC_PIN_DRIVE
-    // The dts's drive-strength (the X96Q asks for 40 mA on its RMII pads).
-    // 0 leaves the reset value, which is what the Zero2's board data uses.
+    // The dts's drive-strength; 0 leaves the reset value (20 mA).
     set_pin_drive(EMAC_PIN_PORT, pin, EMAC_PIN_DRIVE);
 #endif
   }
@@ -215,8 +214,12 @@ static void emac_init_pins(void)
   // BOARD-SPECIFIC (board.h): the 25 MHz reference clock output that feeds
   // the PHY on the OrangePi Zero2, EMAC0_EPHY_CLK on PI16. A board whose PHY
   // has its own crystal (the X96Q) leaves that pin alone, and the internal
-  // PHY never needs it either.
+  // PHY never needs it either. The dts group carries the same drive-strength
+  // as the data pins.
   set_pin_mode(EMAC_REF_CLK_PIN_PORT, EMAC_REF_CLK_PIN, EMAC_PIN_MUX);
+#if EMAC_PIN_DRIVE
+  set_pin_drive(EMAC_REF_CLK_PIN_PORT, EMAC_REF_CLK_PIN, EMAC_PIN_DRIVE);
+#endif
 #endif
 }
 
