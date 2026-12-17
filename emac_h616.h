@@ -155,11 +155,17 @@ struct emac_desc {
 #define EMAC_RX_PHY_ERR BIT(3)
 #define EMAC_RX_CRC_ERR BIT(1)
 #define EMAC_RX_PAYLOAD_ERR BIT(0)
+// Frames are dropped on these. HEADER_ERR (bit 7) and PAYLOAD_ERR (bit 0)
+// are deliberately NOT in the mask: they are the result of the CHECK_CRC
+// checksum offload (RX_CTL0 bit 27), which raises them on frames whose
+// IPv4/payload checksum it cannot make sense of - including plain ARP - even
+// though the frame's own CRC is intact. mainline's stmmac (ndesc_get_rx_status)
+// likewise only drops on the error summary / length / MII errors and hands the
+// checksum verdict to the stack; lwIP verifies checksums in software.
 #define EMAC_RX_ERR_MASK                                             \
   (EMAC_RX_DAF_FAIL | EMAC_RX_NO_BUF_ERR | EMAC_RX_SAF_FAIL |        \
-      EMAC_RX_OVERFLOW_ERR | EMAC_RX_HEADER_ERR | EMAC_RX_COLLATION_ERR | \
-      EMAC_RX_LENGTH_ERR | EMAC_RX_PHY_ERR | EMAC_RX_CRC_ERR |       \
-      EMAC_RX_PAYLOAD_ERR)
+      EMAC_RX_OVERFLOW_ERR | EMAC_RX_COLLATION_ERR |                 \
+      EMAC_RX_LENGTH_ERR | EMAC_RX_PHY_ERR | EMAC_RX_CRC_ERR)
 // RX descriptor word 1.
 #define EMAC_RX_INT_CTL BIT(31)
 #define EMAC_RX_BUF_SIZE_MASK 0x7ff
