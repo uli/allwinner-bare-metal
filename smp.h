@@ -9,9 +9,7 @@ extern "C" {
 
 typedef void (*secondary_task_t)(void);
 
-// Secondary task table, indexed by core ID: written by
-// smp_start_secondary_core() (smp_h3.c / smp_h616.c), run by
-// _smp_startup_secondary() (smp.c).
+// Secondary task table, indexed by core ID.
 extern volatile secondary_task_t tasks[4];
 
 void smp_start_secondary_core(int cpuid, secondary_task_t task, void *stack,
@@ -25,8 +23,6 @@ int smp_get_core_id(void);
 #define smp_send_event() do { asm volatile("sev"); } while (0)
 #define smp_wait_for_event() do { asm volatile("wfe"); } while (0)
 
-// SoC-specific secondary-core support: the _smp_secondary_sp layout and the
-// H616 die-revision query, see smp_h3.h / smp_h616.h.
 #ifdef AWBM_PLATFORM_h3
   #include "smp_h3.h"
 #elif defined(AWBM_PLATFORM_h616)

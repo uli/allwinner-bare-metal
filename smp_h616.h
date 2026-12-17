@@ -1,6 +1,6 @@
 // H616 (sun50i, Cortex-A53) secondary-core support: the die-revision query
-// that selects the core-release register block and the per-core secondary
-// stack pointers. Included by smp.h for the H616 build only.
+// and the per-core secondary stack pointers. Included by smp.h for the
+// H616 build only.
 
 #ifndef __SMP_H616_H__
 #define __SMP_H616_H__

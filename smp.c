@@ -3,10 +3,6 @@
 
 //#define SMP_DEBUG
 
-// The SMP parts both platforms share: the secondary task table and the entry
-// point a released core reaches. The core release and stop sequences are
-// SoC-specific: smp_h3.c / smp_h616.c.
-
 #include <stdint.h>
 
 #include "mmu.h"
