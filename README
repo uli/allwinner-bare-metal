@@ -14,7 +14,7 @@ same hand-off every other H616 entry (USB FEL, U-Boot + shim, a released
 secondary core) goes through. The H616 die
 exists in two revisions, and they put the
 secondary-core release registers in two different blocks (revision 0:
-C0_CPUX_CFG 0x09010000, revision 2: CPU_SUBSYS_CFG 0x08100000); smp.c reads
+C0_CPUX_CFG 0x09010000, revision 2: CPU_SUBSYS_CFG 0x08100000); smp_h616.c reads
 the revision from SYS_CFG VER_REG (0x03000024) and drives the block the die
 has, and startup() prints the revision it found. Building and flashing:
 

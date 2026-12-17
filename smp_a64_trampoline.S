@@ -5,10 +5,10 @@
 // The H616 only hands a released core a reset address while it is released in
 // AArch64: RVBARADDRn_L/H (manual 3.2.5.6) and the Cortex-A53's RVBARADDRx
 // input are documented "for executing in 64-bit state (AArch64)", so a core
-// released in AArch32 starts at 0, the read-only BROM. smp.c therefore sets
-// AA64Naa32, points RVBARADDRn at this blob (copied to Non-cacheable DRAM)
-// and releases the reset; the core comes out of reset here, at AArch64 EL3,
-// with the MMU, the caches and the interrupts off.
+// released in AArch32 starts at 0, the read-only BROM. smp_h616.c therefore
+// sets AA64Naa32, points RVBARADDRn at this blob (copied to Non-cacheable
+// DRAM) and releases the reset; the core comes out of reset here, at
+// AArch64 EL3, with the MMU, the caches and the interrupts off.
 //
 // The blob performs every EL3 part of boot.S's el3_handover_to_el1 and ends
 // in the same state: an ERET with SPSR_EL3.M[4:0] = 0b10011 and SCR_EL3.RW = 0
@@ -16,8 +16,8 @@
 //
 // The blob is assembled by the aarch64 toolchain (configure.sh's a64_* rules),
 // objcopy'd to a raw image and linked into the AArch32 application as data;
-// smp.c copies it to memory, so it is position independent (adr only) and
-// contains no relocation.
+// smp_h616.c copies it to memory, so it is position independent (adr only)
+// and contains no relocation.
 //
 // The blob is its own exception vector table (VBAR_EL3 = blob base, so the
 // copy is 2KB-aligned). A core comes out of reset with PSTATE.SP = 1
@@ -26,7 +26,8 @@
 // both are filled. Data and code live at 0x400 and above, out of the vector
 // space.
 
-// board.h is assembly-safe; smp_a64_trampoline.h is the layout smp.c patches.
+// board.h is assembly-safe; smp_a64_trampoline.h is the layout that
+// smp_h616.c patches.
 #include "smp_a64_trampoline.h"
 
 	.text
@@ -50,9 +51,9 @@
 	b	.Lhalt
 
 	.org	SMP_A64_A32_ENTRY_OFF
-	.quad	0			// AArch32 EL1 entry, written by smp.c
+	.quad	0			// AArch32 EL1 entry, written by smp_h616.c
 
-	.org	SMP_A64_CODE_OFF	// the value smp.c writes to RVBARADDRn_L
+	.org	SMP_A64_CODE_OFF	// the value smp_h616.c writes to RVBARADDRn_L
 	adr	x5, .Lblob
 	ldr	x4, [x5, #SMP_A64_A32_ENTRY_OFF]
 	// A stray exception before the ERET must not run off into the data;

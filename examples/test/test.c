@@ -628,12 +628,12 @@ static void network_test(void)
 
 /* ------------------------------------------------------------------ CPU (SMP)
  *
- * smp_start_secondary_core() (smp.c) releases a core of the cluster: on the
- * H616 the register block depends on the die revision startup() printed, and
- * the core is released in AArch64 - the only state that takes the programmed
- * reset vector - whose trampoline switches it to AArch32 EL3, from where
- * boot.S hands it over to Non-secure EL1. Three constraints shape the task
- * below:
+ * smp_start_secondary_core() (smp_h3.c / smp_h616.c) releases a core of the
+ * cluster: on the H616 the register block depends on the die revision
+ * startup() printed, and the core is released in AArch64 - the only state
+ * that takes the programmed reset vector - whose trampoline switches it to
+ * AArch32 EL3, from where boot.S hands it over to Non-secure EL1. Three
+ * constraints shape the task below:
  *
  *  - smp.c calls the task in a loop, so it must never return;
  *  - that hand-off masks IRQ and FIQ in its SPSR, so the task may not wait
@@ -654,8 +654,8 @@ static void network_test(void)
 #define SMP_IND_FIRST_ROW	2	/* beside the Ethernet indicators, in */
 #define SMP_IND_FIRST_COL	2	/* the grid's free third column */
 
-/* Its stack: smp.c starts the core at stack + size - 0x400 and the core is
- * the only user, so ordinary cached memory is right. */
+/* Its stack: smp_h3.c / smp_h616.c start the core at stack + size - 0x400
+ * and the core is the only user, so ordinary cached memory is right. */
 static uint32_t smp_task_stack[SMP_TASK_STACK_SIZE / sizeof(uint32_t)]
 	__attribute__((aligned(64)));
 

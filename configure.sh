@@ -217,12 +217,12 @@ fi
 
 # THE AArch64 SECONDARY-CORE TRAMPOLINE (PLATFORM=h616 only).
 #
-# smp.c has to release the core in 64-bit mode into smp_a64_trampoline.S,
+# smp_h616.c has to release the core in 64-bit mode into smp_a64_trampoline.S,
 # which ERETs from AArch64 EL3 to the AArch32 EL3 entry of boot.S. The
 # three rules below turn that source into an AArch32 data object: as an
 # AArch64 object, objcopy'd to a raw image, and that image wrapped as an ARM
 # object whose symbols _binary_smp_a64_trampoline_bin_start
-# / _end smp.c reads. The last rule works inside $OBJDIR with plain file
+# / _end smp_h616.c reads. The last rule works inside $OBJDIR with plain file
 # names so that objcopy derives those symbols from the basename, whatever
 # $OBJDIR is. a64_bin rejects a blob with relocations: objcopy -O binary
 # does not apply them, so such a blob silently runs with their fields left
@@ -322,7 +322,7 @@ rm lwip.files
 SOURCES="boot.S startup.c uart.c ports.c mmu.c system.c display.c display_de.c display_h3.c \
 	interrupts.c interrupts_h3.c \
 	audio_hdmi.c audio_i2s.c exceptions.c cache.S display_filter.c \
-	dma.c rtc.c smp.c spinlock.c ubsan.c tve.c \
+	dma.c rtc.c smp.c smp_h3.c spinlock.c ubsan.c tve.c \
 	libc_common.c libc_io.c"
 
 SOURCES="$SOURCES \
@@ -369,7 +369,7 @@ if test "$PLATFORM" == h616; then
   SOURCES="boot.S startup.c uart.c ports.c mmu.c system.c display.c display_de.c display_h616.c \
       interrupts.c interrupts_h616.c \
       audio_hdmi.c audio_i2s.c exceptions.c cache.S display_filter.c \
-      dma.c rtc.c smp.c spinlock.c ubsan.c tve.c emac_h616.c fs.c usb.c \
+      dma.c rtc.c smp.c smp_h616.c spinlock.c ubsan.c tve.c emac_h616.c fs.c usb.c \
       network.c ${COREFILES} ${CORE4FILES} ${NETIFFILES} ${HTTPFILES} \
       ${TFTPFILES} $LWIPDIR/api/err.c \
       tinyusb/src/host/ohci/ohci1.c tinyusb/src/host/ohci/ohci2.c \
@@ -504,7 +504,7 @@ echo -n "build libos.a: link_lib "
 for s in $SOURCES ; do
   echo -n "$OBJDIR/${s%.*}.o "
 done
-# H616: the AArch64 trampoline travels as data, and smp.c pulls it out of
+# H616: the AArch64 trampoline travels as data, and smp_h616.c pulls it out of
 # libos.a through its _binary_smp_a64_trampoline_bin_* symbols.
 test "$PLATFORM" == h616 && echo -n "$OBJDIR/smp_a64_trampoline_blob.o"
 echo

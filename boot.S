@@ -461,10 +461,11 @@ _smp_secondary_sp: .word 0
 // (callee-saved in the AArch32 AAPCS, therefore also valid at the "b" at
 // the end).
 #ifdef AWBM_PLATFORM_h616
-// smp.c refers to this symbol: it is the AArch32 entry point that a released
-// core reaches - the ERET target of the AArch32 EL3 entry code below (the
-// cores are released in AArch64, the only state that takes the programmed
-// reset vector, and the AArch64 blob of smp_a64_trampoline.S ERETs here).
+// smp_h616.c refers to this symbol: it is the AArch32 entry point that a
+// released core reaches - the ERET target of the AArch32 EL3 entry code below
+// (the cores are released in AArch64, the only state that takes the
+// programmed reset vector, and the AArch64 blob of smp_a64_trampoline.S ERETs
+// here).
 .globl start_secondary
 #endif
 start_secondary:
@@ -537,25 +538,25 @@ start_secondary:
 #endif
 
 #ifdef AWBM_PLATFORM_h616
-// H616: AArch32 entry point of a secondary core that smp.c has released.
+// H616: AArch32 entry point of a secondary core released by smp_h616.c.
 //
-// smp.c cannot name this address to the hardware: the reset vector is sampled
-// in AArch64 state only (manual 3.2.5.6 "for executing in 64-bit state
-// (AArch64)", the Cortex-A53's RVBARADDRx[39:2] input the same), so the core
-// comes out of reset in AArch64 EL3 at the blob of smp_a64_trampoline.S, and
-// that blob's ERET with SPSR_EL3.M[4:0] = 0b10011 and SCR_EL3.RW = 0 lands
-// here, at Non-secure AArch32 EL1 - the state the primary core reaches through
-// el3_handover_to_el1. Reaching Monitor mode with an ERET from AArch64 EL3 was
-// tried first: the core took no exception and left no trace at all, so the
-// hand-off goes to EL1 directly.
+// smp_h616.c cannot name this address to the hardware: the reset vector is
+// sampled in AArch64 state only (manual 3.2.5.6 "for executing in 64-bit
+// state (AArch64)", the Cortex-A53's RVBARADDRx[39:2] input the same), so
+// the core comes out of reset in AArch64 EL3 at the blob of
+// smp_a64_trampoline.S, and that blob's ERET with SPSR_EL3.M[4:0] = 0b10011
+// and SCR_EL3.RW = 0 lands here, at Non-secure AArch32 EL1 - the state the
+// primary core reaches through el3_handover_to_el1. Reaching Monitor mode
+// with an ERET from AArch64 EL3 was tried first: the core took no exception
+// and left no trace at all, so the hand-off goes to EL1 directly.
 //
 // This entry runs at EL1: SCR, NSACR, SPSR and eret are EL3 registers and
 // fault here, so the AArch64 blob performs every EL3 part of the hand-off.
 //
 // ".align 5" keeps this address representable in the reset-vector registers,
 // whose address bits start at bit 5 (ARM DDI 0464F Cortex-A53 TRM, "Reset
-// Vector Base Address Register"); smp.c's copy of the AArch64 blob is aligned
-// the same way.
+// Vector Base Address Register"); smp_h616.c's copy of the AArch64 blob is
+// aligned the same way.
 	.align 5
 	.globl _smp_trampoline_a32
 _smp_trampoline_a32:

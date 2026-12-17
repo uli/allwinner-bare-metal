@@ -88,7 +88,7 @@ void startup()
   // SP is the SVC stack in SRAM A1 that boot.S loaded, so a C call is safe.
   boot_progress("startup() on " AWBM_BOARD_NAME);
   // The two H616 die revisions put the secondary-core release registers in
-  // different blocks (smp.c), so this is the first number to read when a
+  // different blocks (smp_h616.c), so this is the first number to read when a
   // secondary core never starts.
   boot_progress_hex("VER_REG die revision (SYS_CFG 0x03000024)",
                     h616_die_revision());
