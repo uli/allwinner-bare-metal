@@ -60,7 +60,7 @@ spl_head:
   // set by mksunxiboot. Not used by the BROM, and we have no DT.
   .word 0
   // 0x24 dram_size, in MiB, the value the vendor tools and the SPL publish;
-  // this SPL detects the real size itself (board.h 7b).
+  // this SPL detects the real size itself (board file section 7b).
   .word AWBM_BOARD_SPL_DRAM_SIZE_MIB
   // 0x28 boot_media: written by the BROM (which device it booted from).
   .word 0
@@ -74,7 +74,7 @@ spl_head:
 // ---------------------------------------------------------------------------
 // Entry. The core is at EL3 in AArch32 (EL3's mode field is encoded as SVC),
 // the MMU and caches are off, and the BROM has set no stack: use the top of
-// SRAM A1 (AWBM_BOARD_SPL_STACK_TOP, board.h 7b), which is above the image.
+// SRAM A1 (AWBM_BOARD_SPL_STACK_TOP, board file section 7b), above the image.
 // ---------------------------------------------------------------------------
   .align 2
   .global _start

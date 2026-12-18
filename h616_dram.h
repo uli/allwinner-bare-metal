@@ -33,11 +33,11 @@ extern "C" {
 #ifdef AWBM_PLATFORM_h616
 
 #include <stdint.h>
-// The DDR3 parameters below are board settings, and board.h is the file a
-// board defines them in (one board per header, selected with BOARD=..., see
-// board.h). Including it here is what makes the AWBM_H616_DRAM_* knobs of a
-// board file reachable; this header is C-only (h616_dram.c, h616_spl.c) and
-// board.h's assembly-safety rules apply to it unchanged.
+// The DDR3 parameters below are board settings, and one board is one header
+// (board_opiz2.h, board_x96q.h, ..., selected with BOARD=..., see board.h).
+// Including board.h here is what makes the AWBM_H616_DRAM_* knobs of a board
+// file reachable; this header is C-only (h616_dram.c, h616_spl.c) and the board
+// files' assembly-safety rules apply to it unchanged.
 #include "board.h"
 
 // Module base addresses - u-boot arch/arm/include/asm/arch-sunxi/cpu_sun50i_h6.h.

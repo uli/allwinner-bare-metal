@@ -430,7 +430,8 @@ static void mctl_set_addrmap(const struct h616_dram_config* config) {
 // ADDR_MAP_0 table for DDR3-1333, the default for the H616 family:
 // SUN50I_GEN_H6 selects map 0, Kconfig). It is the byte-permuted wiring of
 // the Zero2-class boards; map 1 is the alternative board wiring, select it
-// with AWBM_H616_DRAM_PHY_MAP1 in board.h.
+// with AWBM_H616_DRAM_PHY_MAP1 in the board file (it is an override knob
+// of its section 7).
 #ifdef AWBM_H616_DRAM_PHY_MAP1
 static const uint8_t phy_init[] = {
     0x08, 0x02, 0x12, 0x05, 0x15, 0x17, 0x18, 0x0b, 0x14, 0x07, 0x04, 0x13,

@@ -41,10 +41,11 @@
 // Bring the console UART up from scratch. The BROM does not touch the pins
 // (they come up in their reset state, mux 0xf "IO disable" on port H), so
 // without the pin mux there is no output at all. The clock source of UART0 is
-// the 24 MHz oscillator on both platforms (board.h section 1), so this works
-// before and after setup_clocks() alike.
+// the 24 MHz oscillator on both platforms (board_opiz2.h section 1), so this
+// works before and after setup_clocks() alike.
 void spl_uart_init(void) {
-  // BOARD-SPECIFIC (board.h section 1): console pins and function select.
+  // BOARD-SPECIFIC (the board file's section 1, board_opiz2.h): console pins
+  // and function select.
   set_pin_mode(AWBM_BOARD_UART_TX_PORT, AWBM_BOARD_UART_TX_PIN,
                AWBM_BOARD_UART_PIN_MUX);
   set_pin_mode(AWBM_BOARD_UART_RX_PORT, AWBM_BOARD_UART_RX_PIN,
@@ -67,10 +68,10 @@ void spl_uart_init(void) {
 }
 
 #if AWBM_BOARD_SPL_DEBUG
-// The four print functions exist only while the console knob of board.h 7b is
-// on; with the knob 0 h616_spl.h turns every call site into an inline no-op,
-// so the code below (and the argument setup it needs) is not compiled and not
-// linked at all.
+// The four print functions exist only while the console knob of the board
+// file's section 7b is on; with the knob 0 h616_spl.h turns every call site
+// into an inline no-op, so the code below (and the argument setup it needs) is
+// not compiled and not linked at all.
 
 void spl_putc(char c) {
   for (uint32_t i = 0; i < SPL_UART_WAIT; i++)

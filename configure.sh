@@ -56,19 +56,20 @@ else
 fi
 
 # Board-specific settings (console and SD pins, MDIO address, RGMII/RMII mode
-# and delays, VBUS, LEDs, DRAM parameters, CPU frequency, ...). The
-# framework's reference board is the OrangePi Zero2, whose description is the
-# built-in block of board.h. BOARD=<board> selects a board file, which board.h
-# includes as AWBM_BOARD_HEADER and which then replaces that block - a board
-# file describes a whole board, it is not a diff against the reference board
-# (board.h explains why, and board_x96q.h is the example). Spellings:
+# and delays, VBUS, LEDs, DRAM parameters, CPU frequency, ...). One board per
+# file: the framework's reference board, the OrangePi Zero2, is board_opiz2.h
+# and is board.h's built-in board of PLATFORM=h616 (board_h3.h is the built-in
+# board of PLATFORM=h3). BOARD=<board> selects a board file, which board.h
+# includes as AWBM_BOARD_HEADER in place of its built-in board - a board file
+# describes a whole board, it is not a diff against the reference board (board.h
+# explains why, and board_x96q.h is the example). Spellings:
 #
 #   BOARD=x96q                 short name  -> $OSDIR/board_x96q.h
 #   BOARD=board_x96q.h         file name   -> $OSDIR/board_x96q.h
 #   BOARD=../mybox/board_foo.h path, quoted include, resolved as written
 #
 # A name that resolves to no readable file is an error: silently keeping the
-# reference board would build a description of the wrong hardware. The single
+# built-in board would build a description of the wrong hardware. The single
 # quotes keep the inner quotes intact for the compiler, so
 # "#include AWBM_BOARD_HEADER" expands to a quoted file name.
 if test -n "$BOARD"; then
@@ -90,7 +91,12 @@ if test -n "$BOARD"; then
   BOARD_FLAGS="-DAWBM_BOARD_HEADER='\"$BOARD_FILE\"'"
   BOARD_SELECTED="$BOARD_FILE"
 else
-  BOARD_SELECTED="built-in reference board (OrangePi Zero2, board.h)"
+  # No BOARD= : board.h includes the built-in board of the platform, which is
+  # the OrangePi Zero2 (board_opiz2.h) on the H616 and a generic H3 board
+  # (board_h3.h) on the H3.
+  test "$PLATFORM" == h616 &&
+    BOARD_SELECTED="built-in reference board (OrangePi Zero2, board_opiz2.h)" ||
+    BOARD_SELECTED="built-in board (generic Allwinner H3 board, board_h3.h)"
 fi
 
 OPT_FLAGS="$STACK_PROT_FLAGS $UBSAN_FLAGS $GDB_FLAGS $LIBH3_MMC_FLAGS $BOARD_FLAGS -DAWBM_PLATFORM_${PLATFORM}"
@@ -200,7 +206,8 @@ rule spl_bin
 
 # The last step of the SPL image: pad it, fill in the head's branch, length,
 # "SPL" signature and check_sum (mksunxihead.py; head size 0x60 =
-# AWBM_BOARD_SPL_HEAD_SIZE of board.h 7b = sizeof(struct boot_file_head)).
+# AWBM_BOARD_SPL_HEAD_SIZE of the board file's section 7b = sizeof(struct
+# boot_file_head)).
 rule spl_head
   command = python3 $OSDIR/mksunxihead.py \$in \$out
 

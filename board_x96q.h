@@ -6,16 +6,20 @@
 //
 //   BOARD=x96q PLATFORM=h616 ./configure.sh        (or BOARD=board_x96q.h)
 //
-// and board.h then skips its built-in reference board (the OrangePi Zero2)
-// completely. A board file therefore has to describe the whole board: every
-// knob whose value a driver reads is defined here, section by section, in the
-// order in which board.h documents them. The rules for a board file, the
-// meaning of each knob and the checklist for a new board are in board.h.
+// and board.h then skips the built-in board of the platform, the OrangePi
+// Zero2 of board_opiz2.h, completely. A board file therefore has to describe
+// the whole board: every knob whose value a driver reads is defined here,
+// section by section, in the order in which board_opiz2.h documents them. The
+// rules for a board file, the meaning of each knob and the checklist for a new
+// board are in board.h.
 //
 // A board file contains data only - no code and no #include. The PORTx
 // addresses and the AWBM_BOARD_EMAC_PHY_MODE_* constants arrive from board.h,
 // which includes this file (and, for C, its ports.h), so this file is also
-// usable from the assembly of boot.S and aarch64_shim.S.
+// usable from the assembly of boot.S and aarch64_shim.S. Every value below is
+// a plain "#define": for the knobs it describes, a board file IS the value;
+// the "#ifndef" defaults of the mechanism are board.h's fallback section and
+// the DRAM words of h616_dram.h, which section 7c below overrides by naming.
 //
 // The board:  "Shenzhen Amediatech Technology Co., Ltd X96Q TV Box",
 //             compatible = "amediatech,x96q", "allwinner,sun50i-h616".
@@ -46,9 +50,10 @@
 // of Port I wired. Each of them is one board file with its own knobs.
 // ---------------------------------------------------------------------------
 
-#ifndef AWBM_BOARD_NAME
+#ifndef __BOARD_X96Q_H__
+#define __BOARD_X96Q_H__
+
 #define AWBM_BOARD_NAME "X96Q TV box (Allwinner H313)"
-#endif
 
 // ---------------------------------------------------------------------------
 // 1. Console serial port
@@ -60,38 +65,18 @@
 //    per-port UART clock mux 0 = osc24M, manual 9.2), RX pulled up because
 //    nothing is attached at power-on.
 // ---------------------------------------------------------------------------
-#ifndef AWBM_BOARD_UART_INDEX
 #define AWBM_BOARD_UART_INDEX 0
-#endif
-#ifndef AWBM_BOARD_UART_BAUD
 #define AWBM_BOARD_UART_BAUD 115200
-#endif
-#ifndef AWBM_BOARD_UART_CLK_HZ
 #define AWBM_BOARD_UART_CLK_HZ 24000000
-#endif
-#ifndef AWBM_BOARD_UART_DIVISOR
 #define AWBM_BOARD_UART_DIVISOR \
   (AWBM_BOARD_UART_CLK_HZ / (16 * AWBM_BOARD_UART_BAUD))
-#endif
-#ifndef AWBM_BOARD_UART_TX_PORT
 #define AWBM_BOARD_UART_TX_PORT PORTH
-#endif
-#ifndef AWBM_BOARD_UART_TX_PIN
 #define AWBM_BOARD_UART_TX_PIN 0
-#endif
-#ifndef AWBM_BOARD_UART_RX_PORT
 #define AWBM_BOARD_UART_RX_PORT PORTH
-#endif
-#ifndef AWBM_BOARD_UART_RX_PIN
 #define AWBM_BOARD_UART_RX_PIN 1
-#endif
-#ifndef AWBM_BOARD_UART_PIN_MUX
 #define AWBM_BOARD_UART_PIN_MUX 2
-#endif
 // RX must not float when nothing is attached.
-#ifndef AWBM_BOARD_UART_RX_PULL_UP
 #define AWBM_BOARD_UART_RX_PULL_UP 1
-#endif
 
 // ---------------------------------------------------------------------------
 // 2. LEDs
@@ -101,36 +86,21 @@
 //      status = LED_FUNCTION_STATUS, red,  <&pio 7 7 GPIO_ACTIVE_HIGH> (PH7)
 //    The two LEDs of this board are not wired the same way - the power LED
 //    is active low, the status LED active high - which is what the two
-//    per-LED polarity knobs of board.h section 2 are for, and the reason one
-//    board-wide polarity knob is not enough. The framework's "status" LED is
+//    per-LED polarity knobs of board_opiz2.h section 2 are for, and the
+//    reason one board-wide polarity knob is not enough. The framework's
+//    "status" LED is
 //    the red one, its "mmc" activity LED the blue one, which is already lit
 //    at power-on (the dts's default-state).
 // ---------------------------------------------------------------------------
-#ifndef AWBM_BOARD_LED_STATUS_PORT
 #define AWBM_BOARD_LED_STATUS_PORT PORTH
-#endif
-#ifndef AWBM_BOARD_LED_STATUS_PIN
 #define AWBM_BOARD_LED_STATUS_PIN 7
-#endif
-#ifndef AWBM_BOARD_LED_MMC_PORT
 #define AWBM_BOARD_LED_MMC_PORT PORTH
-#endif
-#ifndef AWBM_BOARD_LED_MMC_PIN
 #define AWBM_BOARD_LED_MMC_PIN 6
-#endif
 // The power LED is active low, the status LED is not.
-#ifndef AWBM_BOARD_LED_ACTIVE_LOW
 #define AWBM_BOARD_LED_ACTIVE_LOW 1
-#endif
-#ifndef AWBM_BOARD_LED_STATUS_ACTIVE_LOW
 #define AWBM_BOARD_LED_STATUS_ACTIVE_LOW 0
-#endif
-#ifndef AWBM_BOARD_LED_MMC_ACTIVE_LOW
 #define AWBM_BOARD_LED_MMC_ACTIVE_LOW 1
-#endif
-#ifndef AWBM_BOARD_HAS_LEDS
 #define AWBM_BOARD_HAS_LEDS 1
-#endif
 
 // ---------------------------------------------------------------------------
 // 3. SD card slot (mmc0 = SMHC0) and the module slots
@@ -149,47 +119,21 @@
 //    implemented in this framework; the AWBM_BOARD_WIFI_* knobs below
 //    document the module that the board does have.
 // ---------------------------------------------------------------------------
-#ifndef AWBM_BOARD_SDMMC_CONTROLLER
 #define AWBM_BOARD_SDMMC_CONTROLLER 0  // SMHC0 at 0x04020000 (manual 5.1)
-#endif
-#ifndef AWBM_BOARD_SDMMC_PIN_PORT
 #define AWBM_BOARD_SDMMC_PIN_PORT PORTF
-#endif
-#ifndef AWBM_BOARD_SDMMC_FIRST_PIN
 #define AWBM_BOARD_SDMMC_FIRST_PIN 0
-#endif
-#ifndef AWBM_BOARD_SDMMC_LAST_PIN
 #define AWBM_BOARD_SDMMC_LAST_PIN 5
-#endif
-#ifndef AWBM_BOARD_SDMMC_PIN_MUX
 #define AWBM_BOARD_SDMMC_PIN_MUX 2
-#endif
-#ifndef AWBM_BOARD_SDMMC_CD_ENABLED
 #define AWBM_BOARD_SDMMC_CD_ENABLED 1
-#endif
-#ifndef AWBM_BOARD_SDMMC_CD_PORT
 #define AWBM_BOARD_SDMMC_CD_PORT PORTF
-#endif
-#ifndef AWBM_BOARD_SDMMC_CD_PIN
 #define AWBM_BOARD_SDMMC_CD_PIN 6
-#endif
-#ifndef AWBM_BOARD_SDMMC_CD_ACTIVE_LOW
 #define AWBM_BOARD_SDMMC_CD_ACTIVE_LOW 1
-#endif
 // What the slot is wired for (documentation; the driver deliberately runs a
-// 1-bit bus at 6 MHz, see board.h section 3).
-#ifndef AWBM_BOARD_SDMMC_BUS_WIDTH
+// 1-bit bus at 6 MHz, see board_opiz2.h section 3).
 #define AWBM_BOARD_SDMMC_BUS_WIDTH 4
-#endif
-#ifndef AWBM_BOARD_WIFI_SDMMC_CONTROLLER
 #define AWBM_BOARD_WIFI_SDMMC_CONTROLLER 1
-#endif
-#ifndef AWBM_BOARD_WIFI_POWER_PORT
 #define AWBM_BOARD_WIFI_POWER_PORT PORTG
-#endif
-#ifndef AWBM_BOARD_WIFI_POWER_PIN
 #define AWBM_BOARD_WIFI_POWER_PIN 18  // WL_REG_ON, active high
-#endif
 
 // ---------------------------------------------------------------------------
 // 4. Ethernet: EMAC1 with an external 100 MBit RMII PHY
@@ -206,7 +150,7 @@
 //    MDIO pins), and the dtsi labels PA10 as "ethernet0-1x1-ref-clk".
 //
 //    This is the opposite of the reference board in every respect the knobs
-//    of board.h section 4 cover: the second MAC instance (EMAC1 at
+//    of board_opiz2.h section 4 cover: the second MAC instance (EMAC1 at
 //    0x05030000, whose interface settings live in the second SYS_CFG
 //    register, 0x34), RMII instead of RGMII, Port A instead of Port I, an
 //    MDIO bus of its own, and a PHY with its own 25 MHz crystal instead of
@@ -220,125 +164,63 @@
 //    derives the PHY side from the phy-mode and finds that RMII has none -
 //    the two ends cannot disagree that way.
 // ---------------------------------------------------------------------------
-#ifndef AWBM_BOARD_EMAC_INSTANCE
 #define AWBM_BOARD_EMAC_INSTANCE 1
-#endif
-#ifndef AWBM_BOARD_EMAC_PHY_ADDRESS
 #define AWBM_BOARD_EMAC_PHY_ADDRESS 1  // reg = <1> in &mdio1
-#endif
-#ifndef AWBM_BOARD_EMAC_PHY_MODE
 #define AWBM_BOARD_EMAC_PHY_MODE AWBM_BOARD_EMAC_PHY_MODE_RMII
-#endif
-#ifndef AWBM_BOARD_EMAC_PIN_PORT
 #define AWBM_BOARD_EMAC_PIN_PORT PORTA
-#endif
-#ifndef AWBM_BOARD_EMAC_PIN_FIRST
 #define AWBM_BOARD_EMAC_PIN_FIRST 0
-#endif
-#ifndef AWBM_BOARD_EMAC_PIN_LAST
 #define AWBM_BOARD_EMAC_PIN_LAST 9
-#endif
-#ifndef AWBM_BOARD_EMAC_PIN_MUX
 #define AWBM_BOARD_EMAC_PIN_MUX 2
-#endif
-// 40 mA of the dts group = level 3 of the Pn_DRV0 fields (board.h section 4
-// for the encoding; u-boot's H616 pinctrl driver does not program drive
-// strength at all, so this is left to the board file).
-#ifndef AWBM_BOARD_EMAC_PIN_DRIVE
+// 40 mA of the dts group = level 3 of the Pn_DRV0 fields (section 4 of
+// board_opiz2.h for the encoding; u-boot's H616 pinctrl driver does not
+// program drive strength at all, so this is left to the board file).
 #define AWBM_BOARD_EMAC_PIN_DRIVE 3
-#endif
 // The PHY has its own 25 MHz crystal, which is also the MAC's REF_CLK input
 // (PA7) - the classic RMII wiring. The SoC supplies no reference clock: no
 // PA10 output is muxed, no 25 MHz clock is enabled, and the syscon
 // "24 MHz / 25 MHz" label (AWBM_BOARD_EMAC_REF_IS_24MHZ) is of no
 // consequence. The reference pin is named for documentation only.
-#ifndef AWBM_BOARD_EMAC_SUPPLY_25MHZ
 #define AWBM_BOARD_EMAC_SUPPLY_25MHZ 0
-#endif
-#ifndef AWBM_BOARD_EMAC_REF_CLK_PIN_PORT
 #define AWBM_BOARD_EMAC_REF_CLK_PIN_PORT PORTA
-#endif
-#ifndef AWBM_BOARD_EMAC_REF_CLK_PIN
 #define AWBM_BOARD_EMAC_REF_CLK_PIN 10
-#endif
-#ifndef AWBM_BOARD_EMAC_REF_IS_24MHZ
 #define AWBM_BOARD_EMAC_REF_IS_24MHZ 0
-#endif
-#ifndef AWBM_BOARD_EMAC_TX_DELAY_TAPS
 #define AWBM_BOARD_EMAC_TX_DELAY_TAPS 0
-#endif
-#ifndef AWBM_BOARD_EMAC_RX_DELAY_TAPS
 #define AWBM_BOARD_EMAC_RX_DELAY_TAPS 0
-#endif
 // -1 = the PHY's RGMII delay cells follow AWBM_BOARD_EMAC_PHY_MODE: for RMII
 // that means "off", which is all this link can mean.
-#ifndef AWBM_BOARD_EMAC_PHY_RGMII_DELAYS
 #define AWBM_BOARD_EMAC_PHY_RGMII_DELAYS (-1)
-#endif
 // The dts binds the PHY with the generic "ethernet-phy-ieee802.3-c22"
 // binding, so the PHY chip of this board family is not identified. The
 // RTL8211F-style addressing (0) is harmless here because an RMII link has no
 // delay cells to program. A board whose PHY is known sets 0 (RTL8211F/FS) or
 // 1 (RTL8211E); a PHY of another family needs its addressing taught to
 // emac.h / emac.c.
-#ifndef AWBM_BOARD_EMAC_PHY_DELAY_REGS
 #define AWBM_BOARD_EMAC_PHY_DELAY_REGS 0
-#endif
 // Manual 3.5.4.2, EMAC_EPHY_CLK_REG0 bits 4/3; reset value 0.
-#ifndef AWBM_BOARD_EMAC_INVERT_TX_CLOCK
 #define AWBM_BOARD_EMAC_INVERT_TX_CLOCK 0
-#endif
-#ifndef AWBM_BOARD_EMAC_INVERT_RX_CLOCK
 #define AWBM_BOARD_EMAC_INVERT_RX_CLOCK 0
-#endif
 // Not the SoC's "internal" 100 MBit PHY (which on the H6 is the co-packaged
 // AC200): this board's PHY is an external chip on EMAC1's pads.
-#ifndef AWBM_BOARD_EMAC_USE_INTERNAL_PHY
 #define AWBM_BOARD_EMAC_USE_INTERNAL_PHY 0
-#endif
 // SYS_CFG bit 27 XMII_SEL: 0 = the SoC's internal SMI/MII routing, which is
 // what mainline leaves it at for both instances.
-#ifndef AWBM_BOARD_EMAC_XMII_EXTERNAL
 #define AWBM_BOARD_EMAC_XMII_EXTERNAL 0
-#endif
 // No MAC address is programmed into this board family's SID, so the driver
 // derives a locally administered address from the SoC id. Set these six
 // bytes to give the board an address of its own (even first byte = unicast,
 // stored big-endian, mac[0] first).
-#ifndef AWBM_BOARD_EMAC_FORCE_MAC0
 #define AWBM_BOARD_EMAC_FORCE_MAC0 (-1)
-#endif
-#ifndef AWBM_BOARD_EMAC_FORCE_MAC1
 #define AWBM_BOARD_EMAC_FORCE_MAC1 (-1)
-#endif
-#ifndef AWBM_BOARD_EMAC_FORCE_MAC2
 #define AWBM_BOARD_EMAC_FORCE_MAC2 (-1)
-#endif
-#ifndef AWBM_BOARD_EMAC_FORCE_MAC3
 #define AWBM_BOARD_EMAC_FORCE_MAC3 (-1)
-#endif
-#ifndef AWBM_BOARD_EMAC_FORCE_MAC4
 #define AWBM_BOARD_EMAC_FORCE_MAC4 (-1)
-#endif
-#ifndef AWBM_BOARD_EMAC_FORCE_MAC5
 #define AWBM_BOARD_EMAC_FORCE_MAC5 (-1)
-#endif
 // Network defaults for an application that does not use DHCP.
-#ifndef AWBM_BOARD_NETWORK_USE_DHCP
 #define AWBM_BOARD_NETWORK_USE_DHCP 1
-#endif
-#ifndef AWBM_BOARD_IP_ADDRESS0
 #define AWBM_BOARD_IP_ADDRESS0 192
-#endif
-#ifndef AWBM_BOARD_IP_ADDRESS1
 #define AWBM_BOARD_IP_ADDRESS1 168
-#endif
-#ifndef AWBM_BOARD_IP_ADDRESS2
 #define AWBM_BOARD_IP_ADDRESS2 1
-#endif
-#ifndef AWBM_BOARD_IP_ADDRESS3
 #define AWBM_BOARD_IP_ADDRESS3 100
-#endif
 
 // ---------------------------------------------------------------------------
 // 5. USB host ports
@@ -355,24 +237,12 @@
 //    The framework drives host controllers only, so the USB-C socket
 //    (dr_mode = "peripheral") stays unused.
 // ---------------------------------------------------------------------------
-#ifndef AWBM_BOARD_USB_HOST_PORTS
 #define AWBM_BOARD_USB_HOST_PORTS 3  // ports 1..3 (OHCI/EHCI controllers)
-#endif
-#ifndef AWBM_BOARD_USB_VBUS_ENABLED
 #define AWBM_BOARD_USB_VBUS_ENABLED 0
-#endif
-#ifndef AWBM_BOARD_USB_VBUS_PORT
 #define AWBM_BOARD_USB_VBUS_PORT 1
-#endif
-#ifndef AWBM_BOARD_USB_VBUS_PIN_PORT
 #define AWBM_BOARD_USB_VBUS_PIN_PORT PORTC
-#endif
-#ifndef AWBM_BOARD_USB_VBUS_PIN
 #define AWBM_BOARD_USB_VBUS_PIN 16
-#endif
-#ifndef AWBM_BOARD_USB_VBUS_ACTIVE_LOW
 #define AWBM_BOARD_USB_VBUS_ACTIVE_LOW 0
-#endif
 
 // ---------------------------------------------------------------------------
 // 6. Display and audio: what this board has, and the mode it comes up in
@@ -383,7 +253,8 @@
 //    CVBS, no backlight. The pipeline is the same as on the reference board,
 //    DE33 -> TCON TOP -> TCON-TV0 -> HDMI TX, and so is the mode: CEA-861
 //    1080p60. The HDMI PHY words that h616_hdmi_init() writes are the
-//    148.5 MHz set, so these macros stay together (board.h section 6).
+//    148.5 MHz set, so these macros stay together (board_opiz2.h
+//    section 6).
 //
 //    Audio: the dts's &codec has no "allwinner,audio-routing" property, the
 //    box has no analog line output - its audio goes out over the HDMI
@@ -392,55 +263,25 @@
 //    clock gate for the codec block is documented, and touching a gated
 //    Allwinner module can stall the bus.
 // ---------------------------------------------------------------------------
-#ifndef AWBM_BOARD_HAS_HDMI
 #define AWBM_BOARD_HAS_HDMI 1
-#endif
-#ifndef AWBM_BOARD_HAS_HDMI_AUDIO
 #define AWBM_BOARD_HAS_HDMI_AUDIO 1
-#endif
-#ifndef AWBM_BOARD_HAS_PANEL
 #define AWBM_BOARD_HAS_PANEL 0
-#endif
-#ifndef AWBM_BOARD_HAS_ANALOG_CODEC
 #define AWBM_BOARD_HAS_ANALOG_CODEC 0
-#endif
-#ifndef AWBM_BOARD_HAS_IR
 #define AWBM_BOARD_HAS_IR 0
-#endif
 //
 // CEA-861 1080p60: 1920x1080 at a 148.5 MHz TMDS clock, htotal =
 // 1920+88+44+148 = 2200, vtotal = 1080+4+5+36 = 1125, 148.5e6/(2200*1125) =
 // 60 Hz, HSYNC and VSYNC active low.
-#ifndef AWBM_BOARD_DISPLAY_PIXCLK_HZ
 #define AWBM_BOARD_DISPLAY_PIXCLK_HZ 148500000  // TMDS clock, 1080p60
-#endif
-#ifndef AWBM_BOARD_DISPLAY_HACTIVE
 #define AWBM_BOARD_DISPLAY_HACTIVE 1920
-#endif
-#ifndef AWBM_BOARD_DISPLAY_HFRONT_PORCH
 #define AWBM_BOARD_DISPLAY_HFRONT_PORCH 88
-#endif
-#ifndef AWBM_BOARD_DISPLAY_HSYNC
 #define AWBM_BOARD_DISPLAY_HSYNC 44
-#endif
-#ifndef AWBM_BOARD_DISPLAY_HBACK_PORCH
 #define AWBM_BOARD_DISPLAY_HBACK_PORCH 148
-#endif
-#ifndef AWBM_BOARD_DISPLAY_VACTIVE
 #define AWBM_BOARD_DISPLAY_VACTIVE 1080
-#endif
-#ifndef AWBM_BOARD_DISPLAY_VFRONT_PORCH
 #define AWBM_BOARD_DISPLAY_VFRONT_PORCH 4
-#endif
-#ifndef AWBM_BOARD_DISPLAY_VSYNC
 #define AWBM_BOARD_DISPLAY_VSYNC 5
-#endif
-#ifndef AWBM_BOARD_DISPLAY_VBACK_PORCH
 #define AWBM_BOARD_DISPLAY_VBACK_PORCH 36
-#endif
-#ifndef AWBM_BOARD_DISPLAY_SYNCS_ACTIVE_LOW
 #define AWBM_BOARD_DISPLAY_SYNCS_ACTIVE_LOW 1
-#endif
 
 // ---------------------------------------------------------------------------
 // 7. Where the application is loaded
@@ -455,18 +296,10 @@
 //    keeps every variant of the family bootable, the SPL detects the real
 //    size.
 // ---------------------------------------------------------------------------
-#ifndef AWBM_BOARD_DRAM_BASE
 #define AWBM_BOARD_DRAM_BASE 0x40000000
-#endif
-#ifndef AWBM_BOARD_DRAM_SIZE_MIN
 #define AWBM_BOARD_DRAM_SIZE_MIN 0x20000000
-#endif
-#ifndef AWBM_BOARD_LOAD_ADDR
 #define AWBM_BOARD_LOAD_ADDR 0x40000000
-#endif
-#ifndef AWBM_BOARD_SHIM_ADDR
 #define AWBM_BOARD_SHIM_ADDR 0x4ff00000
-#endif
 
 // ---------------------------------------------------------------------------
 // 7b. Direct SD-card boot: the SPL of h616_spl_head.S / h616_spl.c
@@ -478,42 +311,24 @@
 //     their reset state, so the SPL muxes them itself (h616_spl_sys.c reads
 //     the console knobs of section 1).
 // ---------------------------------------------------------------------------
-#ifndef AWBM_BOARD_SPL_LOAD_ADDR
 #define AWBM_BOARD_SPL_LOAD_ADDR 0x00020000
-#endif
-#ifndef AWBM_BOARD_SPL_SRAM_SIZE
 #define AWBM_BOARD_SPL_SRAM_SIZE 0x8000  // 32 KiB SRAM A1
-#endif
-#ifndef AWBM_BOARD_SPL_STACK_TOP
 #define AWBM_BOARD_SPL_STACK_TOP \
   (AWBM_BOARD_SPL_LOAD_ADDR + AWBM_BOARD_SPL_SRAM_SIZE)
-#endif
 // sizeof(struct boot_file_head) of u-boot/include/sunxi_image.h.
-#ifndef AWBM_BOARD_SPL_HEAD_SIZE
 #define AWBM_BOARD_SPL_HEAD_SIZE 0x60
-#endif
 // The sector the BROM reads the head from (8 KiB), and the slot of the
 // application image (40 KiB) - the same layout the H3 image uses.
-#ifndef AWBM_BOARD_SPL_SD_SECTOR
 #define AWBM_BOARD_SPL_SD_SECTOR 16
-#endif
-#ifndef AWBM_BOARD_APP_SD_BYTE
 #define AWBM_BOARD_APP_SD_BYTE 0xa000
-#endif
-#ifndef AWBM_BOARD_APP_SD_SECTOR
 #define AWBM_BOARD_APP_SD_SECTOR (AWBM_BOARD_APP_SD_BYTE / 512)
-#endif
 // dram_size of the vendor head, in MiB: 1 GB, what an X96Q is built with.
 // Not read by this SoC's BROM; the SPL detects the real size itself.
-#ifndef AWBM_BOARD_SPL_DRAM_SIZE_MIB
 #define AWBM_BOARD_SPL_DRAM_SIZE_MIB 1024
-#endif
 // The frequency the SPL runs at (u-boot's clock_init_safe() ->
 // clock_set_pll1(408000000), the value every H616 board uses; PLL_CPUX is a
 // multiple of the 24 MHz oscillator).
-#ifndef AWBM_BOARD_SPL_CPU_FREQ_MHZ
 #define AWBM_BOARD_SPL_CPU_FREQ_MHZ 408
-#endif
 // The frequency the SPL switches to before it enters the application, and
 // therefore the frequency the application runs at (the framework never
 // changes the CPU clock).
@@ -529,13 +344,9 @@
 // point, the highest frequency the board's own operating-points table
 // documents at the 820 mV a rail that nobody programs settles at. A board
 // with a measured vdd-cpu of >= 900 mV can raise this to 1008.
-#ifndef AWBM_BOARD_APP_CPU_FREQ_MHZ
 #define AWBM_BOARD_APP_CPU_FREQ_MHZ 600
-#endif
 // 1 = the SPL prints its progress on the console UART of section 1.
-#ifndef AWBM_BOARD_SPL_DEBUG
 #define AWBM_BOARD_SPL_DEBUG 1
-#endif
 
 // ---------------------------------------------------------------------------
 // 7c. The DDR3 parameters of the SPL's DRAM bring-up (h616_dram.h, which
@@ -548,34 +359,17 @@
 //     AWBM_H616_DRAM_ODT_EN and AWBM_H616_DRAM_MAX_SIZE stay at the defaults
 //     of h616_dram.h (the defconfig sets no CONFIG_DRAM_ODT_EN either).
 // ---------------------------------------------------------------------------
-#ifndef AWBM_H616_DRAM_CLK
 #define AWBM_H616_DRAM_CLK 600  // DRAM clock in MHz (PLL5 = 2x this)
-#endif
-#ifndef AWBM_H616_DRAM_DX_ODT
 #define AWBM_H616_DRAM_DX_ODT 0x03030303
-#endif
-#ifndef AWBM_H616_DRAM_DX_DRI
 #define AWBM_H616_DRAM_DX_DRI 0x0e0e0e0e
-#endif
-#ifndef AWBM_H616_DRAM_CA_DRI
 #define AWBM_H616_DRAM_CA_DRI 0x1f12
-#endif
-#ifndef AWBM_H616_DRAM_TPR0
 #define AWBM_H616_DRAM_TPR0 0xc0001002
-#endif
-#ifndef AWBM_H616_DRAM_TPR2
 #define AWBM_H616_DRAM_TPR2 0x00000100
-#endif
-#ifndef AWBM_H616_DRAM_TPR6
 #define AWBM_H616_DRAM_TPR6 0x33808080
-#endif
-#ifndef AWBM_H616_DRAM_TPR10
 #define AWBM_H616_DRAM_TPR10 0x002f0107
-#endif
-#ifndef AWBM_H616_DRAM_TPR11
 #define AWBM_H616_DRAM_TPR11 0xddddcccc
-#endif
-#ifndef AWBM_H616_DRAM_TPR12
 #define AWBM_H616_DRAM_TPR12 0xeddc7665
-#endif
+
+
+#endif  // __BOARD_X96Q_H__
 

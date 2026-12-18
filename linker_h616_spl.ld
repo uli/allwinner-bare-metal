@@ -3,7 +3,7 @@
  *
  * The SPL is the image the vendor BROM loads into SRAM A1 and executes in
  * AArch32 at EL3, so it is linked at the base of SRAM A1 - the address the
- * BROM uses, and AWBM_BOARD_SPL_LOAD_ADDR of board.h 7b.
+ * BROM uses, and AWBM_BOARD_SPL_LOAD_ADDR of the board file's section 7b.
  * The two have to stay in sync: the head of h616_spl_head.S must sit at the
  * very start of the image, and the stack top the head loads
  * (AWBM_BOARD_SPL_STACK_TOP = base + 32 KiB) must be above the image.

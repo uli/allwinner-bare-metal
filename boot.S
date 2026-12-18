@@ -21,9 +21,9 @@
 // bytes instead of hanging the boot. Set the knob to 0 for a silent,
 // original-timing boot path.
 //
-// board.h is included for the two console knobs only. It is safe here: the
-// H3 branch of board.h is a single #define, and in the H616 branch the
-// "#include "ports.h"" and the static inline LED helpers are inside
+// board.h is included for the two console knobs only. It is safe here: its
+// board files (board_opiz2.h, board_h3.h, and a board file selected with
+// BOARD=) are plain #define data, and board.h's "#include "ports.h"" is inside
 // "#if !AWBM_BOARD_ASSEMBLY_TRANSLATION" (that macro covers __ASSEMBLER__,
 // which is what gcc defines for a .S file, and __ASSEMBLY__, the Linux
 // spelling - __ASSEMBLY__ alone does NOT work with this toolchain). The C

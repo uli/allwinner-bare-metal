@@ -183,7 +183,8 @@ void startup()
 
 #ifdef AWBM_PLATFORM_h3
   // BOARD-SPECIFIC (H3): the H3 board signals are hard-wired here (OrangePi
-  // PC / NanoPi family); they are not centralised in board.h.
+  // PC / NanoPi family); they are not centralised in a board file (board_h3.h
+  // states only the knobs the shared boot code reads).
   // Illuminate the power LED
   set_pin_mode(PORTL, 10, 1);  // PORT L10 output
   set_pin_data(PORTL, 10, 1);  // PORT L10 high

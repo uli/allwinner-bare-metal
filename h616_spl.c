@@ -349,7 +349,7 @@ static void load_and_start(uint32_t dram_size) {
   // the CPU frequency: raise it here, at the very end, so that the whole boot
   // (DRAM training, the SD reads) stays on the conservative SPL frequency and
   // only the application runs at the frequency that depends on the core rail
-  // (AWBM_BOARD_APP_CPU_FREQ_MHZ, board.h 7b).
+  // (AWBM_BOARD_APP_CPU_FREQ_MHZ, the board file's section 7b).
   // set_cpu_pll() moves the core to the 24 MHz oscillator while PLL_CPUX is
   // re-programmed and switches back once LOCK is set. PLL_CPUX feeds
   // CPU_AXI_CFG only: the DRAM, MBUS, AHB and APB clocks and the console UART

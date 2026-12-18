@@ -5,7 +5,8 @@
 extern "C" {
 #endif
 
-// The board's LEDs: the code of the AWBM_BOARD_LED_* knobs of board.h.
+// The board's LEDs: the code of the AWBM_BOARD_LED_* knobs of the board files
+// (board_opiz2.h, board_x96q.h).
 //
 // A board file only names its pins and polarities (AWBM_BOARD_LED_STATUS_*
 // / _MMC_*, AWBM_BOARD_LED_*_ACTIVE_LOW) and gets the helpers below for
@@ -29,8 +30,8 @@ extern "C" {
 // AWBM_BOARD_HAS_LEDS = 0 - a board without a controllable LED - turns every
 // helper into an inline no-op, so an application can blink unconditionally.
 //
-// The H3 build has no board.h knob set (its board signals are hard-wired in
-// the H3 code paths), so this header is empty there.
+// The H3 build has no LED knob set (board_h3.h states none; its board signals
+// are hard-wired in the H3 code paths), so this header is empty there.
 #ifdef AWBM_PLATFORM_h616
 
 #include "board.h"

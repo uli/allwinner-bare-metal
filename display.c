@@ -606,11 +606,11 @@ int display_init(const struct display_phys_mode_t *mode)
     default_timing.flags            = (DISPLAY_FLAGS_HSYNC_LOW | DISPLAY_FLAGS_VSYNC_LOW);
 
 #ifdef AWBM_PLATFORM_h616
-    // BOARD-SPECIFIC (board.h section 6): the mode the board comes up in
-    // comes from the board file entirely. The default mode has to match the
-    // TMDS character rate that the HDMI PHY words in h616_hdmi_init() are
-    // written for (1080p60 / 148.5 MHz), so a board that changes the mode
-    // must provide matching PHY words.
+    // BOARD-SPECIFIC (the board file's section 6, board_opiz2.h): the mode
+    // the board comes up in comes from the board file entirely. The default
+    // mode has to match the TMDS character rate that the HDMI PHY words in
+    // h616_hdmi_init() are written for (1080p60 / 148.5 MHz), so a board
+    // that changes the mode must provide matching PHY words.
     default_timing.hdmi_monitor     = true;
     default_timing.pixelclock.typ   = AWBM_BOARD_DISPLAY_PIXCLK_HZ;
     default_timing.hactive.typ      = AWBM_BOARD_DISPLAY_HACTIVE;

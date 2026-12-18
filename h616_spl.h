@@ -38,7 +38,7 @@ extern "C" {
 
 #include "board.h" // AWBM_BOARD_SPL_DEBUG and the AWBM_BOARD_UART_* knobs
 
-// ---- Debug console (knob: AWBM_BOARD_SPL_DEBUG, board.h 7b) ----
+// ---- Debug console (knob: AWBM_BOARD_SPL_DEBUG, board file section 7b) ----
 //
 // UART0; spl_uart_init() (h616_spl_sys.c) opens the module clock, muxes the
 // AWBM_BOARD_UART_TX/RX pins and programs AWBM_BOARD_UART_DIVISOR. The BROM
