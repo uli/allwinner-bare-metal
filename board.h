@@ -506,11 +506,20 @@ static inline void led_mmc(int on)
 #endif
 
 // ---------------------------------------------------------------------------
-// 7. Where the application is loaded
+// 7. Where the application is loaded, and the SD-card boot layout
 //    Not compiled into the code (the linker script fixes it); this is the
 //    matching documentation for the "loadaddr" you use in U-Boot and it must
 //    agree with AWBM_LOAD_ADDR in linker_h616.ld.
-//    See aarch64_shim.S for the "go 0x4ff00000" shim address.
+//    An H616 application can be started in two ways:
+//      - from an AArch64 U-Boot: fatload + "go", with aarch64_shim.S at
+//        AWBM_BOARD_SHIM_ADDR converting U-Boot's EL2/AArch64 state into the
+//        framework's AArch32 EL1 state,
+//      - directly from the SD card with no boot loader at all: the vendor
+//        BROM runs in AArch32 at EL3, loads the SPL (h616_spl_head.S) from
+//        AWBM_BOARD_SPL_SD_SECTOR into SRAM A1, and that SPL initializes DRAM,
+//        loads the application from AWBM_BOARD_APP_SD_SECTOR and enters it at
+//        EL1 (see h616_spl.c). The H616 BROM is AArch32: u-boot's H616 SPL is
+//        AArch32 code at the very same address, linked for armv7.
 // ---------------------------------------------------------------------------
 #ifndef AWBM_BOARD_DRAM_BASE
 #define AWBM_BOARD_DRAM_BASE 0x40000000
@@ -523,6 +532,102 @@ static inline void led_mmc(int on)
 #endif
 #ifndef AWBM_BOARD_SHIM_ADDR
 #define AWBM_BOARD_SHIM_ADDR 0x4ff00000
+#endif
+
+// ---------------------------------------------------------------------------
+// 7b. Direct SD-card boot, the SPL of h616_spl_head.S / h616_spl.c.
+//     The vendor BROM loads the first stage from SD-card sector
+//     AWBM_BOARD_SPL_SD_SECTOR (byte 8 KiB) into SRAM A1 at
+//     AWBM_BOARD_SPL_LOAD_ADDR and executes it there when the 96-byte head it
+//     finds says "eGON.BT0" (struct boot_file_head,
+//     u-boot/include/sunxi_image.h; u-boot/board/sunxi/README.sunxi64;
+//     u-boot/arch/arm/include/asm/arch-sunxi/Kconfig SUNXI_SRAM_ADDRESS =
+//     0x20000 for SUN50I_GEN_H6). Those are the same byte offsets rule sdimg
+//     uses for the H3 image, so both platforms share one SD-card layout:
+//       byte 8 KiB   = the SPL,
+//       byte 40 KiB  = the application (a legacy uImage, rule uimg),
+//       byte 4 MiB   = the FAT32 partition.
+//     The H616 BROM does no DRAM bring-up, so the SPL must do it
+//     (h616_dram.c), and it runs at the 24 MHz oscillator.
+// ---------------------------------------------------------------------------
+// SRAM A1 is 0x00020000-0x00027fff (manual 3.1). The SPL image occupies the
+// bottom, the stack grows down from the top.
+#ifndef AWBM_BOARD_SPL_LOAD_ADDR
+#define AWBM_BOARD_SPL_LOAD_ADDR 0x00020000
+#endif
+#ifndef AWBM_BOARD_SPL_SRAM_SIZE
+#define AWBM_BOARD_SPL_SRAM_SIZE 0x8000  // 32 KiB SRAM A1
+#endif
+#ifndef AWBM_BOARD_SPL_STACK_TOP
+#define AWBM_BOARD_SPL_STACK_TOP \
+  (AWBM_BOARD_SPL_LOAD_ADDR + AWBM_BOARD_SPL_SRAM_SIZE)
+#endif
+// The vendor head, in bytes: sizeof(struct boot_file_head) of
+// u-boot/include/sunxi_image.h. The BROM executes the image's first
+// instruction, which must be a branch over this head.
+#ifndef AWBM_BOARD_SPL_HEAD_SIZE
+#define AWBM_BOARD_SPL_HEAD_SIZE 0x60
+#endif
+// 8 KiB / 512 = sector 16, where the BROM looks for the head.
+#ifndef AWBM_BOARD_SPL_SD_SECTOR
+#define AWBM_BOARD_SPL_SD_SECTOR 16
+#endif
+// Byte offset and sector of the application image, the slot rule sdimg writes
+// it to and the slot the SPL's second stage comes from.
+#ifndef AWBM_BOARD_APP_SD_BYTE
+#define AWBM_BOARD_APP_SD_BYTE 0xa000  // 40 KiB
+#endif
+#ifndef AWBM_BOARD_APP_SD_SECTOR
+#define AWBM_BOARD_APP_SD_SECTOR (AWBM_BOARD_APP_SD_BYTE / 512)
+#endif
+// dram_size of the vendor head, in MiB (u-boot/include/sunxi_image.h: "in
+// MiB, since v0.3"). Not read by this SoC's BROM, written for the vendor
+// tools; the SPL detects the real size by itself.
+#ifndef AWBM_BOARD_SPL_DRAM_SIZE_MIB
+#define AWBM_BOARD_SPL_DRAM_SIZE_MIB 512
+#endif
+// CPU frequency the SPL runs at, in MHz, a multiple of the 24 MHz oscillator
+// (PLL_CPUX factor N = MHz / 24, minimum 12): u-boot's
+// clock_init_safe() -> clock_set_pll1(408000000). The framework never changes
+// the CPU frequency (5.4), so this is also the frequency the application
+// inherits.
+#ifndef AWBM_BOARD_SPL_CPU_FREQ_MHZ
+#define AWBM_BOARD_SPL_CPU_FREQ_MHZ 408
+#endif
+// CPU frequency (MHz) the SPL switches to right before it enters the
+// application, and therefore the frequency the application runs at (the
+// framework never touches the CPU clock, 5.4). Constraints of PLL_CPUX: a
+// multiple of the 24 MHz oscillator, and >= 288 MHz, below which the PLL needs
+// factor P, which u-boot's clock_set_pll1() also refuses to program
+// (arch/arm/mach-sunxi/clock_sun50i_h6.c: "Do not support clocks < 288MHz as
+// they need factor P"). 0 = keep AWBM_BOARD_SPL_CPU_FREQ_MHZ.
+// 1008 MHz is what the U-Boot path ran the framework at: its SPL ends with
+// clock_set_pll1(get_board_sys_clk()) (board/sunxi/board.c: "Only clock up the
+// CPU to full speed if we are reasonably assured it's being powered with
+// suitable core voltage") and CONFIG_SYS_CLK_FREQ is 1008000000 for this SoC
+// (arch/arm/mach-sunxi/Kconfig, the default that applies to the H616). u-boot
+// raises the clock only when it believes the core voltage is right, and on the
+// reference board it is: configs/orangepi_zero2_defconfig enables
+// CONFIG_AXP305_POWER=y (the PMIC hangs off the RSB/TWI bus) but sets no
+// CONFIG_AXP_DCDC*_VOLT, i.e. u-boot never touches the CPU rail (reg_dcdca
+// "vdd-cpu", 0.81-1.16 V, sun50i-h616-orangepi-zero2.dts) and runs 1008 MHz on
+// the voltage that rail powers up with. This SPL drives no PMIC at all, so it
+// inherits exactly that assumption; a board whose CPU rail is below the 1008
+// MHz operating point (900 mV minimum per sun50i-h616-cpu-opp.dtsi,
+// opp-1008000000) must lower this knob, e.g. to AWBM_BOARD_SPL_CPU_FREQ_MHZ.
+// BOARD-SPECIFIC (depends on the CPU core rail)
+#ifndef AWBM_BOARD_APP_CPU_FREQ_MHZ
+#define AWBM_BOARD_APP_CPU_FREQ_MHZ 1008
+#endif
+// 1 = the SPL prints its progress on the console UART (the SPL sets the pin
+// mux and the divisor itself, the BROM leaves the pins in their reset state).
+// 0 = a silent SPL: h616_spl.h turns the print functions into inline no-ops
+// and the console code of h616_spl_sys.c is not compiled, ~2.4 KiB of the
+// 32 KiB of SRAM A1. spl_uart_init() still runs, so the console the
+// application's uart_init() takes over is configured on both settings.
+// The framework's own trace is the AWBM_BOARD_EARLY_DEBUG knob.
+#ifndef AWBM_BOARD_SPL_DEBUG
+#define AWBM_BOARD_SPL_DEBUG 1
 #endif
 
 #else  // AWBM_PLATFORM_h616

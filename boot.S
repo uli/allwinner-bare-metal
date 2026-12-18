@@ -245,7 +245,7 @@ h616_hexchars:
 
 	.align	2
 .Lmsg_reset_entry:
-	.asciz	"\r\n[sunxi-boot] AArch32 _reset, entered by the AArch64 shim\r\n"
+	.asciz	"\r\n[sunxi-boot] AArch32 _reset, entered by the loader (SD-boot SPL / AArch64 shim)\r\n"
 .Lmsg_cp15_done:
 	.asciz	"[sunxi-boot] CPACR/FPEXC/CNTKCTL/ICC_SRE/VBAR set, I-cache+TLB invalidated\r\n"
 .Lmsg_stacks_done:

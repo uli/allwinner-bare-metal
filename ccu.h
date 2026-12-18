@@ -120,6 +120,95 @@ extern "C" {
 #define MBUS_CFG_REG			MEM(CCU_BASE + 0x540)
 #define MBUS_MAT_CLK_GATING_REG		MEM(CCU_BASE + 0x804)
 
+// DRAM bring-up clocks - manual 3.3.5.2 (PLL_DDR0_CTRL_REG), 3.3.5.71
+// (DRAM_CLK_REG), 3.3.5.73 (DRAM_BGR_REG). These are the registers the SPL
+// (h616_dram.c) has to drive itself, because the BROM does no DRAM bring-up.
+//
+// PLL_DDR0_CTRL_REG (0x0010, reset 0x08002301): bit31 PLL_ENABLE, bit29
+//   LOCK_ENABLE (bit28 LOCK is only valid with it), bit28 PLL_LOCK (R),
+//   bit27 PLL_OUTPUT_ENABLE, bits15:8 PLL_FACTOR_N (N = value + 1), bits4:0
+//   PLL_FACTOR_M; clock = 24 MHz * N / M. The DRAM controller runs at half
+//   the DRAM clock, so PLL_DDR0 = 2 * the DRAM clock (u-boot mctl_sys_init()).
+// DRAM_CLK_REG (0x0800, reset 0): bits25:24 CLK_SRC_SEL (00 = PLL_DDR0,
+//   01 = PLL_DDR1), bits1:0 FACTOR_M (M = value + 1, 1..4), bit30 MODULE_RST
+//   (1 = de-asserted), bit31 documented as unused (u-boot calls it
+//   DRAM_CLK_ENABLE and leaves it 0 in the DRAM path - the module is enabled
+//   through DRAM_BGR_REG instead, which is what the vendor boot0 does).
+// DRAM_BGR_REG (0x080c, reset 0): bit16 DRAM_RST (1 = de-asserted), bit0
+//   DRAM_GATING (1 = clock on). The register window of the DRAM controller,
+//   the DRAM core and the PHY answers only with these two bits set - reading
+//   the blocks without them stalls the AHB (12).
+#define CCU_H616_PLL_DDR0_CTRL_REG	MEM(CCU_BASE + 0x010)
+#define CCU_H616_DRAM_CLK_REG		MEM(CCU_BASE + 0x800)
+#define CCU_H616_DRAM_BGR_REG		MEM(CCU_BASE + 0x80c)
+
+#define CCU_H616_PLL_ENABLE		BIT(31)
+#define CCU_H616_PLL_LOCK_ENABLE	BIT(29)
+#define CCU_H616_PLL_LOCK		BIT(28)
+#define CCU_H616_PLL_OUTPUT_ENABLE	BIT(27)
+#define CCU_H616_PLL_FACTOR_N(n)	(((n) - 1) << 8)
+#define CCU_H616_PLL_FACTOR_N_MASK	(0xff << 8)
+
+#define CCU_H616_DRAM_CLK_SRC_PLL_DDR0	(0 << 24)
+#define CCU_H616_DRAM_CLK_MODULE_RESET	BIT(30)
+
+#define CCU_H616_GATE_RESET		BIT(16)
+#define CCU_H616_GATE_ENABLE		BIT(0)
+
+// MBUS_CFG_REG bits (manual 3.3.5.50, u-boot MBUS_ENABLE/MBUS_RESET).
+#define CCU_H616_MBUS_ENABLE		BIT(31)
+#define CCU_H616_MBUS_RESET		BIT(30)
+#define CCU_H616_MBUS_CFG_REG		MBUS_CFG_REG
+
+// MBUS clock source and factor (manual 3.3.5.50: bits25:24 CLK_SRC_SEL
+// 00 = OSC24M, 01 = PLL_PERIPH0 X2, 10 = PLL_DDR0, 11 = PLL_PERIPH0 X4,
+// bits1:0 FACTOR_M = value + 1; reset value 0xc0000000 = gate + reset
+// de-asserted, source OSC24M, M = 1). u-boot clock_init_safe() programs
+// source PLL_PERIPH0 X2 with M = 3 and leaves the gate to the DRAM code,
+// which is what h616_spl.c does.
+#define CCU_H616_MBUS_CLK_SRC_PLL6X2	(1 << 24)
+#define CCU_H616_MBUS_CLK_M(m)		(((m) - 1) << 0)
+
+// System clock bring-up of the SPL (h616_spl.c setup_clocks()). The BROM
+// leaves the whole tree on the 24 MHz oscillator, which is far too slow for
+// the DRAM training and SD polling loops, so the SPL raises it with the
+// values of u-boot's clock_sun50i_h6.c (clock_init_safe(), clock_set_pll1(),
+// clock_init_uart()) for CONFIG_MACH_SUN50I_H616. Manual 3.3.5.3 (PLL_CPUX),
+// 3.3.5.4 (PLL_PERIPH0), 3.3.5.46..50 (CPU_AXI / AHB1 / AHB3 / APB1 / APB2).
+//
+// PLL_CPUX_CTRL_REG (0x000, reset 0x08000301 = 19 * 24 MHz): bit31 EN,
+//   bit28 LOCK (valid with bit29 LOCK_ENABLE), bits15:8 N (N = value + 1,
+//   minimum 12), bit0 P (/1, /2), bits4:0 M - documented as "only used for
+//   backdoor testing" (u-boot and Linux keep it 0); clock = 24 MHz * N / P.
+// PLL_PERIPH0_CTRL_REG (0x020): same field layout, fixed output divider 2,
+//   so the reset value 0x08004100 is 24 * 66 / 2 = 792 MHz and
+//   CCU_H616_PLL_PERIPH0_VALUE below is 24 * 50 / 2 = 600 MHz (N = 0x31,
+//   EN | LOCK_ENABLE | OUTPUT_ENABLE).
+// CPU_AXI_CFG_REG (0x500, reset 0x00000101): bits25:24 CPU clock source
+//   (00 = OSC24M, 11 = PLL_CPUX), bits9:8 APB2 parent? - the fields u-boot
+//   touches are bits9:8 (APB factor) and bits1:0 (AXI factor), which are set
+//   to the pair 0x301 = APB /3, AXI /1.
+// PSI_AHB1_AHB2_CFG_REG (0x510), AHB3_CFG_REG (0x51c), APB1_CFG_REG (0x520),
+//   APB2_CFG_REG (0x524): bits25:24 source, bits9:8 N (N = value + 1, with
+//   powers of two), bits1:0 M (M = value + 1).
+#define CCU_H616_PLL_CPUX_CTRL_REG	MEM(CCU_BASE + 0x000)
+#define CCU_H616_PLL_PERIPH0_CTRL_REG	MEM(CCU_BASE + 0x020)
+#define CCU_H616_CPU_AXI_CFG_REG	MEM(CCU_BASE + 0x500)
+#define CCU_H616_AHB3_CFG_REG		MEM(CCU_BASE + 0x51c)
+#define CCU_H616_APB1_CFG_REG		MEM(CCU_BASE + 0x520)
+#define CCU_H616_APB2_CFG_REG		MEM(CCU_BASE + 0x524)
+
+#define CCU_H616_CPU_AXI_MUX_MASK	(0x3 << 24)
+#define CCU_H616_CPU_AXI_MUX_OSC24M	(0 << 24)
+#define CCU_H616_CPU_AXI_MUX_PLL_CPUX	(3 << 24)
+#define CCU_H616_CPU_AXI_APB_MASK	0x300
+#define CCU_H616_CPU_AXI_AXI_MASK	0x3
+#define CCU_H616_CPU_AXI_FACTORS	0x301
+#define CCU_H616_PLL_PERIPH0_VALUE	0xa8003100
+#define CCU_H616_PSI_AHB1_AHB2_VALUE	0x03000002
+#define CCU_H616_AHB3_VALUE		0x03000002
+#define CCU_H616_APB1_VALUE		0x03000102
+
 // Audio - manual 3.3.5.12 (PLL_AUDIO), 3.3.5.31 (PLL_AUDIO_PAT0),
 // 3.3.5.95..99 (codec / hub clocks and resets). All offsets are from CCU_BASE
 // (0x03001000).
@@ -252,9 +341,40 @@ extern "C" {
 #define USBn_CLK_REG(n)		MEM(CCU_BASE + 0xa70 + (n) * 4)
 
 // The watchdog lives in the "Timer" module, not in the CCU.
+// Module register offsets from the manual 3.6.6.9 .. 3.6.6.13; the DTS node
+// of mainline (linux-6.1.55/arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi,
+// watchdog@30090a0, reg = <0x030090a0 0x20>) covers the same three control
+// registers as 0x10/0x14/0x18, i.e. the sun6i-a31 layout, which is what its
+// fallback compatible "allwinner,sun6i-a31-wdt" binds in
+// linux-6.1.55/drivers/watchdog/sunxi_wdt.c (sun6i_wdt_reg: ctrl 0x10,
+// cfg 0x14, mode 0x18, wdt_key_val = 0).
 #define WDOG_BASE		0x03009000
+#define WDOG_IRQ_EN_REG		MEM(WDOG_BASE + 0xa0)
+#define WDOG_IRQ_STA_REG	MEM(WDOG_BASE + 0xa4)
+#define WDOG_CTRL_REG		MEM(WDOG_BASE + 0xb0)
 #define WDOG_CFG_REG		MEM(WDOG_BASE + 0xb4)
 #define WDOG_MODE_REG		MEM(WDOG_BASE + 0xb8)
+// manual 3.6.6.11: bits 12:1 of CTRL are a key field, "It should be written
+// to 0xA57. Writing any other value in this field aborts the write
+// operation.", bit0 = WDOG_RESTART (R/W1S). Same constants in
+// u-boot/arch/arm/include/asm/arch-sunxi/watchdog.h (WDT_CTRL_KEY,
+// WDT_CTRL_RESTART), used by mach-sunxi/board.c reset_cpu().
+#define WDOG_CTRL_KEY		(0x0a57u << 1)
+#define WDOG_CTRL_RESTART	BIT(0)
+// manual 3.6.6.13: MODE bits 7:4 = WDOG_INTV_VALUE, clock OSC24M/750 =
+// 32 kHz: 0 = 16000 cycles (0.5 s), 1 = 1 s, ... 0xb = 512000 cycles (16 s);
+// bit0 = WDOG_EN, documented as R/W1S ("0: No effect"). Mainline still writes
+// plain 0 to clear it (sunxi_wdt_stop(), called from sunxi_wdt_probe()), so
+// clearing is attempted that way and a read-back tells whether it worked.
+#define WDOG_MODE_EN		BIT(0)
+#define WDOG_MODE_INTV_SHIFT	4
+#define WDOG_MODE_INTV(v)	((uint32_t)(v) << WDOG_MODE_INTV_SHIFT)
+#define WDOG_INTV_0_5S		0
+#define WDOG_INTV_16S		0xb
+// manual 3.6.6.12: CFG bits 1:0, default 1 = "To whole system" (a timeout
+// resets the SoC), 2 = interrupt only.
+#define WDOG_CFG_TO_WHOLE_SYSTEM 1
+#define WDOG_CFG_IRQ_ONLY	2
 
 #else
 #error unknown platform

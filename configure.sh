@@ -131,14 +131,67 @@ rule bin
 EOT
 
 # ---------------------------------------------------------------------------
-# IMAGE GENERATION ("rule uimg" + "rule sdimg") IS H3-ONLY AND IS NOT EMITTED
-# FOR PLATFORM=h616: that chain is the H3 SD-card BOOT flow, not generic
-# packaging. rule sdimg writes $OSDIR/sunxi-spl.bin (the H3 SPL, "eGON.BT0"
-# head at 0x2000) at byte 8 KiB and the app .uimg - the SPL's second stage -
-# at byte 40 KiB, and mkimage -A arm tags the image as 32-bit ARM. The H616
-# is an arm64 part entered from AArch64 U-Boot through aarch64_shim.S, which
-# is not part of an .sdimg, so an H616 .sdimg is not bootable; for H616
-# neither rule is emitted and no edge references one.
+# THE H616 SD-CARD BOOT STAGE (the SPL) - emitted for PLATFORM=h616 only.
+#
+# The H616 BROM runs in AArch32 at EL3: it loads the first 32 KiB of SD-card
+# sector 16 (byte 8 KiB) into SRAM A1 at 0x00020000 and jumps into it when the
+# 96-byte head there says "eGON.BT0", so a bootable SD card needs a first
+# stage of this repository (AGENT_PROGRESS 18). It initializes the clocks and
+# the DRAM, loads the application image from sector 80 (byte 40 KiB, the slot
+# rule sdimg writes it to) and enters it at AArch32 EL1 - no U-Boot, no ARM
+# Trusted Firmware, no AArch64 (the U-Boot + aarch64_shim.S path of 3 stays
+# available and unchanged).
+#
+# The SPL is linked at the base of SRAM A1 by linker_h616_spl.ld and has to
+# stay below the 32 KiB the BROM loads. It links no library at all, so its
+# objects come from a separate source list and separate rules:
+#   h616_spl_head.S  the eGON head, the entry code and the EL3 -> EL1 hand-off
+#   h616_spl.c       clocks -> DRAM -> SD card -> application
+#   h616_spl_sys.c   console, fatal, memcpy/memset, udelay, fatfs glue
+#   h616_dram.c      the DRAM controller/PHY bring-up (u-boot port)
+#   ports.c          set_pin_mode()/set_pin_pull()/set_pin_drive()
+#   fatfs/mmc_sunxi.c the SMHC card driver (its own disk_status() is in
+#                    h616_spl_sys.c, fatfs itself is not linked)
+# The objects go to $OBJDIR/spl/, so they can never collide with the
+# framework's objects of the same source (ports.o, fatfs/mmc_sunxi.o).
+#
+# "-fno-stack-protector" and "-fno-sanitize=undefined" neutralize the
+# OPT_FLAGS of STACK_PROT=1 / UBSAN=1: the guards and the sanitizer handlers
+# live in a library the SPL does not link. The link is -nostdlib and the
+# entry point is _start of h616_spl_head.S.
+# ---------------------------------------------------------------------------
+if test "$PLATFORM" == h616 && test "$JAILHOUSE" == 0; then
+SPL_SOURCES="h616_spl_head.S h616_spl.c h616_spl_sys.c h616_dram.c ports.c fatfs/mmc_sunxi.c"
+cat <<EOT >>build.ninja.common
+rule spl_cc
+  depfile = \$out.d
+  command = $CC -MD -MF \$out.d \$aw_cflags -fno-stack-protector -fno-sanitize=undefined -ffreestanding -c \$in -o \$out
+
+rule spl_link
+  command = $CC \$aw_cflags -nostdlib -T $OSDIR/linker_h616_spl.ld -Wl,--build-id=none -o \$out \$in
+
+rule spl_bin
+  command = $OBJCOPY -O binary \$in \$out
+
+# The last step of the SPL image: pad it, fill in the head's branch, length,
+# "SPL" signature and check_sum (mksunxihead.py; head size 0x60 =
+# AWBM_BOARD_SPL_HEAD_SIZE of board.h 7b = sizeof(struct boot_file_head)).
+rule spl_head
+  command = python3 $OSDIR/mksunxihead.py \$in \$out
+
+EOT
+fi
+
+# ---------------------------------------------------------------------------
+# IMAGE GENERATION: "rule uimg" wraps an application .bin in the legacy
+# image header (mkimage -A arm -O u-boot -T firmware -C none -a <load
+# address>) that the SPL of both platforms loads as its second stage, and
+# "rule sdimg" produces a bootable SD-card image: the SPL at byte 8 KiB
+# (sector 16, where every Allwinner BROM looks), the .uimg at byte 40 KiB
+# (sector 80, the slot both SPLs read) and a FAT32 filesystem from 4 MiB.
+# The two platforms differ only in the SPL they write at 8 KiB: the
+# prebuilt H3 $OSDIR/sunxi-spl.bin, or the H616 $OBJDIR/h616_spl.bin that
+# the rules above build. Both are 32 KiB images with an "eGON.BT0" head.
 # ---------------------------------------------------------------------------
 if test "$PLATFORM" != h616; then
 cat <<EOT >>build.ninja.common
@@ -161,6 +214,28 @@ rule sdimg
             parted -s "\$out" mklabel msdos ; \$
             parted -s "\$out" mkpart primary fat32 4 67 ; \$
             dd if=$OSDIR/sunxi-spl.bin of="\$out" conv=notrunc bs=1024 seek=8 ; \$
+            dd if="\$in" of="\$out" conv=notrunc bs=1024 seek=40 ; \$
+            test ! -e "\$initfs_dir" || mcopy -s -i \${out}@@4M \$initfs_dir/* ::
+
+EOT
+else
+cat <<EOT >>build.ninja.common
+rule uimg
+  command = mkimage -A arm -O u-boot -T firmware -d \$in \$out -C none -a $AWBM_LOAD_ADDR
+
+# SD-card image, H616: the layout is the H3 one (see above) - the SPL built
+# by the spl_* rules at byte 8 KiB, the .uimg the SPL loads at byte 40 KiB,
+# the FAT filesystem from 4 MiB. dd writes the .bin of the whole SPL image,
+# head included, conv=notrunc keeps the rest of the card.
+rule sdimg
+  command = dd if=/dev/zero of=\$out.fs bs=1M count=60 ; \$
+            mkfs.vfat -F 32 \$out.fs ; \$
+            dd if=/dev/zero of="\$out" bs=1M count=4 ; \$
+            cat \$out.fs >>"\$out" ; \$
+            rm -f \$out.fs ; \$
+            parted -s "\$out" mklabel msdos ; \$
+            parted -s "\$out" mkpart primary fat32 4 67 ; \$
+            dd if=$OBJDIR/h616_spl.bin of="\$out" conv=notrunc bs=1024 seek=8 ; \$
             dd if="\$in" of="\$out" conv=notrunc bs=1024 seek=40 ; \$
             test ! -e "\$initfs_dir" || mcopy -s -i \${out}@@4M \$initfs_dir/* ::
 
@@ -260,16 +335,18 @@ fi
 # script for the details):
 #   objects    $OBJDIR/examples/<name>/<file>.o
 #   artifacts  $OBJDIR/<name>.elf .bin  (both platforms)
-#   artifacts  $OBJDIR/<name>.uimg .sdimg  (H3 ONLY: the .uimg/.sdimg chain
-#              is the H3 SD-card boot flow, see the "IMAGE GENERATION" guard
-#              above; the H616 configuration emits neither rule nor edge)
-#   phony      examples/<name>/<name>  (H3: the packaging chain, opt-in;
-#              H616: a phony on the .bin - no image generation exists there)
+#   artifacts  $OBJDIR/<name>.uimg .sdimg  (both platforms: the .uimg is the
+#              SPL's second stage, the .sdimg is a bootable card image - the
+#              H3 SPL is the prebuilt $OSDIR/sunxi-spl.bin, the H616 SPL is
+#              built here as $OBJDIR/h616_spl.bin)
+#   artifacts  $OBJDIR/h616_spl.elf .raw .bin  (H616 ONLY: the SD-card boot
+#              stage, part of the default target "all")
+#   phony      examples/<name>/<name>  the packaging chain, opt-in
 #   phony      examples/<name>/<name>.upload  (a phony on the .bin; NO edge
 #              uses the upload rule, flashing a board is a host command)
-#   phony      "all" = libos.a + the .bin of every example  <- default
-#   phony      "examples" = the packaging chain of every example (H3) / the
-#              .bin of every example (H616), opt-in
+#   phony      "all" = libos.a (+ libh3.a/libarm.a on H3, + h616_spl.bin on
+#              H616) + the .bin of every example  <- default
+#   phony      "examples" = the packaging chain of every example, opt-in
 #
 # This loop only *collects* the names: ninja's default target has to be the
 # first edge of build.ninja, so it must be known before the file is written;
@@ -292,6 +369,12 @@ done
 # build links neither -lh3 nor -larm and emits no rules for them.
 test "$PLATFORM" != h616 && lib_phony_targets=" lib-h3/lib-h3/lib_h3/libh3.a lib-h3/lib-arm/lib_h3/libarm.a"
 
+# H616: the SD-card boot stage is part of the default target as well - it is
+# built from this repository (unlike the prebuilt H3 $OSDIR/sunxi-spl.bin that
+# rule sdimg consumes), so "ninja" alone has to produce a flashable SPL.
+test "$PLATFORM" == h616 && test "$JAILHOUSE" == 0 \
+  && spl_phony_targets=" $OBJDIR/h616_spl.bin"
+
 cat <<EOT >build.ninja
 cflags = $COMPILER_CFLAGS
 
@@ -307,10 +390,11 @@ initfs_dir = $OSDIR/initfs
 
 # ninja's DEFAULT TARGET IS THE FIRST EDGE of the build file, so "all" is
 # written first: the framework library plus the .bin of every example -
-# objcopy and the cross toolchain only. The packaging chain (mkimage, parted,
-# mkfs.vfat, mcopy) is reached only through the explicitly named target
-# examples/<name>/<name>, and no edge uses the upload rule.
-build all: phony libos.a$lib_phony_targets$example_bins
+# objcopy and the cross toolchain only, plus (H616) the SD-card boot stage.
+# The packaging chain (mkimage, parted, mkfs.vfat, mcopy) is reached only
+# through the explicitly named target examples/<name>/<name>, and no edge uses
+# the upload rule.
+build all: phony libos.a$lib_phony_targets$spl_phony_targets$example_bins
 
 # Pin the default target explicitly (ninja >= 1.11 keyword), so the default
 # build is "all" independently of the order of the edges below.
@@ -318,16 +402,20 @@ default all
 
 EOT
 
-# The comments of the heredoc above are shared by both platforms and mention
-# the packaging chain; for H616 that chain does not exist, so add a H616-only
-# note to the generated file.
+# The comments of the heredoc above are shared by both platforms; the H616
+# configuration also builds the SD-card boot stage, so add a H616-only note
+# to the generated file.
 if test "$PLATFORM" == h616; then
 cat >>build.ninja <<EOT
-# H616: no .uimg/.sdimg targets in this configuration (image generation is
-# H3-only); the target names examples/<name>/<name> and "examples" are
-# phonies on the .bin. Booting an H616 application is a host step
-# (aarch64_shim.S header):
-#   fatload mmc 0 0x49000000 <name>.bin
+# H616: "all" additionally builds $OBJDIR/h616_spl.bin, the SD-card boot
+# stage of h616_spl_head.S / h616_spl.c (AGENT_PROGRESS 18): the BROM loads it
+# from byte 8 KiB of the card, it brings up the clocks and the DRAM, loads the
+# .uimg from byte 40 KiB and enters the application at AArch32 EL1.
+# "ninja examples/<name>/<name>" produces <name>.sdimg, a complete bootable
+# card image; "ninja examples/<name>/<name>.upload" stays a U-Boot/FEL
+# convenience for the .bin (see rule upload). The U-Boot + aarch64_shim.S
+# path of section 3 is unaffected:
+#   fatload mmc 0 $AWBM_LOAD_ADDR <name>.bin
 #   fatload mmc 0 0x4ff00000 aarch64_shim.bin
 #   go 0x4ff00000
 
@@ -393,6 +481,30 @@ for s in $SOURCES ; do
 done
 } >>build.ninja
 
+# ---------------------------------------------------------------------------
+# The H616 SD-card boot stage (see the spl_* rules in build.ninja.common):
+#   $OBJDIR/spl/<src>.o   the objects of $SPL_SOURCES
+#   $OBJDIR/h616_spl.elf  linked at AWBM_BOARD_SPL_LOAD_ADDR (SRAM A1)
+#   $OBJDIR/h616_spl.raw  objcopy -O binary, the head not filled in yet
+#   $OBJDIR/h616_spl.bin  mksunxihead.py: padded, head filled in - this is
+#                         what rule sdimg writes at byte 8 KiB, and what
+#                         "ninja" builds as part of "all"
+# The .raw is kept as a debugging artifact: the .bin differs from it only in
+# the head's branch, length, signature and check_sum.
+# ---------------------------------------------------------------------------
+if test -n "$SPL_SOURCES"; then
+{
+  spl_obj_list=""
+  for s in $SPL_SOURCES ; do
+    spl_obj_list="$spl_obj_list $OBJDIR/spl/${s%.*}.o"
+    echo "build $OBJDIR/spl/${s%.*}.o: spl_cc $s"
+  done
+  echo "build $OBJDIR/h616_spl.elf: spl_link$spl_obj_list"
+  echo "build $OBJDIR/h616_spl.raw: spl_bin $OBJDIR/h616_spl.elf"
+  echo "build $OBJDIR/h616_spl.bin: spl_head $OBJDIR/h616_spl.raw"
+} >>build.ninja
+fi
+
 
 # ---------------------------------------------------------------------------
 # The example edges (layout: see the collection loop above). Per example with
@@ -401,11 +513,10 @@ done
 #   build $OBJDIR/examples/<name>/<file>.o: example_cc examples/<name>/<file>.c
 #   build $OBJDIR/<name>.elf:  link <objects> | libos.a
 #   build $OBJDIR/<name>.bin:  bin   $OBJDIR/<name>.elf   <- the only part of "all"
-#   (the three image edges below are H3 ONLY)
 #   build $OBJDIR/<name>.uimg: uimg  $OBJDIR/<name>.bin    <- opt-in
 #   build $OBJDIR/<name>.sdimg: sdimg $OBJDIR/<name>.uimg  <- opt-in
+#     (the SPL is an order-only input of the H616 .sdimg edge)
 #   build examples/<name>/<name>: phony $OBJDIR/<name>.sdimg
-#     (H616: the same phony name on the .bin - there is no .sdimg there)
 #   build examples/<name>/<name>.upload: phony $OBJDIR/<name>.bin
 #
 # The object path is derived ONCE (the "obj=" line) and used for the compile
@@ -421,8 +532,9 @@ done
 # ever running "sudo sunxi-fel" (flashing a board is a host command).
 #
 # THE DEFAULT TARGET "all" (the first edge of build.ninja) ends at the .bin of
-# every example: objcopy and the cross toolchain only. .uimg/.sdimg (mkimage,
-# parted, mkfs.vfat, mcopy, dd) are reachable only through
+# every example: objcopy and the cross toolchain only, plus (H616) the
+# SD-card boot stage $OBJDIR/h616_spl.bin. .uimg/.sdimg (mkimage, parted,
+# mkfs.vfat, mcopy, dd) are reachable only through
 # "ninja examples/<name>/<name>" / "ninja examples".
 
 if test -n "$example_names"; then
@@ -455,14 +567,15 @@ build examples/$example_name/$example_name: phony $OBJDIR/$example_name.sdimg
 EOT
 else
 cat >>build.ninja <<EOT
-# NO IMAGE GENERATION FOR PLATFORM=h616: the .uimg/.sdimg chain is the H3
-# SD-card boot flow (H3 sunxi-spl.bin + the SPL's second stage) and cannot
-# boot an H616. examples/<name>/<name> is a phony on the .bin. Booting an
-# H616 board is a host step (aarch64_shim.S header):
-#   fatload mmc 0 0x49000000 <name>.bin
-#   fatload mmc 0 0x4ff00000 aarch64_shim.bin
-#   go 0x4ff00000
-build examples/$example_name/$example_name: phony $OBJDIR/$example_name.bin
+# The H616 SD-card chain: the .uimg is the application image the SPL loads
+# from byte 40 KiB (mkimage -A arm, -a $AWBM_LOAD_ADDR), and the .sdimg
+# contains the SPL at byte 8 KiB plus that .uimg plus the FAT partition. The
+# SPL is an ORDER-ONLY input: rule sdimg reads it, it is not a file of its
+# command line. Flash the .sdimg with
+#   dd if=$OBJDIR/<name>.sdimg of=/dev/sdX bs=1M
+build $OBJDIR/$example_name.uimg: uimg $OBJDIR/$example_name.bin
+build $OBJDIR/$example_name.sdimg: sdimg $OBJDIR/$example_name.uimg | $OBJDIR/h616_spl.bin
+build examples/$example_name/$example_name: phony $OBJDIR/$example_name.sdimg
 EOT
 fi
 cat >>build.ninja <<EOT
@@ -477,9 +590,9 @@ fi
 
 
 # ---------------------------------------------------------------------------
-# H616: say clearly that this configuration produces no boot image.
+# H616: describe the two ways to boot an application of this configuration.
 # ---------------------------------------------------------------------------
 if test "$PLATFORM" == h616; then
-  echo "configure.sh: PLATFORM=$PLATFORM - no .uimg/.sdimg targets generated (image generation is H3-only). Boot an H616 with (aarch64_shim.S header): fatload mmc 0 $AWBM_LOAD_ADDR <name>.bin; fatload mmc 0 0x4ff00000 aarch64_shim.bin; go 0x4ff00000."
+  echo "configure.sh: PLATFORM=$PLATFORM - the SD-card boot stage is part of \"all\" ($OBJDIR/h616_spl.bin: the eGON head, clocks, DRAM, SD card, EL3 -> EL1 hand-off). Write a complete card with: ninja examples/<name>/<name> ; dd if=$OBJDIR/<name>.sdimg of=/dev/sdX bs=1M  - the SPL sits at byte 8 KiB, the .uimg the SPL loads at byte 40 KiB. The U-Boot path of aarch64_shim.S is unaffected: fatload mmc 0 $AWBM_LOAD_ADDR <name>.bin; fatload mmc 0 0x4ff00000 aarch64_shim.bin; go 0x4ff00000."
 fi
 

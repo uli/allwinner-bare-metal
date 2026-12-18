@@ -1,6 +1,27 @@
 This is an experimental branch targeting Orange Pi H3-based boards that adds a lot
 of functionality, mostly by including external libraries.
 
+It also supports the H616 (4x Cortex-A53, ARMv8, run in AArch32). That build
+boots directly from an SD card, without U-Boot: the Allwinner BROM of the H616
+runs in AArch32 at EL3, so the repository's own first stage (h616_spl_head.S,
+h616_spl.c, h616_spl_sys.c, h616_dram.c, packaged by mksunxihead.py) is loaded
+by the BROM from byte 8 KiB of the card, brings up the clocks, the DDR3
+controller and the SD card, loads the application image from byte 40 KiB and
+enters it at AArch32 EL1 (SVC), which is the state the framework's boot.S
+expects. Building and flashing:
+
+  PLATFORM=h616 ./configure.sh
+  ninja examples/<name>/<name>
+  dd if=build/<name>.sdimg of=/dev/sdX bs=1M
+
+The card written that way carries the SPL at byte 8 KiB, the application
+(mkimage header, load address 0x49000000) at byte 40 KiB and a FAT32 partition
+from 4 MiB. The console is the board's UART at 115200 (see board.h); the SPL
+prints each step of the boot there. A U-Boot that boots the same application
+in AArch64 and hands it over through aarch64_shim.S still works and is
+documented by configure.sh's final notice. AGENT_PROGRESS.txt documents the
+port in detail.
+
 This branch includes support for running applications based on
 alwinner-bare-metal in the Jailhouse hypervisor.
 

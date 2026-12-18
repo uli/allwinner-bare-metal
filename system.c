@@ -177,6 +177,62 @@ void sys_reset(void)
   for (;;);
 }
 
+#ifdef AWBM_PLATFORM_h616
+// ---- Defensive watchdog handling (called from startup.c) -------------------
+//
+// sys_reset() above is the only place in the framework that arms the
+// watchdog, on purpose. An earlier stage can leave it armed as well: a vendor
+// boot0, a FEL-loaded 1st stage, a U-Boot built with CONFIG_WDT, or the
+// sys_reset() of the previous boot. A timeout then resets the whole system
+// (WDOG_CFG_REG defaults to 1 = "to whole system", manual 3.6.6.12), and the
+// interval field of WDOG_MODE_REG defaults to 0 = 0.5s (manual 3.6.6.13), so
+// an application that never touches the watchdog would be dead in half a
+// second.
+//
+// Manual 3.6.6.13 documents the enable bit as R/W1S ("0: No effect"), while
+// mainline clears it with plain writel(0, mode):
+// linux-6.1.55/drivers/watchdog/sunxi_wdt.c's sunxi_wdt_stop() (sun6i layout,
+// wdt_key_val = 0) is called from sunxi_wdt_probe(), and every H616 board runs
+// with that node (sun50i-h616.dtsi watchdog@30090a0, status = "okay"). Try the
+// mainline way and let the read-back decide.
+int sys_wdt_armed;
+
+void sys_wdt_guard(void)
+{
+  if ((WDOG_MODE_REG & WDOG_MODE_EN) == 0)
+    return;
+
+  WDOG_MODE_REG = 0;
+  if ((WDOG_MODE_REG & WDOG_MODE_EN) == 0) {
+    printf("wdt: armed by an earlier stage, disabled\n");
+    return;
+  }
+
+  // The documented R/W1S case: bit0 stays set, and bits 7:4 (the interval)
+  // are writable, so take the longest interval (16s) and feed the counter
+  // from the interrupt handler (interrupts.c, which calls sys_wdt_feed()).
+  // WDOG_CFG_REG is deliberately left as the earlier stage set it: if it said
+  // "only interrupt", a missed feed stays harmless.
+  //
+  // The order follows manual 3.6.3.4.3 ("write WDOG_CFG_REG, write the initial
+  // count value to WDOG_MODE_REG, write the enable to WDOG_MODE_REG"), and the
+  // CTRL restart is what loads the counter (manual 3.6.3.3.2).
+  WDOG_MODE_REG = WDOG_MODE_INTV(WDOG_INTV_16S) | WDOG_MODE_EN;
+  WDOG_CTRL_REG = WDOG_CTRL_KEY | WDOG_CTRL_RESTART;
+  sys_wdt_armed = 1;
+  printf("wdt: armed and not clearable, feeding from the interrupt handler\n");
+}
+
+// "Write 0xA57 to bit[12:1], then write 1 to bit[0]" of WDOG_CTRL_REG
+// restarts the counter (manual 3.6.3.3.2 and 3.6.4.3; u-boot's WDT_CTRL_KEY |
+// WDT_CTRL_RESTART and Linux's WDT_CTRL_RELOAD are the same two writes in one
+// word).
+void sys_wdt_feed(void)
+{
+  WDOG_CTRL_REG = WDOG_CTRL_KEY | WDOG_CTRL_RESTART;
+}
+#endif // AWBM_PLATFORM_h616
+
 void sys_set_cpu_multiplier(int factor)
 {
 #ifdef AWBM_PLATFORM_h3

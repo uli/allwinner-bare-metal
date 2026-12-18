@@ -52,12 +52,15 @@ void h616_hs_timer_init(void);
 // hangs (a clock gate that never answers, a DRAM probe that walks off the end
 // of memory, a display controller that needs a PHY) the last line on the
 // console is the step that did not finish. The trace before these lines comes
-// from boot.S and aarch64_shim.S (knob: AWBM_BOARD_EARLY_DEBUG in board.h).
+// from boot.S and from the loader: aarch64_shim.S on the U-Boot path, and
+// h616_spl.c on the SD-card path (knob: AWBM_BOARD_EARLY_DEBUG in board.h).
 //
-// uart_print() needs no uart_init(): U-Boot has already set up the console
-// UART (pins, 24 MHz clock, 115200 baud, FIFO) and uart_init() only repeats
-// that. The earlier stages cannot use uart.c - they run in AArch64 or with
-// SP = 0 - hence their own poll-THR writers there.
+// uart_print() needs no uart_init(): the stage that loaded this image has
+// already set up the console UART (pins, 24 MHz clock, 115200 baud, FIFO) -
+// U-Boot, or the SD-card SPL, which muxes the same pins and programs the same
+// divisor at the same 24 MHz source - and uart_init() only repeats that. The
+// earlier stages cannot use uart.c: they run in AArch64, in the SPL's 32 KiB
+// of SRAM, or with SP = 0 - hence their own poll-THR writers there.
 static void boot_progress(const char *stage)
 {
   uart_print("[init] ");
@@ -126,11 +129,26 @@ void startup()
 
 #ifndef JAILHOUSE
 #ifdef AWBM_PLATFORM_h616
-  // Up to this line the console has relied on U-Boot's UART set-up; from here
-  // on the divisor, FIFO and pin mux are the framework's.
+  // Up to this line the console has relied on the set-up of the stage that
+  // loaded this image - U-Boot (plus aarch64_shim.S) or the SD-card SPL, which
+  // muxes the same pins and programs the same divisor at the same 24 MHz
+  // source; from here on the divisor, FIFO and pin mux are the framework's.
   boot_progress("uart_init(0)");
 #endif
   uart_init(0);
+#endif
+
+#ifdef AWBM_PLATFORM_h616
+  // Watchdog: the framework never arms it (sys_reset() is the only writer of
+  // WDOG_MODE_REG, and that is a deliberate "reset the board"), but an earlier
+  // stage can - a vendor boot0, a FEL-loaded 1st stage, a U-Boot built with
+  // CONFIG_WDT, or a previous sys_reset(). A timeout resets the whole system
+  // (WDOG_CFG_REG defaults to "to whole system") and WDOG_MODE_REG bit0 is
+  // documented R/W1S, so check the state now: sys_wdt_guard() disarms it, and
+  // if the enable bit turns out to be un-clearable it takes the 16s interval
+  // and interrupts.c feeds the counter for as long as the application lives.
+  boot_progress("sys_wdt_guard()");
+  sys_wdt_guard();
 #endif
 
 #ifdef GDBSTUB

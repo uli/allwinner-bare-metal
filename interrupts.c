@@ -144,6 +144,15 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
     hook_gpio_irq(port);
   }
 
+  // A watchdog an earlier stage armed, which sys_wdt_guard() (startup.c)
+  // could not disarm because WDOG_MODE_REG bit0 is the documented R/W1S
+  // (manual 3.6.6.13), is fed from here: every interrupt counts as "the
+  // application is alive", and with the 16s interval that sys_wdt_guard()
+  // picked, the 60Hz tick (HSTIMER0_IRQ / LCD0_IRQ above) feeds it 960 times
+  // per interval. The framework arms the watchdog itself only in sys_reset().
+  if (sys_wdt_armed)
+    sys_wdt_feed();
+
   // deactivate again (EOImode = 0: priority drop and deactivation)
   gic_write_eoir(vector);
 }
