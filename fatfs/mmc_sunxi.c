@@ -45,36 +45,22 @@
 #define debug(...)
 #endif
 
-// Base address of SDMMC controllers
 #ifdef AWBM_PLATFORM_h3
 #define SUNXI_SD_BASE_BASE	0x01c0f000
 #elif defined(AWBM_PLATFORM_h616)
-// H616: SMHC0/1/2 at 0x04020000 / +0x1000 (manual 3.1, 5.3.6). The
-// register layout is the same as on the H3 for everything this driver
-// uses: CTRL 0x00 (bit31 FIFO_AC_MOD, bit1 FIFO_RST, bit0 SOFT_RST),
-// CLKDIV 0x04 (bit16 CCLK_ENB, bits7:0: card clock = SCLK/(2*n)),
-// TMOUT 0x08, CTYPE 0x0c, BLKSIZ 0x10, BYTCNT 0x14, CMD 0x18 (bit31 LOAD,
-// bit21 change-clock, bit15 init-sequence, bit13 wait-pre-over, bit12
-// auto-stop, bit11 stream, bit10 write, bit9 data, bit8 CRC check, bit7
-// long response, bit6 response, bits5:0 index), CMDARG 0x1c, RESP0 0x20,
-// INTMASK 0x30, RINTSTS 0x38 (bit2 CMD_DONE, bit3 DATA_OVER, bit14
-// AUTO_CMD_DONE), STATUS 0x3c (bit2 FIFO_EMPTY, bit3 FIFO_FULL, bit9
-// CARD_BUSY, bit10 FSM_BUSY), FIFO 0x200.
+// SMHC0/1/2 at 0x04020000 + 0x1000 each (manual 3.1, 5.3.6); the register
+// layout is the H3's for everything this driver uses, plus the HWRST/THLD/
+// SAMP_DL registers of the block below.
 #define SUNXI_SD_BASE_BASE	0x04020000
 #else
 #error "unsupported platform"
 #endif
-// Base address of SDMMC controller n
 #define SUNXI_SD_BASE(n)	(SUNXI_SD_BASE_BASE + 0x1000 * (n))
 
-// Which SMHC instance the board's SD slot is wired to. BOARD-SPECIFIC
-// (board.h): the OrangePi Zero2 has it on mmc0 = SMHC0 (pins PF0..PF5, clock
-// SMHC0_CLK_REG at CCU+0x830, gate SMHC_BGR_REG bit0/bit16).
-// Everything below - the register macros (called with the controller
-// number), SDMMC_CLK_REG = SMHC0_CLK_REG and the gate writes in init_port()
-// - is SMHC0, so a board whose slot is mmc1/mmc2 has to adapt the pins
-// (PG/PC groups), the clock register and the gate bits as well; the #error
-// below stops the build before that silently goes wrong.
+// Which SMHC instance the board's SD slot is wired to (board.h). Everything
+// below is SMHC0 - the clock register, the gate bits and the pins - so the
+// #error below stops the build before a slot on mmc1/mmc2 silently drives the
+// wrong controller.
 #ifdef AWBM_PLATFORM_h616
 #define SDMMC_CONTROLLER	AWBM_BOARD_SDMMC_CONTROLLER
 #if AWBM_BOARD_SDMMC_CONTROLLER != 0
@@ -120,52 +106,40 @@
 #define SUNXI_MMC_RINT_DATA_OVER		BIT(3)
 #define SUNXI_MMC_RINT_AUTO_COMMAND_DONE	BIT(14)
 
-// The SMHC register file continues far behind this driver's original window,
-// and the three registers below are what the reference drivers of this IP
-// (u-boot's drivers/mmc/sunxi_mmc.c, mainline's drivers/mmc/sunxi-mmc.c) add
-// on the H6/H616 generation. They exist only there: the H3's SDMMC has no
-// HWRST/THLD/SAMP_DL line, which is why the whole block is guarded.
+// The three registers below are what the H6/H616 generation of this IP adds
+// (u-boot's drivers/mmc/sunxi_mmc.c, mainline's drivers/mmc/sunxi-mmc.c use
+// them); the H3's SDMMC has no HWRST/THLD/SAMP_DL line, hence the guard.
 #ifdef AWBM_PLATFORM_h616
 // SMHC_HWRST 0x078: 0 = the controller is HELD in reset, 1 = running (its
 // reset value). The self-clearing bits of SMHC_CTRL do not reach the card
-// state machines, the AHB interface or SMHC_CLKDIV, so the reference bring-up
-// pulses this line (u-boot sunxi_mmc_reset(): assert, 10 us, de-assert,
-// 300 us).
+// state machines, the AHB interface or SMHC_CLKDIV, so the bring-up pulses this
+// line (u-boot sunxi_mmc_reset(): assert 10 us, de-assert 300 us).
 #define SUNXI_SD_HWRST(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x078)
-// SMHC_THLD 0x100: bits27:16 CARD_RD_THLD (u-boot programs 512), bit0
-// SDMMC_RD_THLD_ENB and bit2 SDMMC_WR_THLD_ENB. u-boot's comment on the same
-// write: "Setup FIFO R/W threshold. Needed on H616." The reset value of the
-// register is 0 = threshold disabled, and a controller reset restores that 0.
+// SMHC_THLD 0x100: bits27:16 CARD_RD_THLD, bit0 SDMMC_RD_THLD_ENB, bit2
+// SDMMC_WR_THLD_ENB. The reset value is 0 = threshold disabled, and a
+// controller reset restores that 0.
 #define SUNXI_SD_THLD(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x100)
 #define SUNXI_SD_THLD_VALUE	((512 << 16) | BIT(2) | BIT(0))
 // SMHC_SAMP_DL 0x144: bit7 SAMP_DL_SW_EN = take the sample point of the
 // card-return path from bits5:0 (the software delay) instead of from the
 // auto-calibration block, which needs a trained bus (SMHC_NTSR 0x5c, 4-bit
-// mode). The H616 reference driver writes BIT(7) with the delay at 0 at every
-// clock change; that is the right state for the slow 1-bit bus this driver
-// runs, whose timing needs no tuning.
+// mode). Delay 0 is the right state for the slow 1-bit bus this driver runs.
 #define SUNXI_SD_SAMPDL(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x144)
 #define SUNXI_SD_SAMPDL_SW_EN	BIT(7)
 
 // SMHC_CLKDIV bit31 MASK_DATA0, manual 5.3.6.2: "0: Do not mask data0 when
 // update clock, 1: Mask data0 when update clock". The "update clock" command
 // (SMHC_CMD bit21) is the only moment the manual gives this bit a meaning, and
-// the reference driver of this IP generation uses it exactly there: mainline's
-// sunxi_mmc_oclk_onoff() sets it for the SDXC_UPCLK_ONLY command on every
-// variant with mask_data0 = true - sun50i-a64, sun50i-h6, sun50i-h5-new, the
-// generation the H616's SMHC belongs to - and clears it again right after the
-// command. It exists because the DAT0 pad is sampled while its clock is being
-// changed, and SMHC_STATUS bit9 is "the INVERTED level of DATA[0]"
+// mainline's sunxi_mmc_oclk_onoff() uses it exactly there on this IP
+// generation. It exists because the DAT0 pad is sampled while its clock is
+// being changed, and SMHC_STATUS bit9 is "the INVERTED level of DATA[0]"
 // (manual 5.3.6.16): an unmasked clock update leaves that bit latched at the
-// level the transition produced, i.e. it reports "card data busy" forever
-// afterwards.
+// level the transition produced, i.e. "card data busy" from then on.
 #define SUNXI_SD_CLKDIV_MASK_DATA0	BIT(31)
 
 // SMHC_CTRL bit1 FIFO_RST, manual 5.3.6.2: "Reset FIFO. This bit is
-// auto-cleared after completion of the reset operation". This is the bit the
-// H3 driver's per-command "SMHC_CTRL |= 2" write sets, and the bit u-boot's
-// end-of-command write sets (readl(gctrl) | SUNXI_MMC_GCTRL_FIFO_RESET);
-// bit0 SOFT_RST is the whole controller and must not be part of it - see
+// auto-cleared after completion of the reset operation". bit0 SOFT_RST is the
+// whole controller and must not be part of the end-of-command write - see
 // SD_SOFT_RESET() below.
 #define SUNXI_SD_CTRL_FIFO_RESET	BIT(1)
 #endif
@@ -173,35 +147,27 @@
 /*-------------------------------------------------------------------------*/
 /* Bounded hardware waits                                                  */
 /*-------------------------------------------------------------------------*/
-// Every "spin until the hardware gets there" loop of this driver is bounded,
-// and the first one that runs out latches a reason code. That is not
-// cosmetics: this file is linked into the H616 SPL (configure.sh's
-// SPL_SOURCES), where the last printed line is the ONLY report a board gives,
-// so an open-ended loop is a board that stops in total silence. The manual's
-// SD init flow (5.3.4.1) bounds every one of these waits ("... until timeout,
-// then exit the process"), and the proven drivers of this IP do the same:
-// lib-h3's device/mmc/mmc_bsp.c uses 0xfffff..0xffffff iteration budgets and
-// reports which one expired, mainline's sunxi-mmc.c uses 250 ms / 1 s
-// timeouts, u-boot's sunxi_mmc.c 1 s / 2 s.
+// Every "spin until the hardware gets there" loop is bounded and the first
+// one that runs out latches a reason code: this file is linked into the H616
+// SPL, where the last printed line is the only report a board gives, and the
+// manual's SD init flow (5.3.4.1) bounds each of these waits ("... until
+// timeout, then exit the process").
 //
 //   SD_WAIT(stage, bound, cond)  spin while cond is false, udelay(10) per
 //                                iteration, at most "bound" iterations
 //   SD_WAIT_OK()                 1 = the loop ended on its condition,
 //                                0 = it ran out of budget
-// The stage of the first loop that ran out, with the RINTSTS error bits that
-// were set at that moment, becomes the code sdmmc_wait_failure() reports.
+// The stage of the first loop that ran out, with the RINTSTS error bits set
+// at that moment, is what sdmmc_wait_failure() reports.
 //
-// The H3 build keeps the open-ended loops this driver has always had (port
-// work never changes H3 behaviour): there the macro expands to exactly the
-// original "while (!(cond)) {}" and SD_WAIT_OK() folds to true.
+// The H3 build keeps its open-ended loops: there SD_WAIT expands to
+// "while (!(cond)) {}" and SD_WAIT_OK() folds to true.
 #ifdef AWBM_PLATFORM_h616
-// The RINTSTS bits that report a broken transfer. They are deliberately NOT
-// treated as fatal here: this driver asks for a CRC check on every command,
-// including the ones whose response format carries no CRC (R3 = CMD1/CMD58,
-// and the ACMD41 loop runs while the card is idle), so the "CRC error" bit is
-// routinely set by traffic that works - lib-h3's driver only reads these bits
-// inside a bounded wait, and the two Linux drivers only after a timeout. They
-// are recorded in the failure code, which is what makes them diagnosable.
+// The RINTSTS bits that report a broken transfer. Deliberately NOT fatal
+// here: this driver asks for a CRC check on every command, including the
+// responses that carry no CRC (R3 = CMD1/CMD58, the ACMD41 loop while the
+// card is idle), so the "CRC error" bit is routinely set by traffic that
+// works. They are only recorded in the failure code.
 #define SUNXI_MMC_RINT_ERR_MASK		(BIT(1) | BIT(6) | BIT(7) | BIT(8) | \
 					 BIT(9) | BIT(11) | BIT(12) | BIT(13) | \
 					 BIT(15))
@@ -211,40 +177,27 @@ enum sd_wait_stage {
 	SD_STAGE_CLK_UPDATE,		// SMHC_CMD bit31 after a clock change
 	SD_STAGE_SEND_INIT,		// the init-sequence command
 	SD_STAGE_PRE_BUSY,		// SMHC_STATUS says "busy" before a
-					// command; since fix 7 the H616 build
-					// only ever OBSERVES that state (see
-					// SD_WAIT_BUS_IDLE), so this stage is
-					// no longer latched - it stays in the
-					// table so a report of an older image
-					// still decodes
+					// command; the H616 build only ever
+					// OBSERVES that state (SD_WAIT_BUS_IDLE),
+					// so this stage is never latched
 	SD_STAGE_CMD_DONE,		// RINTSTS CC of a command
 	SD_STAGE_FIFO,			// FIFO empty / full in a data phase
 	SD_STAGE_DATA_OVER,		// RINTSTS DTC / ACD of a data phase
 };
 
 // Budgets in SD_WAIT's udelay(10) steps, i.e. ~10 ms per 1000 steps. All of
-// them are far above what the hardware needs at 400 kHz / 3 MHz, so a running
-// card never notices them; they exist to turn a stop into a report.
-#define SD_BUDGET_CTRL_RESET	1000u	// a reset completes in microseconds;
-					// mainline's bound is 250 ms and it
-					// calls a reset that never finishes
-					// "fatal err reset timeout"
-#define SD_BUDGET_CLK_UPDATE	1000u	// u-boot and mainline bound the
-					// "change clock" command at 1 s / 2 s
+// them are far above what the hardware needs at 400 kHz / 3 MHz; they exist
+// to turn a stop into a report.
+#define SD_BUDGET_CTRL_RESET	1000u	// a reset completes in microseconds
+#define SD_BUDGET_CLK_UPDATE	1000u	// the "change clock" command
 #define SD_BUDGET_INIT_CMD	10000u	// a command at 400 kHz completes in ms
 #define SD_BUDGET_BUS_BUSY	1000u	// the pre-command "card data busy"
-					// OBSERVATION (SD_WAIT_BUS_IDLE, not
-					// SD_WAIT: it is not fatal). A card
-					// releases DAT0 within a few card
-					// clocks at the end of a transfer;
-					// u-boot's bound for the only busy
-					// wait the reference drivers have -
-					// the one after an R1B command - is
-					// 2 s. Deliberately short: the
-					// observation is self-limiting, and a
-					// meaningless indication must not add
-					// up over the 1000-iteration ACMD41
-					// loop of the identification sequence.
+					// observation, which is not fatal
+					// (SD_OBSERVE). A card releases DAT0
+					// within a few card clocks; kept short
+					// because the observation runs in front
+					// of every command of the
+					// identification sequence.
 #define SD_BUDGET_FIFO		100000u	// 512 words at 3 MHz need ~0.2 ms
 #define SD_BUDGET_DATA		100000u	// the same, for DTC / ACD
 
@@ -269,9 +222,7 @@ static uint32_t sd_bus_stuck;	// SMHC_STATUS of the pre-command busy that
 #define SD_WAIT_OK()			(sd_wait_left != 0)
 
 // SD_OBSERVE(cond, bound) / SD_OBSERVE_OK(): the same bounded spin as SD_WAIT,
-// but an expiry is NOT a failure - it is recorded and the boot continues. For
-// the one controller state that no reference driver of this IP treats as
-// authoritative at command time.
+// but an expiry is not a failure - it is recorded and the boot continues.
 #define SD_OBSERVE(cond, bound)						\
 	do {								\
 		unsigned n_ = (bound) + 1;				\
@@ -285,27 +236,18 @@ static uint32_t sd_bus_stuck;	// SMHC_STATUS of the pre-command busy that
 // "Let the bus look idle before a command is loaded."
 //
 // The H616 build OBSERVES SMHC_STATUS bit 9 (CARD_DATA_BUSY = "Inverted
-// version of DATA[0]", manual 5.3.6.16) and nothing else. Bit 10 FSM_BUSY is
-// the controller's internal data state machine, and no reference driver reads
-// it - mainline #defines SDXC_DATA_FSM_BUSY and never uses it; u-boot's
-// sunxi_mmc_send_cmd_common() reads bit 9 exactly once, AFTER the command, and
-// only for an R1B (busy) response, bounded at 2 s; mainline's .card_busy is
-// bit 9, which the mmc core calls after a write, bounded, and whose timeout is
-// a warning, not a failed request; lib-h3's driver has no pre-command STATUS
-// check at all. The only pre-command ordering the manual's transfer flows ask
-// for is SMHC_CMD bit13 WAIT_PRE_OVER, which this driver sets on every data
-// command. A busy indication at command time is therefore a fact to record,
-// not a reason to stop booting:
-//   - the DAT0 level is trustworthy only while DAT0 is not masked, and the
-//     clock updates of sd_set_clock() mask it (SMHC_CLKDIV bit31, fix 7)
-//     exactly because the pad is sampled while its clock changes;
-//   - a card that really is mid-busy ignores a command, and the driver's
-//     bounded RINTSTS-CC wait then reports that as the truth (stage 5 with the
-//     response-timeout bit) instead of blaming a register reading;
-//   - the state is latched once and the observation then stops for the rest of
-//     the session: the register has proven that it does not report the card
-//     here, so paying its bound in front of every command - the identification
-//     sequence issues thousands - buys nothing.
+// version of DATA[0]", manual 5.3.6.16); it does not gate the command on it,
+// and never looks at bit 10 FSM_BUSY (the controller's own data state
+// machine). The pre-command ordering the manual's transfer flows ask for is
+// SMHC_CMD bit13 WAIT_PRE_OVER, which this driver sets on every data command.
+// So a busy indication at command time is recorded, not waited for:
+//   - the DAT0 level is trustworthy only while DAT0 is not masked, and
+//     sd_set_clock() masks it (SMHC_CLKDIV bit31) exactly because the pad is
+//     sampled while its clock changes;
+//   - a card that really is mid-busy ignores the command, and the bounded
+//     RINTSTS-CC wait reports that (stage 5 + the response-timeout bit);
+//   - the state latches once and the observation then stops: paying the bound
+//     in front of every command of the identification sequence buys nothing.
 #define SD_WAIT_BUS_IDLE()	do {					\
 		if (!sd_bus_stuck) {					\
 			SD_OBSERVE(!(SUNXI_SD_STATUS(0) &		\
@@ -319,9 +261,8 @@ static uint32_t sd_bus_stuck;	// SMHC_STATUS of the pre-command busy that
 #define SD_BUS_STATUS()		sd_bus_stuck
 
 // The reason code of the first SMHC wait that ran out (0 = none has). The SPL
-// prints it as the reason of its fatal message - the only report a board
-// gives - so a stopped boot names the loop and the controller's own error
-// bits, instead of being a board that went silent.
+// prints it in its fatal report, so a stopped boot names the loop that ran out
+// and the controller's own error bits.
 uint32_t sdmmc_wait_failure (void)
 {
 	return sd_wait_failed;
@@ -329,8 +270,7 @@ uint32_t sdmmc_wait_failure (void)
 
 // One register of the controller, for the SPL's failure report: the stage byte
 // of sdmmc_wait_failure() names the loop that ran out, these say what the
-// controller and the card lines were doing while it ran. The read lives here,
-// where this driver's register macros live.
+// controller and the card lines were doing while it ran.
 #define SD_REG_CTRL		0
 #define SD_REG_CLKDIV		1
 #define SD_REG_CTYPE		2
@@ -352,13 +292,12 @@ uint32_t sdmmc_reg (uint32_t which)
 	default:		return 0;
 	}
 }
-#else	// AWBM_PLATFORM_h3: the driver's original open-ended loops
+#else	// AWBM_PLATFORM_h3: the open-ended loops
 #define SD_WAIT(stage, bound, cond)	while (!(cond)) {}
 #define SD_WAIT_OK()			(1)
-// The driver's original pre-command bus-idle loop over both STATUS bits,
-// open-ended as it has always been on the H3, and a bus-idle result that is
-// always "fine": the follow-up "if (!SD_BUS_IDLE_OK())" of send_cmd_data()
-// folds to nothing, so the H3 build keeps exactly the code text it had.
+// The pre-command bus-idle loop over both STATUS bits, open-ended as the H3
+// has it; SD_BUS_IDLE_OK() folds to 1, so the "if (!SD_BUS_IDLE_OK())" of
+// send_cmd_data() is dead code there.
 #define SD_WAIT_BUS_IDLE()	while (!(SUNXI_SD_STATUS(0) & \
 				  (SUNXI_MMC_STATUS_CARD_DATA_BUSY | \
 				   SUNXI_MMC_STATUS_FSM_BUSY))) {}
@@ -369,21 +308,14 @@ uint32_t sdmmc_reg (uint32_t which)
 // The controller reset at the end of every command, and the recovery of a
 // command that failed.
 #ifdef AWBM_PLATFORM_h616
-// End of a command is a FIFO reset and nothing else - the faithful translation
-// of the H3 line below ("SMHC_CTRL |= 2"), and the same write u-boot ends a
-// command with: "writel(readl(&priv->reg->gctrl) | SUNXI_MMC_GCTRL_FIFO_RESET,
-// &priv->reg->gctrl)". It must NOT be the 0x80000007 write: SMHC_CTRL bit0
-// SOFT_RST resets the WHOLE controller, and SMHC_CLKDIV's reset value is
-// 0x0000_0000, i.e. CCLK_ENB (bit16) clear - the card clock dies behind the
-// command. That is why the reference drivers always program the clock AFTER a
-// controller reset (the manual's init flow 5.3.4.1 puts Step3's clock behind
-// Step2's reset, u-boot's error path is "writel(GCTRL_RESET);
-// mmc_update_clk()", mainline's sunxi_mmc_reset_host() is followed by
-// sunxi_mmc_clk_set_rate()): a full controller reset at the end of a command
-// makes the NEXT command's first wait run out. The FIFO bit self-clears
-// ("auto-cleared after completion of the reset operation", manual 5.3.6.2), so
-// it is polled - bounded, which with clearing the status are the two things
-// the H3 driver never needed.
+// End of a command is a FIFO reset and nothing else (the same write u-boot
+// ends a command with). It must NOT be the 0x80000007 write: SMHC_CTRL bit0
+// SOFT_RST resets the whole controller and SMHC_CLKDIV's reset value is
+// 0x0000_0000, i.e. CCLK_ENB (bit16) clear, so the card clock dies behind the
+// command - which is why the reference drivers always re-program the clock
+// after a controller reset (manual 5.3.4.1, u-boot's "writel(GCTRL_RESET);
+// mmc_update_clk()"). The FIFO bit self-clears (manual 5.3.6.2), so it is
+// polled, bounded.
 #define SD_SOFT_RESET()	do {						\
 		SUNXI_SD_CTRL(0) |= SUNXI_SD_CTRL_FIFO_RESET;		\
 		SD_WAIT(SD_STAGE_CTRL_RESET, SD_BUDGET_CTRL_RESET,	\
@@ -391,35 +323,25 @@ uint32_t sdmmc_reg (uint32_t which)
 			  SUNXI_SD_CTRL_FIFO_RESET));			\
 		SUNXI_SD_RINTSTS(0) = 0xffffffff;			\
 	} while (0)
-// A command that ran out is recovered the way both reference drivers recover
-// one: the full controller reset, and behind it everything that reset erased,
-// the card clock above all (u-boot's "writel(GCTRL_RESET); mmc_update_clk()",
-// mainline's reset host + set rate). sd_error_reset() is the function further
-// down, which also restores CTYPE, TMOUT, THLD and the sample delay.
+// A command that ran out: the full controller reset, and behind it everything
+// the reset erased, the card clock above all (sd_error_reset() below).
 #define SD_ERROR_RESET()	sd_error_reset()
 #else
 #define SD_SOFT_RESET()	SUNXI_SD_CTRL(0) |= 2
-// The H3 has no clock to lose behind that write: its card clock is the CCU
-// divider that init_port() programs once, and this is the recovery line the
-// H3 error path has always had.
+// The H3's card clock is the CCU divider that init_port() programs once, so
+// this write has no clock to restore.
 #define SD_ERROR_RESET()	SUNXI_SD_CTRL(0) |= 2
 #endif
 
-// The whole controller bring-up of the reference driver, which the H616 SPL of
-// u-boot runs as the mmc "init" entry point BEFORE the identification
-// commands: the soft reset with the self-clear wait, the HWRST pulse, and the
-// FIFO read threshold, which the reset leaves at its disabled 0. A controller
-// a previous boot stage has used - the BROM loads THIS SPL from this card, and
-// U-Boot or Linux may have run the card before this image - is otherwise left
-// in a state whose very first "change clock" command never completes.
-// The write below is the full reset - DMA, FIFO and the controller itself. The
-// card clock is re-programmed behind it, as the manual's init flow and both
-// reference drivers do: init_port() runs this macro and then sd_set_clock().
-// SD_SOFT_RESET() is the FIFO bit only and cannot stand in for the bring-up.
-// No "//" comment may sit INSIDE a multi-line macro body: backslash-newline
-// splicing is translation phase 2, comment removal phase 3, so a "//" there
-// silently swallows the rest of the macro - the body becomes "do {" and every
-// caller turns into a syntax error.
+// The controller bring-up: the full soft reset (DMA, FIFO, controller) with
+// the self-clear wait, the HWRST pulse, and the FIFO read threshold, which the
+// reset leaves at its disabled 0. A controller a previous boot stage has used
+// - the BROM loads this SPL from this very card - is otherwise left in a state
+// whose first "change clock" command never completes. The reset erases the
+// card clock, so init_port() runs this macro and then sd_set_clock();
+// SD_SOFT_RESET() (FIFO bit only) cannot stand in for the bring-up.
+// Hazard: no "//" comment inside the body below - line splicing (phase 2)
+// happens before comment removal (phase 3), so "//" swallows the macro.
 #ifdef AWBM_PLATFORM_h616
 #define SD_FULL_RESET()	do {						\
 		SUNXI_SD_CTRL(0) = 0x80000007;				\
@@ -498,9 +420,6 @@ static void sd_change_clock(DWORD div)
 
 	// Set clock source and dividers
 	// 24 MHz ought to be enough for everyone.
-	// (The H3 uses this 400 kHz state as the initialization clock; see
-	//  init_port() - the H616 branch switches to a higher clock once the
-	//  card has been identified.)
 	SDMMC_CLK_REG = CCU_MMC_CLK_ENABLE |
 		     CCU_MMC_CLK_SRC(0) |	// OSC24M
 		     CCU_MMC_CLK_DIV_N(0) |
@@ -521,45 +440,33 @@ static void sd_change_clock(DWORD div)
 #ifdef AWBM_PLATFORM_h616
 // Program the SMHC card clock:
 //   clkreg -> SMHC0_CLK_REG (SCLK = 24 MHz / M / 2^N / 2, bit31 = SCLK_GATING;
-//            M = bits3:0 + 1, N = bits9:8, and the mmc clock has a FIXED /2
-//            post-divider software cannot change - the same M/N/mux/gate and
-//            post-divider mainline's ccu-sun50i-h616.c describes)
+//            M = bits3:0 + 1, N = bits9:8; the mmc clock has a FIXED /2
+//            post-divider software cannot change)
 //   div    -> SMHC_CLKDIV (card clock = SCLK / (2 * div), 0 = no division;
-//            bit16 = CCLK_ENB turns the card clock on)
-// Writing the "change clock" command (bit 21 of SMHC_CMD) is what makes the
-// controller apply the new divider; the clock is off while the source is
-// changed.
-// The whole block is H616-only (the enclosing #ifdef covers it): the H3 keeps
-// sd_change_clock() above, whose card clock needs no work after init_port().
+//            bit16 = CCLK_ENB)
+// Only the "change clock" command (SMHC_CMD bit21) makes the controller apply
+// a new divider; the clock is off while the source is changed.
 
-// The card clock this driver currently runs: sd_set_clock() is the only writer
-// of it, and a controller reset erases it (SMHC_CLKDIV's reset value is 0,
-// CCLK_ENB clear), so sd_error_reset() needs the values to put it back - the
-// step u-boot's error path takes ("writel(GCTRL_RESET); mmc_update_clk()").
+// The card clock sd_set_clock() programmed. A controller reset erases it
+// (SMHC_CLKDIV's reset value is 0, CCLK_ENB clear), so sd_error_reset() has to
+// put it back.
 static DWORD sd_clock_reg;	// the SMHC0_CLK_REG value (source + dividers)
 static DWORD sd_clock_div;	// the SMHC_CLKDIV CCLK_DIV field value
 
-// One "apply the card clock" step, transcribed from mainline's
-// sunxi_mmc_oclk_onoff(): the clock-update command (SMHC_CMD bit21) is run
-// with SMHC_CLKDIV bit31 MASK_DATA0 set, and the bit is cleared again right
-// afterwards. Mainline sets it on exactly the variants with mask_data0 = true
-// - sun50i-a64, sun50i-h6, sun50i-h5-new, the generation the H616's SMHC
-// belongs to - and the manual documents the bit as "Mask data0 when update
-// clock" (5.3.6.2). Its purpose is SMHC_STATUS bit9, "Inverted version of
-// DATA[0]" (5.3.6.16): the clock update samples the DAT0 pad while its clock
-// is changing, and unmasked, the level that transition leaves is latched into
-// bit9, where it reads as "card data busy" for as long as the pad is not
-// driven again. That is the state the pre-command bus-idle check of
-// send_cmd_data() used to run into.
+// One "apply the card clock" step: the clock-update command (SMHC_CMD bit21)
+// is run with SMHC_CLKDIV bit31 MASK_DATA0 set and cleared again right
+// afterwards (mainline's sunxi_mmc_oclk_onoff() does the same on this IP
+// generation). The reason is SMHC_STATUS bit9, "Inverted version of DATA[0]"
+// (5.3.6.16): the clock update samples the DAT0 pad while its clock changes,
+// and unmasked, the level that transition leaves is latched into bit9 and
+// reads as "card data busy" from then on.
 static void sd_clock_update (DWORD clkdiv_value)
 {
 	SUNXI_SD_CLKDIV(0) = clkdiv_value | SUNXI_SD_CLKDIV_MASK_DATA0;
 	SUNXI_SD_CMD(0) = 0x80202000;	// "update clock", no command sent
 	SD_WAIT(SD_STAGE_CLK_UPDATE, SD_BUDGET_CLK_UPDATE,
 		!(SUNXI_SD_CMD(0) & SUNXI_MMC_CMD_LOAD));
-	// The clock is stable again, so DAT0 belongs to the card once more:
-	// without this write the driver would run with a status register that
-	// reports the last clock edge instead of the card.
+	// Unmask DAT0 now that the clock is stable, so bit9 reports the card.
 	SUNXI_SD_CLKDIV(0) = clkdiv_value;
 }
 
@@ -570,24 +477,17 @@ static void sd_set_clock(DWORD clkreg, DWORD div)
 	sd_clock_reg = clkreg;		// remembered for sd_error_reset()
 	sd_clock_div = div;
 
-	// The "change clock" command (bit21) is a command like any other: the
-	// controller applies the divider and then clears SMHC_CMD bit31
-	// "command load". That write self-clears only once the controller is
-	// able to run a command, so this is the first thing in the boot that
-	// depends on the reset sequence of SD_FULL_RESET() - and it used to be
-	// an open-ended poll, which is where the SD boot stopped.
-	// Card clock off, DAT0 masked for the clock change.
+	// Card clock off, DAT0 masked for the clock change. The "update clock"
+	// command self-clears only once the controller can run a command, so
+	// this is the first step that needs SD_FULL_RESET() to have completed.
 	sd_clock_update(0);
 
 	SDMMC_CLK_REG = clkreg;
 
-	// The sample point of the card-return path: the H616 reference driver
-	// (u-boot sunxi_mmc_config_clock(), mainline sunxi_mmc_config_clock())
-	// enables the software sample delay - with the delay at 0 - at every
-	// clock change, because the auto-calibrated delay is only valid for a
-	// trained (4-bit, fast) bus. The reset value of this register selects
-	// the hardware block, so a driver that never tunes anything has to
-	// take it out of the path here.
+	// Sample point of the card-return path: the software delay (at 0)
+	// replaces the auto-calibrated one, which is only valid for a trained
+	// (4-bit, fast) bus; the register's reset value selects the hardware
+	// block, so it has to be taken out of the path here.
 	SUNXI_SD_SAMPDL(0) = SUNXI_SD_SAMPDL_SW_EN;
 
 	// CCLK_ENB | divider, applied with the same masked "update clock".
@@ -596,17 +496,14 @@ static void sd_set_clock(DWORD clkreg, DWORD div)
 	SUNXI_SD_RINTSTS(0) = 0xffffffff;	// clear interrupts
 }
 
-// The recovery of a command that ran out (SD_ERROR_RESET's H616 half), the way
-// both reference drivers recover one: the FULL controller reset and behind it
-// everything that reset erased, the card clock above all - u-boot's error path
-// is "writel(GCTRL_RESET); mmc_update_clk()", mainline's is
-// sunxi_mmc_reset_host() + sunxi_mmc_clk_set_rate(), and the manual's init
-// flow (5.3.4.1) likewise puts the clock programming of Step3 behind the
-// controller reset of Step2. SMHC_CLKDIV resets to 0, i.e. CCLK_ENB clear, so
-// a reset that is not followed by the clock is a dead card clock.
-// The HWRST line is deliberately NOT pulsed here: u-boot's error path does not
-// touch it, and a hardware reset deselects the card, which would turn a
-// recoverable timeout into a card that silently forgot the identification.
+// The recovery of a command that ran out (SD_ERROR_RESET's H616 half): the
+// FULL controller reset and behind it everything that reset erased, the card
+// clock above all - SMHC_CLKDIV resets to 0, i.e. CCLK_ENB clear, so a reset
+// that is not followed by the clock leaves a dead card clock (manual 5.3.4.1
+// puts Step3's clock behind Step2's reset for the same reason).
+// The HWRST line is deliberately NOT pulsed here: a hardware reset deselects
+// the card, which would turn a recoverable timeout into a card that has
+// forgotten the identification.
 static void sd_error_reset (void)
 {
 	debug("%s\n", __FUNCTION__);
@@ -614,11 +511,11 @@ static void sd_error_reset (void)
 	SUNXI_SD_CTRL(0) = 0x80000007;	// DMA + FIFO + controller, bits self-clear
 	SD_WAIT(SD_STAGE_CTRL_RESET, SD_BUDGET_CTRL_RESET,
 		!(SUNXI_SD_CTRL(0) & 7));
-	udelay(1000);			// u-boot: 1 ms after the soft reset
-	// The registers init_port() programs and a controller reset erases, in
-	// that order: bus width, the full timeout counters, the FIFO read
-	// threshold, and the clock on top (sd_set_clock() sets the sample
-	// delay, the divider and CCLK_ENB, and clears the status itself).
+	udelay(1000);			// 1 ms after the soft reset
+	// What a controller reset erases, in the order init_port() programs it:
+	// bus width, the timeout counters, the FIFO read threshold, then the
+	// clock (sd_set_clock() restores the sample delay and the divider and
+	// clears the status itself).
 	SUNXI_SD_CTYPE(0) = 0;
 	SUNXI_SD_TMOUT(0) = 0xffffffff;
 	SUNXI_SD_THLD(0) = SUNXI_SD_THLD_VALUE;
@@ -631,19 +528,17 @@ static void sd_error_reset (void)
 #define SD_CLK_INIT		SDMMC_CLK_INIT, 0
 // Operating clock once the card is known to respond: OSC24M / 1 / 1 / 2 =
 // 12 MHz, divided by SMHC_CLKDIV 2 (a factor of 4) -> 3 MHz, on a 1-bit bus.
-// (The H3 driver reaches 24 MHz here; this driver deliberately stays slow, as
-// no sample-delay tuning for the faster modes is implemented.)
+// Deliberately slow: no sample-delay tuning for the faster modes is
+// implemented.
 #define SD_CLK_FAST		0x80000000, 2
 #endif
 
 #ifdef AWBM_PLATFORM_h616
-// BOARD-SPECIFIC (board.h): the card-detect switch of the SD slot. On the
-// OrangePi Zero2 it is PF6, active low, i.e. a low level means "card
-// inserted". Two things make this pin special on the H616: the Port F muxes
-// come up as 7 ("IO Disable", PF_CFG0 reset 0x07777777), so an unconfigured
-// pin is not readable at all, and the board has no external pull resistor, so
-// the internal pull-up has to be enabled. The writes below are idempotent
-// (fs.c's sd_cd_pin_init() does the same for its hot-plug polling).
+// BOARD-SPECIFIC (board.h): the card-detect switch of the SD slot, active low.
+// The Port F muxes come up as 7 ("IO Disable", PF_CFG0 reset 0x07777777), so
+// an unconfigured pin is not readable at all, and the board has no external
+// pull resistor, so the internal pull-up has to be enabled. The writes below
+// are idempotent (fs.c's sd_cd_pin_init() repeats them for its polling).
 static void sd_cd_pin_setup (void)
 {
 #if AWBM_BOARD_SDMMC_CD_ENABLED
@@ -684,27 +579,23 @@ void init_port(void) {
 	BUS_SOFT_RST0 |= BIT(8);	// de-assert reset
 #endif
 #ifdef AWBM_PLATFORM_h616
-	// SMHC_BGR_REG (CCU + 0x84c): bit0 = SMHC0_GATING (the AHB clock
-	// passes to the register file), bit16 = SMHC0_RST (1 = de-assert).
-	// The boot loader has already used the SD card, so both are set - do
-	// it again, the writes are idempotent, and touching the SMHC registers
-	// with the gate closed would stall the bus.
+	// SMHC_BGR_REG (CCU + 0x84c): bit0 = SMHC0_GATING (AHB clock to the
+	// register file), bit16 = SMHC0_RST (1 = de-assert). Touching the SMHC
+	// registers with the gate closed stalls the bus; the writes here are
+	// idempotent.
 	SMHC_BGR_REG |= BIT(0);
 	SMHC_BGR_REG |= BIT(16);
 	udelay(10);
-	// A new disk bring-up starts with a clean failure report: the code of
-	// SD_WAIT() is sticky and is the reason the SPL prints for a fatal.
+	// A new bring-up starts with a clean report: sd_wait_failed is sticky
+	// and is the SPL's fatal reason, and a busy indication observed by
+	// SD_WAIT_BUS_IDLE() latches for the whole session.
 	sd_wait_failed = 0;
-	// ... and with a clean bus-idle record: a busy indication observed here
-	// is latched for the whole session (SD_WAIT_BUS_IDLE), so a previous
-	// disk bring-up must not have left one behind.
 	sd_bus_stuck = 0;
 #endif
 #ifdef AWBM_PLATFORM_h616
-	// BOARD-SPECIFIC (board.h): the SD slot's pins. PF0..PF5 function 2 =
-	// SDC0_D1, D0, CLK, CMD, D3, D2; the 1-bit bus this driver runs
-	// only needs PF1 = D0, all six are muxed so that a 4-bit bus only
-	// needs the ACMD6 / sample-delay work (see SD_CLK_FAST).
+	// BOARD-SPECIFIC (board.h): the SD slot's pins, muxed to the SDC0
+	// function. The 1-bit bus this driver runs needs only D0; all six are
+	// muxed so that a 4-bit bus needs no pin work.
 	for (int i = AWBM_BOARD_SDMMC_FIRST_PIN; i <= AWBM_BOARD_SDMMC_LAST_PIN; ++i) {
 		set_pin_mode(AWBM_BOARD_SDMMC_PIN_PORT, i, AWBM_BOARD_SDMMC_PIN_MUX);
 		set_pin_pull(AWBM_BOARD_SDMMC_PIN_PORT, i, PIO_PULL_UP);
@@ -719,43 +610,29 @@ void init_port(void) {
 	}
 #endif
 
-// The SMHC module clock has to run BEFORE the controller reset, and that is
-// the one ordering constraint of the manual's init flow (5.3.4.1) this driver
-// used to violate: Step1 is "reset clock by writing 1 to
-// SMHC_BGR_REG[SMHCx_RST], open clock gating by writing 1 to
-// SMHC_BGR_REG[SMHCx_GATING]; select clock sources and set division factor by
-// configuring the SMHCx_CLK_REG (x=0,1,2) register", Step2 is "Configure
-// SMHC_CTRL to reset FIFO and controller". SMHC0_CLK_REG's own reset value is
-// 0, i.e. bit31 SCLK_GATING = "Clock is OFF" (manual 3.3.5.77), and that
-// SCLK is what the controller's logic - including the state that clears
-// SMHC_CTRL's self-clearing bits 2..0 - is clocked by. Writing SMHC_CTRL with
-// the module clock gated, or with the controller held in its hardware reset,
-// makes the bounded poll of that self-clear - in SD_FULL_RESET(), the
-// bring-up reset this file calls below - run out, which the
-// SPL reports as the reason word SD_STAGE_CTRL_RESET (0x...01) and stops.
-// Mainline's driver is in that order too: sunxi_mmc_enable() enables clk_ahb
-// and clk_mmc before its sunxi_mmc_reset_host() polls the very same bit, and
-// calls a reset that never completes "fatal err reset timeout".
+// The SMHC module clock has to run BEFORE the controller reset: the manual's
+// init flow (5.3.4.1) is Step1 "reset clock by writing 1 to
+// SMHC_BGR_REG[SMHCx_RST], open clock gating ...; select clock sources and
+// set division factor by configuring the SMHCx_CLK_REG", Step2 "Configure
+// SMHC_CTRL to reset FIFO and controller". SMHC0_CLK_REG resets to 0, i.e.
+// bit31 SCLK_GATING = "Clock is OFF" (manual 3.3.5.77), and that SCLK clocks
+// the logic that clears SMHC_CTRL's self-clearing bits 2..0 - writing
+// SMHC_CTRL with the module clock gated, or with the controller held in its
+// hardware reset, makes the bounded self-clear poll of SD_FULL_RESET() run
+// out (SPL reason word SD_STAGE_CTRL_RESET).
 #ifdef AWBM_PLATFORM_h616
 	// SCLK = OSC24M / M=15 / 2^N=2 / 2 (the mmc clock's fixed
-	// post-divider) = 400 kHz, the identification clock: the slowest state
-	// the card is ever driven in, so applying it here and re-applying it
-	// through sd_set_clock() below costs nothing. A full value, not a
-	// read-modify-write - the state the BROM left behind is not part of the
-	// contract, and this SPL's clock bring-up never touches SMHC0_CLK_REG.
-	// SMHC_CLKDIV is left at 0 (CCLK_ENB clear), so no clock reaches the
-	// card pins during the reset; sd_set_clock() is what turns it on, as
-	// manual 5.3.4.1 Step3 puts it.
+	// post-divider) = 400 kHz, the identification clock, written as a full
+	// value: the state the BROM left behind is not part of the contract.
+	// SMHC_CLKDIV stays 0 (CCLK_ENB clear), so no clock reaches the card
+	// pins during the reset; sd_set_clock() turns it on (5.3.4.1 Step3).
 	SDMMC_CLK_REG = SDMMC_CLK_INIT;
 	SUNXI_SD_CLKDIV(0) = 0;
 	// SMHC_HWRST 0x078: 1 = "Active mode", 0 = controller and card held in
 	// reset (manual 5.3.6.24). Its reset value is 1, but the chain in front
-	// of this image may have left it asserted - the BROM loaded this SPL
-	// through this very controller, and U-Boot's reset sequence and
-	// mainline's sunxi_mmc_hw_reset() both drive that line - and no soft
-	// reset completes while it is low. SD_FULL_RESET() pulses it
-	// afterwards, as the reference driver does; this is the half of that
-	// sequence which has to precede the poll.
+	// of this image (BROM, U-Boot, Linux all drive this controller) may
+	// have left it asserted, and no soft reset completes while it is low.
+	// SD_FULL_RESET() pulses it again below.
 	SUNXI_SD_HWRST(0) = 1;
 	udelay(10);
 	SUNXI_SD_HWRST(0) = 0;
@@ -770,23 +647,18 @@ void init_port(void) {
 	SUNXI_SD_CTYPE(0) = 0;		// bus width 1 bit
 #ifdef AWBM_PLATFORM_h616
 	// Response / data timeout counters (SMHC_TMOUT 0x08: bits31:8 DTO_LMT,
-	// bits7:0 RTO_LMT). The value this file used to write, 0xffffff40, IS
-	// the register's reset value (manual 5.3.6.3), i.e. it wrote nothing;
-	// both reference drivers use the full 0xffffffff, so that a data phase
-	// is never cut short while the FIFO is served one word per bus clock.
+	// bits7:0 RTO_LMT) at their maximum, so a data phase is never cut short
+	// while the FIFO is served one word per bus clock.
 	SUNXI_SD_TMOUT(0) = 0xffffffff;
-	// The controller bring-up the reference SPL driver runs before it
-	// talks to the card. The CTRL write above is not it: its bits 2..0
-	// self-clear, and the HWRST line and the FIFO read threshold are
-	// separate registers that stay at their reset state.
+	// The controller bring-up: the CTRL write above only self-clears its
+	// bits 2..0; the HWRST line and the FIFO read threshold are separate
+	// registers that stay at their reset state.
 	SD_FULL_RESET();
 #endif
 
-	// Step1's clock, in the position this file has always had it: that is
-	// where the H3 needs it (sd_change_clock() below reprograms the source
-	// to OSC24M with both dividers 1, so the H3 order is untouched). The
-	// H616 branch has already written this exact value above, where the
-	// controller reset needs it, so for it this write is idempotent.
+	// Step1's clock, in the position the H3 needs it (sd_change_clock()
+	// below); the H616 has had this exact value written above, so for it
+	// the write is idempotent.
 	SDMMC_CLK_REG = SDMMC_CLK_INIT;
 #ifdef AWBM_PLATFORM_h3
 	// sd_change_clock() reprograms the source to OSC24M with both
@@ -804,10 +676,9 @@ void sd_send_init(void)
 	debug("%s\n", __FUNCTION__);
 	SUNXI_SD_CTYPE(0) = 0;	// bus width 1
 #ifdef AWBM_PLATFORM_h616
-	// Clear the status a previous boot stage left behind: the BROM loaded
-	// this SPL through this very controller, and RINTSTS CC is a "this
-	// command completed" bit, so a stale one would make the wait below
-	// return before the init sequence has run.
+	// RINTSTS CC is a "this command completed" bit, so the stale one the
+	// BROM (which loaded this SPL through this controller) leaves behind
+	// would make the wait below return before the init sequence has run.
 	SUNXI_SD_RINTSTS(0) = 0xffffffff;
 #endif
 	SUNXI_SD_CMDARG(0) = 0;
@@ -865,40 +736,28 @@ BYTE send_cmd_data (		/* Returns command response (bit7==1:Send failed)*/
 	BYTE n;
 	debug("%s cmd %d arg %08X buf 0x%08x bytes %d\n", __FUNCTION__, cmd, arg, buf, bytes);
 
-	// The one controller state this driver's original code gated a command
-	// on: "the data line of the previous transfer has finished". The H3
-	// build keeps its open-ended loop over both STATUS busy bits and a
-	// result that is always "fine" (SD_BUS_IDLE_OK() folds to 1), so the
-	// H3 code text is unchanged. The H616 build OBSERVES SMHC_STATUS bit 9
-	// with a short bound, records what it saw and loads the command
-	// anyway - SD_WAIT_BUS_IDLE() above says why no reference driver of
-	// this IP treats that bit as authoritative at command time, and why
-	// sd_set_clock() masks DAT0 while it changes the clock.
+	// "The data line of the previous transfer has finished": the bus-idle
+	// state a command is gated on. The H3 keeps its open-ended loop over
+	// both STATUS busy bits (SD_BUS_IDLE_OK() folds to 1); the H616 build
+	// OBSERVES bit 9 with a short bound and loads the command anyway, see
+	// SD_WAIT_BUS_IDLE().
 	SD_WAIT_BUS_IDLE();
 	if (!SD_BUS_IDLE_OK()) {
-		// The indication never cleared, and that is a fact to report,
-		// not a reason to stop: the command goes out, and a card that
-		// really is mid-busy answers that with a response timeout
-		// (stage 5 plus the RINTSTS response-timeout bit), which is the
-		// truth. The register's own reading is the SPL's SD_REG_STATUS
-		// line of the fatal report.
+		// Recorded, not fatal: a card that really is mid-busy answers
+		// the command with a response timeout, which the CC wait
+		// reports. The register reading is the SPL's SD_REG_STATUS line.
 		debug("%s: bus busy at cmd %d, status %08X\n",
 		      __FUNCTION__, cmd, SD_BUS_STATUS());
 	}
 
 	int is_write = cmd == CMD24 || cmd == CMD25;
 #ifdef AWBM_PLATFORM_h616
-	// The commands whose response is the 136-bit R2 format (CID, CSD,
-	// SD_STATUS) need SMHC_CMD bit7. Without it the controller answers a
-	// 136-bit reply through its 48-bit response window with a CRC/timeout
-	// error, and CMD2 is on the boot path: the identification sequence ends
-	// CMD2 - CMD3 - CMD7, so a broken response there is the driver giving
-	// up. All three reference drivers of this IP set the bit for a 2-type
-	// response (u-boot SUNXI_MMC_CMD_RESP_LENGTH, mainline
-	// SDXC_CMD_RESPONSE_LONG, lib-h3's 0x180 form). Computed from the
-	// command as passed in: ACMD13 is 0x80+13, and after the ACMD bit is
-	// stripped below it would be indistinguishable from CMD13 (SEND_STATUS,
-	// an R1 response, which must NOT get the long-response bit).
+	// The 136-bit R2 responses (CID, CSD, SD_STATUS) need SMHC_CMD bit7;
+	// without it the controller answers a 136-bit reply through its 48-bit
+	// response window with a CRC/timeout error, and CMD2 is on the boot
+	// path. Computed from the command as passed in: ACMD13 is 0x80+13 and
+	// once the ACMD bit is stripped below it is indistinguishable from
+	// CMD13 (SEND_STATUS, an R1 response, which must NOT get the bit).
 	int is_r2 = cmd == CMD2 || cmd == CMD9 || cmd == CMD10 || cmd == ACMD13;
 #endif
 
@@ -972,10 +831,9 @@ BYTE send_cmd_data (		/* Returns command response (bit7==1:Send failed)*/
 		}
 	}
 
-	// The FIFO reset at the end of every command is not free: on H616 it is
-	// SMHC_CTRL bit1, whose self-clear is polled (bounded), and the card
-	// clock survives it - unlike the full controller reset, which belongs
-	// to the error path alone and is followed by sd_error_reset()'s clock.
+	// End of command: the FIFO reset only (its self-clear is polled,
+	// bounded); the card clock survives it, unlike the full reset of the
+	// error path.
 	SUNXI_SD_RINTSTS(0) = 0xffffffff;
 	SD_SOFT_RESET();	// reset FIFO
 	debug("resp0 %08X\n", SUNXI_SD_RESP0(0));
@@ -1013,10 +871,9 @@ DSTATUS mmc_disk_status (
 	if (pdrv) return STA_NOINIT;
 
 #ifdef AWBM_PLATFORM_h616
-	// BOARD-SPECIFIC (board.h): the slot's card-detect switch answers in
-	// one pin read, so an empty slot is reported without running CMD13
-	// below - that command times out (and re-runs the controller's
-	// timeout counters) on every poll of a board with no card.
+	// BOARD-SPECIFIC (board.h): the card-detect switch answers in one pin
+	// read, so an empty slot is reported without the CMD13 below, which
+	// times out on every poll of a board with no card.
 	if (!sd_card_present()) {
 		Stat = STA_NOINIT;
 		return Stat;
@@ -1106,14 +963,11 @@ DSTATUS mmc_disk_initialize (
 #ifdef AWBM_PLATFORM_h616
 	if (ty) {
 		// The identification commands ran at 400 kHz; the card is
-		// alive, so switch to the operating clock (3 MHz - see
-		// SD_CLK_FAST: the mmc clock's fixed /2 post-divider is part of
-		// that number).
+		// alive, so switch to the operating clock (3 MHz).
 		// The 1-bit bus (SMHC_CTYPE = 0) is kept on purpose: ACMD6
 		// (4-bit mode), the SD high-speed mode and the SDR/DDR modes of
-		// the H616 SMHC need sample-delay tuning (SMHC_SAMP_DL
-		// 0x144, SMHC_NTSR 0x5c), which this driver does not
-		// implement.
+		// the H616 SMHC need sample-delay tuning (SMHC_SAMP_DL 0x144,
+		// SMHC_NTSR 0x5c), which this driver does not implement.
 		sd_set_clock(SD_CLK_FAST);
 	}
 #endif

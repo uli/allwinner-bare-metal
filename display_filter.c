@@ -871,6 +871,7 @@ void display_scaler_set_coeff(uint32_t hstep, int sub)
 	int offset, i;
 
 	// XXX: I don't see that making a difference...
+	// Only the chroma tables depend on sub; luma always uses the lan* tables.
 	if (sub) {
 		ch_left = lan3coefftab32_left;
 		ch_right = lan3coefftab32_right;

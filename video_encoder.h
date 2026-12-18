@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2023 Ulrich Hecht
 
-// Interface to H.264 encoder process on the Linux side.
-//
-// The Linux side is h264enc/, and the shared buffer this header describes
-// lived at VIDEO_ENCODER_PORT_ADDR, an address that only existed for the
-// Jailhouse cell configuration (hypervisor on the bare-metal side, Linux root
-// cell on the other). That configuration - and with it the macro, the build
-// rules for h264enc/ and the "map the comms area" hand-over - is gone; this
-// header is kept as the interface h264enc/ sources include.
+// Interface shared with the Linux-side H.264 encoder (h264enc/). The
+// VIDEO_ENCODER_PORT_ADDR the pointer below uses is not defined in this tree
+// any more, so the header is the struct definition only.
 
 #include "fixed_addr.h"
 

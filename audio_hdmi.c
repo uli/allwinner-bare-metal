@@ -7,35 +7,30 @@
 #include <stdio.h>
 
 // The flag of audio.h: set once this platform's HDMI audio stream is up.
-// The H616 stream (audio hub I2S1 -> HDMI_TX audio sampler) is brought up by
-// audio_hdmi_init() below, which sets the flag; the H3 feeds the HDMI
-// transmitter from its I2S2 controller, which audio_start() enables, so there
-// the definition is all this file provides.
+// audio_hdmi_init() below sets it on the H616; on the H3 the stream comes from
+// the I2S2 controller, so this definition is all this file provides there.
 int audio_hdmi_enabled;
 
 #ifdef AWBM_PLATFORM_h616
 
 // Audio hub (AHUB, 0x05097000) bring-up for the HDMI audio stream, following
-// manual 8.1.4.1 (PLL_AUDIO), 8.1.4.2 (TXDIF/RXDIF initialization) and
-// 8.1.4.3 (I2S initialization) plus 8.1.7.3..8.1.7.9 (APBIF TXn) and
-// 8.1.7.18..8.1.7.26 (I2Sn):
+// the TXDIF/RXDIF and I2S initialization sequences of manual 8.1.4.2 and
+// 8.1.4.3:
 //   CPU -> APBIF_TXDIF0 TX FIFO -> I2S1 (RXDIF -> transmitter) -> HDMI_TX
-// The "(HDMI)" annotation of bit 26 in I2Sn_RXDIF_CONT ("I2S1_TXDIF(HDMI)")
-// identifies I2S1 as the interface that is wired to the HDMI transmitter.
+// I2S1 is the interface wired to the HDMI transmitter (manual:
+// "I2S1_TXDIF(HDMI)" in I2Sn_RXDIF_CONT bit 26).
 //
-// Format: 48 kHz stereo, 16 bit samples in 32 bit slots (the standard I2S
-// alignment), so the bit clock is 64 * 48 kHz = 3.072 MHz = PLL_AUDIO/8 -
-// which is also what HDMI_AUD_INPUTCLKFS = 64FS expects in the HDMI
-// transmitter. The analog codec is not involved (its HUB_EN stays 0).
+// Format: 48 kHz stereo, 16 bit samples in 32 bit slots, so the bit clock is
+// 64 * 48 kHz = 3.072 MHz = PLL_AUDIO/8, which is what the HDMI sampler's
+// HDMI_AUD_INPUTCLKFS = 64FS expects. The analog codec is not involved (its
+// HUB_EN stays 0).
 static void h616_ahub_i2s_init(void)
 {
-	// (1) PLL_AUDIO (24.576 MHz = 512 * 48 kHz, manual 8.1.4.1).
 	audio_pll_init();
 
-	// (2) Module clock and bus reset (manual 3.3.5.98/3.3.5.99): switch
-	// everything off and assert the reset first, then let the clock
-	// (source 00 = PLL_AUDIO(1X), FACTOR_N = 00 -> /1) and the bus clock
-	// through and de-assert the reset.
+	// Module clock and bus reset: switch everything off and assert the reset
+	// first, then let the clock (PLL_AUDIO(1X) / 1) and the bus clock through
+	// and de-assert the reset.
 	AUDIO_HUB_CLK_REG = 0;
 	AUDIO_HUB_BGR_REG = 0;
 	udelay(10);
@@ -43,26 +38,22 @@ static void h616_ahub_i2s_init(void)
 	AUDIO_HUB_BGR_REG = BIT(16) | BIT(0);	// RST de-asserted, gating on
 	udelay(10);
 
-	// Ungate and release the reset of the two clients of this stream
-	// (manual 8.1.4.2: "reset and open the gating clock of the TXDIFn by
-	// writing 1 to AHUB Reset[31:29] and AHUB Gating[31:29]"; the I2S
-	// clients are AHUB_RST/GAT bit 22 for I2S1).
+	// Ungate and release the reset of the two clients of this stream,
+	// APBIF_TXDIF0 and I2S1 (manual 8.1.4.2).
 	AHUB_RST |= AHUB_CLIENT_APBIF_TXDIF0 | AHUB_CLIENT_I2S1;
 	AHUB_GAT |= AHUB_CLIENT_APBIF_TXDIF0 | AHUB_CLIENT_I2S1;
 	udelay(10);
 
-	// (3a) APBIF_TXDIF0: 16 bit samples (WS = 011), two channels
-	// (CHAN_NUM = 1). START is set later, in audio_ahub_start().
-	// TXFIFO_CTRL: trigger level at the reset value (0x20 words of the
-	// 128 word FIFO) and TXnIM = 0, i.e. "valid data at the MSB of the
-	// TXFIFO register" -> audio_queue_samples() writes the 16 bit sample
-	// into bits 31:16 of the FIFO word.
+	// APBIF_TXDIF0: 16 bit samples (WS = 011), two channels. START is set
+	// later, in audio_ahub_start(). TXFIFO_CTRL: the trigger level stays at
+	// its reset value (0x20 of the 128 word FIFO) and TXnIM = 0, so the
+	// 16-bit sample goes into bits 31:16 of the FIFO word.
 	AHUB_APBIF_TX_CTRL(0) = AHUB_APBIF_TX_CTRL_WS(3) |
 				AHUB_APBIF_TX_CTRL_CHAN(1);
 	AHUB_APBIF_TXFIFO_CTRL(0) = AHUB_APBIF_TXFIFO_CTRL_TL(0x20);
 
-	// (3b) I2S1 (manual 8.1.4.3: "Globe and TX/RX Disable" first, then
-	// the contact/format setup, then the enables).
+	// I2S1 (manual 8.1.4.3): disable everything, set up the format, then
+	// enable.
 	AHUB_I2S_CTRL(1) = 0;
 	// Data source of the I2S1 transmit path: APBIF_TXDIF0.
 	AHUB_I2S_RXDIF_CONT(1) = AHUB_I2S_RXDIF_TXDIF0;
@@ -75,15 +66,13 @@ static void h616_ahub_i2s_init(void)
 			   AHUB_I2S_FMT0_SR(3) | AHUB_I2S_FMT0_SW(7);
 	// Sign-extend the 16 bit sample at the MSB of the 32 bit slot.
 	AHUB_I2S_FMT1(1) = AHUB_I2S_FMT1_SEXT(1);
-	// BCLK = PLL_AUDIO/8 = 3.072 MHz = 64 * 48 kHz (BCLKDIV 0101), MCLK =
-	// PLL_AUDIO/1 (not routed out, MCLKO_EN stays off: the HDMI sampler
-	// derives its audio clock from BCLK/LRCK and the CTS clock).
+	// BCLK = PLL_AUDIO / 8 = 3.072 MHz = 64 * 48 kHz. MCLK is not routed out:
+	// the HDMI sampler derives its audio clock from BCLK/LRCK.
 	AHUB_I2S_CLKD(1) = AHUB_I2S_CLKD_BCLKDIV(5) | AHUB_I2S_CLKD_MCLKDIV(1);
-	// SDOUT0: 2 slots (SLOT_NUM = 1 means two), slots 0 and 1 enabled
-	// (SLOT_EN defaults to 0, i.e. *no* slot enabled -> no data on the
-	// line!), data offset 1 BCLK from LRCK = the I2S standard. The channel
-	// mapping registers (SDOUTmCHMAP, reset 0x76543210) already map slot 0
-	// -> channel 0 (L) and slot 1 -> channel 1 (R).
+	// SDOUT0: two slots (SLOT_NUM = 1 means two), slots 0 and 1 enabled --
+	// SLOT_EN resets to *no* slot enabled, i.e. no data on the line. Data
+	// offset 1 BCLK from LRCK = the I2S standard. SDOUTmCHMAP (reset
+	// 0x76543210) already maps slot 0 -> L and slot 1 -> R.
 	AHUB_I2S_SDOUT0_SLOTCTR(1) = AHUB_I2S_SDOUT_OFFSET(1) |
 				     AHUB_I2S_SDOUT_SLOT_NUM(1) |
 				     AHUB_I2S_SDOUT_SLOT_EN(0x3);
@@ -169,16 +158,14 @@ void audio_hdmi_init(void)
 	// (h616_hdmi_init() enabled all clock domains, so read-modify-write).
 	HDMI_MC_CLKDIS |= HDMI_MC_CLKDIS_AUDCLK_DISABLE;
 
-	// Frame composer audio infoframe fields, and the sampler format: I2S
-	// mode with 16 bit samples (matching the AHUB setup above), N = 6144
-	// for 48 kHz, and the 64FS input clock.
-	// CTS: CTS3 = 0 leaves CTS_MANUAL = 0, so the hardware measures the
-	// CTS clock (the TMDS character clock, 148.5 MHz here) against the
-	// audio clock; with N = 6144 that yields CTS = 148500, the CEA-861
-	// value for 48 kHz at 148.5 MHz. Programming it by hand would need
-	// HDMI_AUD_CTS1 = 0x74, HDMI_AUD_CTS2 = 0x44, HDMI_AUD_CTS3 = 0x22
-	// (CTS[19:16] = 2, N_SHIFT = 1 for 64FS) plus CTS_MANUAL (0x10) in
-	// CTS3.
+	// Frame composer audio infoframe fields and the sampler format: I2S mode,
+	// 16 bit samples (matching the AHUB setup), N = 6144 for 48 kHz, 64FS
+	// input clock.
+	// CTS: with CTS_MANUAL = 0 the hardware measures the TMDS character clock
+	// (148.5 MHz here) against the audio clock, which with N = 6144 yields
+	// CTS = 148500, the CEA-861 value for 48 kHz at 148.5 MHz. Writing it by
+	// hand would need CTS1 = 0x74, CTS2 = 0x44, CTS3 = 0x22 (CTS[19:16] = 2)
+	// plus CTS_MANUAL (0x10) in CTS3.
 	HDMI_FC_AUDSCONF = 0xF0;
 	HDMI_FC_AUDSV = 0xEE;
 	HDMI_FC_AUDSU = 0x00;

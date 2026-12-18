@@ -28,8 +28,7 @@
 // (H616_User_Manual_V1.0_cleaned.txt), and the H616's EMAC1 pads on Port A
 // are bonded out while the EMAC0 pads on Port I are not.
 //
-// Sources of every value in this file - the board has no documentation of its
-// own beyond these:
+// Sources of every value in this file:
 //   linux-6.1.55/arch/arm64/boot/dts/allwinner/sun50i-h313-x96q.dts, with the
 //     sun50i-h616.dtsi it includes: the pin groups, the PHY, the LEDs, the
 //     regulators, the PMIC, the display pipeline
@@ -39,15 +38,12 @@
 //   the &cpu_opp_table override of the dts, which carries the comment
 //     "adjust opp table for the h313 a bit so that it still runs stable"
 //
-// Not supported by this framework, and therefore not described here: the
-// WiFi module on mmc1 (XR819/BCM4329, PG18 = WL_REG_ON, PG15 = WL_HOSTWAKE),
-// the eMMC on mmc2 (8 bit, Port C), the AXP305 PMIC on r_rsb (address 0x745),
-// the GPU (mali-supply = reg_dcdcc), i2c3, and the IR receiver (the dts
-// enables &ir with rc-beelink-gs1, this framework has no H616 IR driver).
-//
-// Sibling boards of this family: sun50i-h313-x96-q-lpddr3.dts (the same box
-// with LPDDR3, so its own DRAM parameters) and TV boxes with the EMAC0 pads
-// of Port I wired. Each of them is one board file with its own knobs.
+// Not supported by this framework, so not described: the WiFi module on mmc1
+// (XR819/BCM4329, PG18 = WL_REG_ON, PG15 = WL_HOSTWAKE), the eMMC on mmc2
+// (8 bit, Port C), the AXP305 PMIC on r_rsb (address 0x745), the GPU
+// (mali-supply = reg_dcdcc), i2c3 and the IR receiver (the dts enables &ir
+// with rc-beelink-gs1, no H616 IR driver here). The LPDDR3 sibling of this
+// box (sun50i-h313-x96-q-lpddr3.dts) is a board file of its own.
 // ---------------------------------------------------------------------------
 
 #ifndef __BOARD_X96Q_H__
@@ -199,16 +195,14 @@
 // Manual 3.5.4.2, EMAC_EPHY_CLK_REG0 bits 4/3; reset value 0.
 #define AWBM_BOARD_EMAC_INVERT_TX_CLOCK 0
 #define AWBM_BOARD_EMAC_INVERT_RX_CLOCK 0
-// Not the SoC's "internal" 100 MBit PHY (which on the H6 is the co-packaged
-// AC200): this board's PHY is an external chip on EMAC1's pads.
+// Not the SoC's "internal" 100 MBit PHY: this board's PHY is an external
+// chip on EMAC1's pads.
 #define AWBM_BOARD_EMAC_USE_INTERNAL_PHY 0
 // SYS_CFG bit 27 XMII_SEL: 0 = the SoC's internal SMI/MII routing, which is
 // what mainline leaves it at for both instances.
 #define AWBM_BOARD_EMAC_XMII_EXTERNAL 0
-// No MAC address is programmed into this board family's SID, so the driver
-// derives a locally administered address from the SoC id. Set these six
-// bytes to give the board an address of its own (even first byte = unicast,
-// stored big-endian, mac[0] first).
+// No MAC address in this board family's SID, so -1 keeps the address the
+// driver derives from the SoC id; six bytes would give the board one.
 #define AWBM_BOARD_EMAC_FORCE_MAC0 (-1)
 #define AWBM_BOARD_EMAC_FORCE_MAC1 (-1)
 #define AWBM_BOARD_EMAC_FORCE_MAC2 (-1)
@@ -224,18 +218,12 @@
 
 // ---------------------------------------------------------------------------
 // 5. USB host ports
-//    dts: reg_vcc5v = "board wide 5V supply directly from the USB-C socket",
-//    reg_usb1_vbus = a fixed 5V regulator whose enabling gpio (PC16) is
-//    commented out, with &usbphy getting usb1_vbus-supply = <&reg_usb1_vbus>;
-//    &ehci0..3 and &ohci0..3 are "okay", &usb2/_3 are "peripheral" without a
-//    connector (usb2_id = PG12 is the pin the H616 dtsi names for
-//    controller 2).
-//    So: host ports, and VBUS is not switched by the SoC at all - the
-//    reference board's switch on PC16 is exactly the pin this board does not
-//    have wired, so AWBM_BOARD_USB_VBUS_ENABLED is 0 and the pin knobs
-//    below document the wiring that a board with a switch would need.
-//    The framework drives host controllers only, so the USB-C socket
-//    (dr_mode = "peripheral") stays unused.
+//    dts: reg_usb1_vbus is a fixed 5 V regulator whose enabling gpio (PC16)
+//    is commented out, and it feeds &usbphy's usb1_vbus-supply: VBUS is not
+//    switched by the SoC at all, so AWBM_BOARD_USB_VBUS_ENABLED is 0 and the
+//    pin knobs below document what a board with a switch would need.
+//    &ehci0..3 and &ohci0..3 are "okay", so the host ports are 1..3; the
+//    USB-C socket (dr_mode = "peripheral") is not driven here.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_USB_HOST_PORTS 3  // ports 1..3 (OHCI/EHCI controllers)
 #define AWBM_BOARD_USB_VBUS_ENABLED 0
@@ -286,15 +274,14 @@
 // ---------------------------------------------------------------------------
 // 7. Where the application is loaded
 //    DRAM is at 0x40000000 on this SoC family as well, and the load address
-//    is that DRAM base (the framework-wide one: the ". =" of linker_h616.ld,
-//    AWBM_BASE_ADDR in fixed_addr.h and configure.sh's AWBM_LOAD_ADDR have to
-//    agree with AWBM_BOARD_LOAD_ADDR; the shim address likewise, 3.2).
-//    AWBM_BOARD_DRAM_SIZE_MIN deliberately stays at the 512 MB of the
-//    reference board: an X96Q is built with 1 GB DDR3, the H313 is sold with
-//    up to 4 GB, the sibling dts of the family has LPDDR3, and h616_spl.c
-//    turns a probe result below this floor into a fatal error - a low floor
-//    keeps every variant of the family bootable, the SPL detects the real
-//    size.
+//    is that DRAM base; it has to agree with the ". =" of linker_h616.ld,
+//    AWBM_BASE_ADDR in fixed_addr.h and configure.sh's AWBM_LOAD_ADDR, as
+//    does the shim address.
+//    AWBM_BOARD_DRAM_SIZE_MIN deliberately stays at the 512 MB floor: an
+//    X96Q is built with 1 GB DDR3, the H313 is sold with up to 4 GB, the
+//    sibling dts of the family has LPDDR3, and h616_spl.c turns a probe
+//    result below this floor into a fatal error - a low floor keeps every
+//    variant bootable (the SPL detects the real size itself, section 7c).
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_DRAM_BASE 0x40000000
 #define AWBM_BOARD_DRAM_SIZE_MIN 0x20000000
@@ -317,17 +304,16 @@
   (AWBM_BOARD_SPL_LOAD_ADDR + AWBM_BOARD_SPL_SRAM_SIZE)
 // sizeof(struct boot_file_head) of u-boot/include/sunxi_image.h.
 #define AWBM_BOARD_SPL_HEAD_SIZE 0x60
-// The sector the BROM reads the head from (8 KiB), and the slot of the
-// application image (40 KiB) - the same layout the H3 image uses.
+// Sector the BROM reads the head from (8 KiB), and slot of the application
+// image (40 KiB).
 #define AWBM_BOARD_SPL_SD_SECTOR 16
 #define AWBM_BOARD_APP_SD_BYTE 0xa000
 #define AWBM_BOARD_APP_SD_SECTOR (AWBM_BOARD_APP_SD_BYTE / 512)
 // dram_size of the vendor head, in MiB: 1 GB, what an X96Q is built with.
 // Not read by this SoC's BROM; the SPL detects the real size itself.
 #define AWBM_BOARD_SPL_DRAM_SIZE_MIB 1024
-// The frequency the SPL runs at (u-boot's clock_init_safe() ->
-// clock_set_pll1(408000000), the value every H616 board uses; PLL_CPUX is a
-// multiple of the 24 MHz oscillator).
+// Frequency the SPL runs at: u-boot's clock_init_safe() ->
+// clock_set_pll1(408000000), the value every H616 board uses.
 #define AWBM_BOARD_SPL_CPU_FREQ_MHZ 408
 // The frequency the SPL switches to before it enters the application, and
 // therefore the frequency the application runs at. It is also the ceiling
@@ -353,13 +339,12 @@
 // ---------------------------------------------------------------------------
 // 7c. The DDR3 parameters of the SPL's DRAM bring-up (h616_dram.h, which
 //     includes board.h and therefore this file, documents them as board
-//     settings).
-//     u-boot's x96q_defconfig, with CONFIG_SUNXI_DRAM_H616_DDR3_1333: the
-//     same DDR3-1333 timing class as the reference board, at a lower clock
-//     (600 MHz, not 720) and with the bit-delay, ODT and training values of
-//     this board's DRAM wiring. The H313 of an X96Q is a 1 GB DDR3 part.
-//     AWBM_H616_DRAM_ODT_EN and AWBM_H616_DRAM_MAX_SIZE stay at the defaults
-//     of h616_dram.h (the defconfig sets no CONFIG_DRAM_ODT_EN either).
+//     settings). u-boot's x96q_defconfig, with CONFIG_SUNXI_DRAM_H616_DDR3_1333:
+//     the same DDR3-1333 timing class as the reference board, at a lower clock
+//     (600 MHz) and with the bit-delay, ODT and training words of this board's
+//     DRAM wiring. AWBM_H616_DRAM_ODT_EN and AWBM_H616_DRAM_MAX_SIZE stay at
+//     the defaults of h616_dram.h - the defconfig sets no CONFIG_DRAM_ODT_EN
+//     either.
 // ---------------------------------------------------------------------------
 #define AWBM_H616_DRAM_CLK 600  // DRAM clock in MHz (PLL5 = 2x this)
 #define AWBM_H616_DRAM_DX_ODT 0x03030303

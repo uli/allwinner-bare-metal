@@ -1,13 +1,11 @@
-// Fixed addresses that we want to keep consistent
+// Fixed addresses; keep them in sync with the linker scripts, configure.sh
+// and aarch64_shim.S.
 
 #ifdef AWBM_PLATFORM_h616
 
-// start of application memory: the DRAM base, the same value H3 uses. The old
-// 0x49000000 was only chosen to keep the app out of Jailhouse's reserved
-// range; Jailhouse support is gone, so the app sits at the DRAM base now.
-// The application is loaded by the SD-card SPL or by u-boot and in the latter
-// case entered through the AArch64 -> AArch32 shim (aarch64_shim.S), which
-// jumps to 0x40000000.
+// Start of application memory: the DRAM base. The SPL loads the app here,
+// and from u-boot it is entered through the AArch64 -> AArch32 shim, which
+// hard-codes the same address (AWBM_APP_BASE in aarch64_shim.S).
 #define AWBM_BASE_ADDR		0x40000000
 
 // Initial stack in SRAM A1 (32K, 0x00020000-0x00027fff); 0x00000000-0x0000ffff

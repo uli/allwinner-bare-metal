@@ -2,11 +2,11 @@
  * h616_spl_sys.c, h616_dram.c, ports.c, fatfs/mmc_sunxi.c).
  *
  * The SPL is the image the vendor BROM loads into SRAM A1 and executes in
- * AArch32 at EL3, so it is linked at the base of SRAM A1 - the address the
- * BROM uses, and AWBM_BOARD_SPL_LOAD_ADDR of the board file's section 7b.
- * The two have to stay in sync: the head of h616_spl_head.S must sit at the
- * very start of the image, and the stack top the head loads
- * (AWBM_BOARD_SPL_STACK_TOP = base + 32 KiB) must be above the image.
+ * AArch32 at EL3, so it is linked at the base of SRAM A1, which is
+ * AWBM_BOARD_SPL_LOAD_ADDR of the board file. The two have to stay in sync:
+ * the head of h616_spl_head.S must sit at the very start of the image, and
+ * the stack top the head loads (AWBM_BOARD_SPL_STACK_TOP = base + 32 KiB)
+ * must be above the image.
  *
  * 32 KiB is the whole room there is, so nothing may end up in a section that
  * is not emitted below, and .bss stays in SRAM (DRAM does not exist when the
@@ -39,9 +39,7 @@ SECTIONS
     /* NOLOAD: the .bin the BROM loads contains no data for this section, so
      * SRAM A1 holds whatever the BROM left behind when the SPL starts. The
      * entry code of h616_spl_head.S zeroes the range between the two symbols
-     * before any C code runs - the CLEAR_BSS macro of u-boot's SPL (arch/arm/
-     * lib/crt0.S: "Set up final environment ... BSS (initialized to 0)") and
-     * the framework's init_bss() do the same for their stages. */
+     * before any C code runs. */
     __bss_start = .;
     *(.bss)
     *(.bss.*)

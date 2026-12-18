@@ -1,8 +1,8 @@
 // H616 EMAC network driver.
 //
-// The H616 has an EMAC block (Allwinner H616 User Manual V1.0, chapter 6)
-// that is driven through a descriptor ring, plus a "SYS_CFG" syscon register
-// that selects how the MAC is wired to a PHY. This driver supports
+// The H616 EMAC (Allwinner H616 User Manual V1.0, chapter 6) is driven
+// through a descriptor ring; a "SYS_CFG" syscon register selects how the MAC
+// is wired to a PHY. Supported:
 //
 //  - EMAC0 + an external PHY behind the RGMII interface (the pads are on
 //    Port I, function select 2, PI0..PI16 - the OrangePi Zero2),
@@ -12,17 +12,15 @@
 //    non-programmable (there is no MDIO access to it) and has no pads.
 //
 // The instance, its pads and the interface are board data (board.h), so the
-// MDIO scan only ever runs on the bus the board wires up. The fallback to the
-// internal PHY (AWBM_BOARD_EMAC_USE_INTERNAL_PHY, off by default) is the only
-// run-time decision left: the syscon register is programmed for an external
-// PHY, the MDIO bus is scanned, and if no PHY answers, EMAC1 and the internal
-// PHY are used.
+// MDIO scan only ever runs on the bus the board wires up.
+// AWBM_BOARD_EMAC_USE_INTERNAL_PHY makes the driver fall back to EMAC1 and
+// the internal PHY when no PHY answers on MDIO.
 //
-// This driver is written for a polling loop, i.e. interrupts are not used.
+// This driver is written for a polling loop: interrupts are not used.
 //
-// The H616 EMAC is clocked from the AHB bus clock (manual 6.1); the 25 MHz
-// reference for an external PHY is produced by the CCU's EPHY_25M clock
-// (PLL_PERI0(1X) / 24, with PLL_PERI0 = 24 MHz from the oscillator).
+// The EMAC block is clocked from the AHB bus clock (manual 6.1); the 25 MHz
+// reference for an external PHY is the CCU's EPHY_25M clock (PLL_PERI0(1X)
+// / 24, PLL_PERI0 = 24 MHz from the oscillator).
 
 #include <assert.h>
 #include <stdbool.h>
@@ -61,14 +59,11 @@
 #define EMAC_BUFSZ 2048
 #define EMAC_MAX_FRAME 2048
 
-// BOARD-SPECIFIC (board.h). The delay chains of the MAC, in 100 ps taps: the
-// OrangePi Zero2's board data asks for 700 ps of TX delay (7 taps, the field
-// is 3 bits wide) and 3100 ps of RX delay (31 taps, 5 bits), which is what
-// its dts's allwinner,tx-delay-ps / rx-delay-ps say. The driver writes these
-// fields for every interface, as mainline's sun8i_dwmac_set_syscon() does -
-// on an RMII link (the X96Q, 700 / 3100 ps in its dts too) they are far
-// below the resolution that matters at 25 MHz, and on an MII link a board
-// leaves them at 0.
+// BOARD-SPECIFIC (board.h). The delay chains of the MAC, in 100 ps taps; the
+// TX field is 3 bits wide and the RX field 5, and the values come from the
+// board's tx-delay-ps / rx-delay-ps data. They are written for every
+// interface: at 25 MHz (RMII) they are below the resolution that matters, and
+// on an MII link a board leaves them at 0.
 #define EMAC_RGMII_TX_DELAY_TAPS AWBM_BOARD_EMAC_TX_DELAY_TAPS
 #define EMAC_RGMII_RX_DELAY_TAPS AWBM_BOARD_EMAC_RX_DELAY_TAPS
 #if EMAC_RGMII_TX_DELAY_TAPS > EMAC_ETXDC_MAX
@@ -123,10 +118,9 @@
 #define EMAC_PHY_DELAY_TX 0
 #define EMAC_PHY_DELAY_RX 1
 #else
-// "rmii" and "mii" have no RGMII delay cells at either end - a 100 MBit PHY
-// behind an RMII bus has no such vendor registers at all - so both cells
-// stay off. An AWBM_BOARD_EMAC_PHY_MODE that is not one of the listed
-// values is already a hard error in the check above.
+// "rmii" and "mii" have no RGMII delay cells at either end (a 100 MBit PHY
+// behind an RMII bus has no such registers at all), so both cells stay off.
+// A PHY mode that is not one of the listed values is a hard error above.
 #define EMAC_PHY_DELAY_TX 0
 #define EMAC_PHY_DELAY_RX 0
 #endif
@@ -139,12 +133,9 @@
 #define EMAC_REF_IS_24MHZ AWBM_BOARD_EMAC_REF_IS_24MHZ
 #define EMAC_XMII_EXTERNAL AWBM_BOARD_EMAC_XMII_EXTERNAL
 #define EMAC_PHY_DELAY_REGS AWBM_BOARD_EMAC_PHY_DELAY_REGS
-// EMAC instance (board.h): 0 = the pads on Port I (the Zero2's RGMII), 1 =
-// the pads on Port A (the X96Q's RMII, and the H6's AC200 link). The instance
-// also picks the SYS_CFG register that carries its interface settings:
-// mainline's emac0 / emac1 nodes pass "syscon = <&syscon>" and
-// "syscon = <&syscon 1>", and dwmac-sun8i.c adds index * 4 to the base offset
-// 0x30, which is where EMAC1's register is.
+// EMAC instance (board.h): 0 = the pads on Port I, 1 = the pads on Port A.
+// The instance also picks the SYS_CFG register that carries its interface
+// settings: index * 4 past the base offset 0x30.
 #define EMAC_INSTANCE AWBM_BOARD_EMAC_INSTANCE
 #if EMAC_INSTANCE == 1
 #define EMAC_SYSCON_REG EMAC_EPHY_CLK_REG1
@@ -393,8 +384,8 @@ static int mdio_write(int addr, int reg, uint16_t value)
 // 0x1f) to select a page, access the extended register of that page directly,
 // then write the old page back. Only page, register and bits differ between
 // the PHY families, and board.h selects them:
-//   RTL8211F / RTL8211FS (the OrangePi Zero2's PHY): page 0xd08, extended
-//     register 0x11 bit 8 = TX, extended register 0x15 bit 3 = RX,
+//   RTL8211F / RTL8211FS: page 0xd08, extended register 0x11 bit 8 = TX,
+//     extended register 0x15 bit 3 = RX,
 //   RTL8211E: page 0xd20, extended register 0x1e, bits 11 (RX) and 10 (TX),
 //     "11" = 2 ns on both.
 // Both cells are always written, so a board switching from "rgmii-id" to
@@ -470,10 +461,9 @@ static bool phy_probe_address(int addr)
   return true;
 }
 
-// Find the PHY. An address that is not populated makes mdio_read() run into
-// its 50 ms timeout, so a full scan costs about 3 s - the board's known
-// address (BOARD-SPECIFIC, board.h: the Zero2's RTL8211FS sits on MDIO
-// address 1) is probed first and the scan only runs if that did not answer.
+// Find the PHY. An unpopulated address makes mdio_read() run into its 50 ms
+// timeout, so a full scan costs about 3 s: the board's known address
+// (BOARD-SPECIFIC, board.h) is probed first, the scan runs only if that fails.
 static void phy_probe(void)
 {
   if (EMAC_PHY_ADDRESS >= 0 && EMAC_PHY_ADDRESS < 32 &&

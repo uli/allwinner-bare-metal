@@ -3,50 +3,18 @@
 
 #ifdef AWBM_PLATFORM_h616
 // ---------------------------------------------------------------------------
-// ccu.h for the first stage: the same registers as plain *addresses*.
+// The h616 register macros of ccu.h redefined as plain *addresses*, which is
+// the SPL convention: its accessors (rd32(), wr32(), setbits_le32(), ...)
+// take an address and dereference it themselves. Handing them a ccu.h macro,
+// which is a MEM() lvalue, makes them dereference the register *value*: a
+// data abort on the first write, or a write that lands in DRAM.
 //
-// ccu.h spells every H616 register as util.h's MEM():
+// Offsets are duplicated from ccu.h, so a change there has to be mirrored
+// here, and every h616 register macro of ccu.h must be listed: a new SPL use
+// site must not silently fall back to the MEM() form.
 //
-//   util.h:  #define MEM(a) (*(volatile uint32_t *)(a))
-//
-// i.e. as an lvalue, the form the app-side files use when they write a
-// register directly ("HSTIMER_BGR_REG |= BIT(16);").
-//
-// The SPL never writes a register directly. It drives them through the
-// accessors of h616_spl.h (rd32(), wr32()) and through the read-modify-write
-// helpers h616_spl.c and h616_dram.c define on top of those
-// (setbits_le32(), clrbits_le32(), clrsetbits_le32()), and all of those take
-// an *address* and dereference it themselves:
-//
-//   wr32(addr, v)  ==  (*(volatile uint32_t *)(addr)) = (v)
-//
-// Feeding a ccu.h macro to them therefore dereferences the *register value*
-// and uses that as an address. Reads come from an arbitrary address and
-// writes go to it: a device register whose reset value is not a valid,
-// writable address takes a data abort on the first access (this is exactly
-// how setup_clocks() died at "setbits_le32(PRCM_RES_CAL_CTRL_REG, BIT(1))":
-// 0x07010310 reads back as a value that is not a writable address), and where
-// the bus tolerates it, the write silently lands in DRAM or in an unrelated
-// block instead of in the CCU register that had to be programmed.
-//
-// The convention of the SPL is the plain-address one - h616_dram.c, the
-// u-boot port, has always defined its offsets that way
-// ("#define PRCM_RES_CAL_CTRL_REG (H616_PRCM_BASE + 0x310)"), which is why
-// the same accessors work there. This header keeps the whole register set at
-// that convention: it includes ccu.h and redefines its register macros as the
-// addresses they name, so the SPL's use sites read as
-// "wr32(CCU_H616_AHB3_CFG_REG, ...)" and perform a single dereference.
-//
-// Scope: this file is included by h616_spl.c, h616_spl_sys.c and h616_dram.c
-// only - all three are AWBM_PLATFORM_h616 files - so the lvalue spelling of
-// ccu.h stays exactly as it is for every app-side user (system.c, uart.c,
-// dma.c, ports.c, display.c, audio_*.c, usb.c, emac_h616.c, ...) and for the
-// H3 half of ccu.h.
-//
-// Keep the list complete: every register macro of the h616 section of ccu.h
-// has an address spelling here, so a new SPL use site cannot silently fall
-// back into the MEM() form. Offsets and comments live in ccu.h; the offsets
-// are repeated here, so a change to ccu.h has to be mirrored.
+// Included by h616_spl.c, h616_spl_sys.c and h616_dram.c only; ccu.h keeps
+// its lvalue spelling for the app side.
 // ---------------------------------------------------------------------------
 
 #include "ccu.h"
@@ -84,9 +52,7 @@
 #define CCU_H616_APB2_CFG_REG (CCU_BASE + 0x524)
 #undef MBUS_CFG_REG
 #define MBUS_CFG_REG (CCU_BASE + 0x540)
-// ... and the register that names it in the SPL (ccu.h defines it as
-// MBUS_CFG_REG, so it follows the redefinition above; spelled out to keep
-// the SPL's set complete).
+// The SPL's name for the same register (ccu.h defines it as MBUS_CFG_REG).
 #undef CCU_H616_MBUS_CFG_REG
 #define CCU_H616_MBUS_CFG_REG (CCU_BASE + 0x540)
 

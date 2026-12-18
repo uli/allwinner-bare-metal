@@ -9,8 +9,7 @@
 
 /* The fatfs disk dispatch splits the drives between the SD/MMC backend
  * (fatfs/mmc_sunxi.c -> mmc_disk_*, drives 0 and 1) and the USB mass
- * storage backend (usb.c -> usb_disk_*, one drive per host port). Both
- * platforms build a USB host stack now, so the split applies to both. */
+ * storage backend (usb.c -> usb_disk_*, one drive per host port). */
 #if defined(AWBM_PLATFORM_h3) || defined(AWBM_PLATFORM_h616)
 #define AWBM_HAS_USB_STORAGE
 #endif
@@ -18,15 +17,11 @@
 FATFS Fatfs;
 
 #ifdef AWBM_PLATFORM_h616
-// BOARD-SPECIFIC (board.h): the card-detect line of the SD socket. On the
-// OrangePi Zero2 it is PF6 and active low - card in = pin low, expressed by
-// AWBM_BOARD_SDMMC_CD_ACTIVE_LOW. A slot without a detect switch sets
-// AWBM_BOARD_SDMMC_CD_ENABLED to 0, and then "a card is always in".
-// All PF pins come up with mux 7 ("IO Disable", PF_CFG0 reset value
-// 0x07777777), so the pin must be turned into a pull-up input before it can
-// be read at all. The SD function pins themselves (PF0..PF5 = SDC0_D1, D0,
-// CLK, CMD, D3, D2, function 2) are configured by the SMHC driver
-// (fatfs/mmc_sunxi.c, init_port()), which runs from disk_initialize().
+// BOARD-SPECIFIC (board.h): the SD socket's card-detect pin and its
+// polarity (AWBM_BOARD_SDMMC_CD_ACTIVE_LOW); a slot without a detect switch
+// sets AWBM_BOARD_SDMMC_CD_ENABLED to 0 and then always reports a card. The
+// PF pins come up with mux 7 ("IO Disable"), so the pin has to be turned
+// into a pull-up input before it can be read at all.
 void sd_cd_pin_init (void)
 {
 #if AWBM_BOARD_SDMMC_CD_ENABLED
@@ -114,9 +109,8 @@ int sd_detect(void)
     cd_pin_ready = 1;
   }
 
-  // "cd_high" is the raw sense line: 1 = switch open = no card. On the H616
-  // it comes from the board's detect pin and polarity (BOARD-SPECIFIC,
-  // board.h); on the H3 the same PF6 pin is read directly.
+  // "cd_high" is the raw sense line: 1 = switch open = no card. The H616
+  // value comes from the board's detect pin and polarity (board.h).
 #ifdef AWBM_PLATFORM_h616
   int cd_high = !sd_cd_card_in();
 #else

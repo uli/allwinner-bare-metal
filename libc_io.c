@@ -412,7 +412,6 @@ struct dirent *readdir(DIR *dir)
 	fs_unlock();
 
 	if (rc) {
-		// error
 		errno = rc2errno(rc);
 		return NULL;
 	}

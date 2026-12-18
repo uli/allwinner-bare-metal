@@ -7,16 +7,14 @@
 // branch) and the check_sum - and jumps to the image's first instruction,
 // which therefore has to be a branch over the head
 // (u-boot/include/sunxi_image.h, u-boot/board/sunxi/README.sunxi64).
-// A head that fails either check makes the BROM leave the SD slot and try the
-// next boot device (MMC2, SPI NOR, then the USB FEL loop, README.sunxi64
-// lines 111-123), i.e. a board that prints nothing at all - the build has to
-// guarantee the head, and mksunxihead.py's verify() is where it does.
+// A head that fails either check makes the BROM go on to the next boot device
+// (MMC2, SPI NOR, then the USB FEL loop), i.e. a board that prints nothing.
 //
 // This file is assembled by the spl_cc rule (so the C preprocessor runs), is
 // linked first by linker_h616_spl.ld at AWBM_BOARD_SPL_LOAD_ADDR, and ends up
 // at the very start of the .bin, where the head layout requires it.
 // mksunxihead.py fills in the head's branch, length, signature and check_sum
-// of the finished image (the "spl_head" rule of configure.sh).
+// of the finished image.
 
 #include "board.h" // AWBM_BOARD_SPL_* and the console UART knobs
 
@@ -51,9 +49,7 @@ spl_head:
   .word 0
   // 0x14 pub_head_size, overlaid by the "sunxi" SPL signature: "SPL" + the
   // header version SPL_VERSION(0,3) = 3 (u-boot/include/sunxi_image.h:
-  // SPL_SIGNATURE, SPL_DRAM_HEADER_VERSION; mksunxihead.py writes the same 4
-  // bytes). The vendor head has the public head size here, which is < 2^16,
-  // so the signature cannot collide with it.
+  // SPL_SIGNATURE, SPL_DRAM_HEADER_VERSION).
   .ascii "SPL"
   .byte 3
   // 0x18 fel_script_address: uEnv/script address, written by sunxi-fel (the
@@ -87,12 +83,10 @@ _start:
   ldr sp, =AWBM_BOARD_SPL_STACK_TOP
 
   // Zero .bss. The section is NOLOAD, so the image the BROM loads carries no
-  // data for it and SRAM A1 contains the BROM's own leftovers - every static
-  // of the SPL starts indeterminate. This is the CLEAR_BSS macro of u-boot's
-  // SPL (arch/arm/lib/crt0.S), repeated here because the SPL links neither
-  // crt0 nor the framework's init_bss(). It has to be the first thing after
-  // the stack: the watchdog "armed" flag of h616_spl_sys.c is a static the SPL
-  // reads before it writes.
+  // data for it and SRAM A1 holds the BROM's own leftovers - every static of
+  // the SPL starts indeterminate. This is the CLEAR_BSS macro of u-boot's SPL
+  // (arch/arm/lib/crt0.S): the SPL links neither crt0 nor init_bss(), and the
+  // flags of h616_spl_sys.c are read before they are written.
   ldr r0, =__bss_start   // linker_h616_spl.ld
   ldr r1, =__bss_end
   mov r2, #0
@@ -117,36 +111,22 @@ _start:
 // ---------------------------------------------------------------------------
 // Exception vectors for the whole SPL, and VBAR.
 //
-// Without a VBAR of its own, an exception taken in the SPL would vector to 0x0,
-// the read-only BROM: a data abort, an undefined instruction or a prefetch abort
-// in the first stage is then indistinguishable from a hung board, which is
-// exactly what a bring-up must not have to guess about (the SPL touches
-// register files whose gates the BROM leaves closed - the Timer block's
-// HSTIMER_BGR_REG resets to 0 = masked + held in reset, manual 3.3.5.65 - and
-// a clock source that has to lock). With a table of its own the SPL names the
-// exception and prints the PC it came from, and then parks.
+// Without a VBAR of its own, an exception taken in the SPL vectors to 0x0,
+// the read-only BROM, so a data abort, an undefined instruction or a prefetch
+// abort in the first stage is indistinguishable from a hung board. With a
+// table of its own the SPL names the exception, prints the PC it came from,
+// and parks.
 //
-// Exceptions taken at AArch32 EL3 are taken in Monitor mode (the same mode,
-// so SP stays the SRAM A1 stack of _start and no mode stack is needed). The
-// faulting PC is NOT in a system register that AArch32 can read: AArch32 has
-// no accessor for ELR_EL3 at all. DDI 0487 C5.2.7 gives ELR_EL3 only the
-// 64-bit "MRS/MSR <Xt>, ELR_EL3" encodings, and in the AArch32 system
-// register index of the same manual ELR_hyp (S3_2_C13_C0_1) is the only
-// ELR; the op1 = 6 row of the c13 space is not allocated (neither is it in
-// the ARMv7 allocation, DDI 0406 C13: op1 = 0 is FCSEIDR/CONTEXTIDR/TPIDR*,
-// op1 = 4 is HTPIDR). MRRC/MCRR p15, 6, ..., c13 is therefore an Undefined
-// Instruction, so nothing in the SPL may use one. The AArch32 EL3 return
-// address is the link register of the mode, R14 (DDI 0487 F5.1.52 /
-// G1.15.1.1: "the register holding the preferred exception return address
-// is ELR_hyp in Hyp mode; LR when executing in a mode other than
-// Hyp/User/System"), so the report prints R14, which for an undefined
-// instruction is the address of the faulting instruction + 4 - read the
-// printed value as "the instruction that faulted is 4 bytes earlier". The
-// SPSR is read with the plain "MRS Rt, SPSR": in AArch32 the SPSR is not a
-// CP15 register (DDI 0487 G8.2.128 "Accessing SPSR" lists only MRS/MSR, and
-// the G7.3 encoding-space index has no SPSR row at all), so a coprocessor
-// access to c4, c2 is an Undefined Instruction here as well - the same class
-// of bug as the opc1 = 6 accesses in spl_enter_el1_svc below.
+// Exceptions taken at AArch32 EL3 are taken in Monitor mode, the mode _start
+// runs in, so SP stays the SRAM A1 stack and no mode stack is needed. AArch32
+// has no accessor for ELR_EL3 - ELR_hyp (S3_2_C13_C0_1) is the only ELR of
+// the AArch32 index, ELR_EL3 has only the 64-bit MRS/MSR encodings
+// (DDI 0487 C5.2.7) - so the faulting address comes from R14 of the mode:
+// "the register holding the preferred exception return address is ELR_hyp in
+// Hyp mode; LR when executing in a mode other than Hyp/User/System"
+// (DDI 0487 F5.1.52 / G1.15.1.1). For an undefined instruction R14 is the
+// faulting instruction + 4. The SPSR is read with "MRS Rt, SPSR": in AArch32
+// the SPSR is a core register, not a CP15 one (DDI 0487 G8.2.128).
 // ---------------------------------------------------------------------------
   .align 5 // VBAR implements bits [31:5] (boot.S: the same requirement)
   .global spl_vectors
@@ -179,12 +159,10 @@ spl_exc_other:
 // at all, so the report is compiled away and only the park stays.
 spl_exc_report:
 #if AWBM_BOARD_SPL_DEBUG
-  // The faulting PC is captured first, into r5: AArch32 keeps an exception's
-  // return address in R14 of the taken mode (here Monitor mode; AArch32 has
-  // no accessor for ELR_EL3, see the block comment above), and r5 is a
-  // callee-saved register in the AAPCS sense that the C printers
-  // spl_puts()/spl_puthex() (h616_spl_sys.c) preserve, so the value survives
-  // every bl below. The spl_exc_* stubs arrive by branch, never by bl.
+  // The faulting PC is captured first, into r5: it is R14 of the taken mode
+  // (Monitor = EL3, see the block comment above), and the C printers
+  // spl_puts()/spl_puthex() (h616_spl_sys.c) preserve r5, so the value
+  // survives every bl below. The spl_exc_* stubs arrive by branch, not by bl.
   mov r5, r14
   bl spl_puts
   ldr r0, =5f
@@ -221,19 +199,17 @@ spl_exc_park:
 // void spl_enter_el1_svc(uint32_t entry) - the hand-off of the whole SPL:
 // leave EL3 for good and enter the application at AArch32 EL1 in Supervisor
 // mode, MMU and caches off, which is the state the application's boot.S
-// _reset is written for. aarch64_shim.S performs the equivalent hand-off
-// from AArch64 on the U-Boot path (SCR_EL3, SPSR_EL3 and ELR_EL3 written
-// with "msr"); the AArch32 hand-off here writes SCR and SPSR through their
-// AArch32 encodings, and puts the entry address into R14 (R14_mon) instead
-// of ELR_EL3, because ERET taken in a mode other than Hyp returns to LR
-// (see the comment at the eret).
+// _reset is written for. aarch64_shim.S performs the equivalent hand-off from
+// AArch64 on the U-Boot path; the AArch32 hand-off here writes SCR and SPSR
+// through their AArch32 encodings and puts the entry address into R14
+// (R14_mon), which is what an ERET taken in Monitor mode returns to.
 //
 // No GIC programming happens on the way out of EL3, and none is needed: the
 // H616 interrupt controller is a GIC-400, i.e. a GICv2 implementation whose
 // Distributor (0x03021000) and CPU interface (0x03022000) are plain MMIO,
-// which is what the application drives (interrupts.c, install_ivt()). See
-// the comment at the top of the function for why the core's CP15 "ICC_*"
-// system registers must not be touched at all on this SoC.
+// which is what the application drives (interrupts.c, install_ivt()). The
+// core's CP15 "ICC_*" system registers belong to a GICv3/GICv4 CPU interface,
+// which a GIC-400 board disables (GICCDISABLE), so they must not be touched.
 // ---------------------------------------------------------------------------
   .align 2
   .global spl_enter_el1_svc
@@ -241,45 +217,33 @@ spl_exc_park:
 spl_enter_el1_svc:
   // allow enabling the FPU in non-secure mode
   mrc p15, 0, r1, c1, c1, 2 // NSACR
-  orr r1, r1, #0x00000c00   // cp10 (bit 10) | cp11 (bit 11)
-  mcr p15, 0, r1, c1, c1, 2 // NSACR, writable at EL3 only
+  orr r1, r1, #0x00000c00   // cp10 | cp11
+  mcr p15, 0, r1, c1, c1, 2
   isb
 
-  // SCR_EL3 = NS (bit0, the framework is the Non-secure world) | RES1 (bit6);
-  // RW (bit10) stays 0, so the lower exception level runs AArch32, and HCE
-  // (bit8) / SMD (bit7) stay 0: no Hyp mode, the configuration the framework
-  // is built for (the H3 has no EL3 at all).
+  // SCR = NS (bit0, the framework is the Non-secure world) | RES1 (bit6);
+  // RW (bit10) stays 0, so the lower exception level runs AArch32, and
+  // HCE (bit8) / SCD (bit7) stay 0: no Hyp mode, SMC instructions not
+  // disabled - the configuration the framework is built for (the H3 has no
+  // EL3 at all).
   mov r1, #0x41
   mcr p15, 0, r1, c1, c1, 0 // SCR_EL3
   isb
 
   mov r1, #0x1d3 // SPSR: EL1h (mode SVC, M[4] set), IRQ and FIQ masked
-  // The SPSR the eret restores PSTATE from. In AArch32 the SPSR is not a
-  // CP15 register: DDI 0487 G8.2.128 "Accessing SPSR" - "SPSR can be read
-  // using the MRS instruction and written using the MSR (register) or MSR
-  // (immediate) instructions" - and the G7.3 encoding-space index has no
-  // SPSR row for the coproc == 0b1111 space (the c4 group lists the HMAIR /
-  // HAMAIR rows at opc1 = 4 and Reserved around them), so the
-  // "mcr p15, 6, r1, c4, c2, 0" this function used to carry is unallocated,
-  // the same class of Undefined Instruction as the CP15 GIC write this
-  // function used to carry (that one, at 0x201d8, faulted first, so this
-  // instruction was never reached on the hardware the report came from). In Monitor
-  // mode - AArch32 EL3 - the current-mode SPSR is SPSR_mon (DDI 0487
-  // G8.2.133: "SPSR_mon is only accessible in EL3 modes other than Monitor
-  // mode"), which is what the plain MSR writes; this is also the idiom
-  // lib-h3/firmware-template/vectors.s and exceptions.c use.
+  // The SPSR the eret restores PSTATE from. In AArch32 the SPSR is a core
+  // register, not a CP15 one (DDI 0487 G8.2.128 "Accessing SPSR" lists only
+  // the MRS and MSR encodings), and in Monitor mode - AArch32 EL3 - the
+  // current-mode SPSR is SPSR_mon (DDI 0487 G8.2.133), which is what the
+  // plain MSR writes.
   msr spsr_cxsf, r1
-  // The address the eret returns to: AArch32 EL3 (Monitor mode) has NO ELR
-  // register. DDI 0487 G1.15.1.1 (Exception return from AArch32 mode) and
-  // F5.1.52 (ERET): "the register holding the preferred exception return
-  // address is: ELR_hyp in Hyp mode; LR, when executing in a mode other
-  // than Hyp, User, or System". An AArch32 ELR exists only as ELR_hyp
-  // (S3_2_C13_C0_1), and ELR_EL3 (DDI 0487 C5.2.7) has only the 64-bit
-  // MRS/MSR encodings - a "mcrr p15, 6, ..., c13" hand-off is not a defined
-  // AArch32 encoding and must not be introduced here. So the entry address
-  // goes to R14 (R14_mon), which is what the Monitor-mode eret returns to.
-  // This function never returns, so the link address of the bl from spl_main
-  // may be overwritten.
+  // The address the eret returns to: AArch32 EL3 has no ELR register - the
+  // only ELR of the AArch32 index is ELR_hyp (S3_2_C13_C0_1) - and "the
+  // register holding the preferred exception return address is: ELR_hyp in
+  // Hyp mode; LR, when executing in a mode other than Hyp, User, or System"
+  // (DDI 0487 G1.15.1.1, F5.1.52). The entry address therefore goes to
+  // R14_mon. This function never returns, so the link address of the bl from
+  // spl_main may be overwritten.
   mov r14, r0 // entry -> R14_mon, the register the eret returns to
   isb
   eret

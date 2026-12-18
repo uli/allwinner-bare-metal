@@ -6,10 +6,9 @@ extern "C" {
 
 #ifdef AWBM_PLATFORM_h3
 
-// The CCU registers base address.
+// The CCU registers.
 #define CCU_BASE 0x01C20000
 
-// Structure of CCU registers.
 #define PLL_CPUX_CTRL         MEM(CCU_BASE + 0X000)
 #define PLL_AUDIO_CTRL        MEM(CCU_BASE + 0X008)
 #define PLL_VIDEO_CTRL        MEM(CCU_BASE + 0X010)
@@ -128,12 +127,11 @@ extern "C" {
 //   LOCK_ENABLE (bit28 LOCK is only valid with it), bit28 PLL_LOCK (R),
 //   bit27 PLL_OUTPUT_ENABLE, bits15:8 PLL_FACTOR_N (N = value + 1), bits4:0
 //   PLL_FACTOR_M; clock = 24 MHz * N / M. The DRAM controller runs at half
-//   the DRAM clock, so PLL_DDR0 = 2 * the DRAM clock (u-boot mctl_sys_init()).
+//   the DRAM clock, so PLL_DDR0 = 2 * the DRAM clock.
 // DRAM_CLK_REG (0x0800, reset 0): bits25:24 CLK_SRC_SEL (00 = PLL_DDR0,
 //   01 = PLL_DDR1), bits1:0 FACTOR_M (M = value + 1, 1..4), bit30 MODULE_RST
-//   (1 = de-asserted), bit31 documented as unused (u-boot calls it
-//   DRAM_CLK_ENABLE and leaves it 0 in the DRAM path - the module is enabled
-//   through DRAM_BGR_REG instead, which is what the vendor boot0 does).
+//   (1 = de-asserted); the module is enabled through DRAM_BGR_REG, not
+//   through bit31, which the manual documents as unused.
 // DRAM_BGR_REG (0x080c, reset 0): bit16 DRAM_RST (1 = de-asserted), bit0
 //   DRAM_GATING (1 = clock on). The register window of the DRAM controller,
 //   the DRAM core and the PHY answers only with these two bits set - reading
@@ -160,12 +158,10 @@ extern "C" {
 #define CCU_H616_MBUS_RESET		BIT(30)
 #define CCU_H616_MBUS_CFG_REG		MBUS_CFG_REG
 
-// MBUS clock source and factor (manual 3.3.5.50: bits25:24 CLK_SRC_SEL
-// 00 = OSC24M, 01 = PLL_PERIPH0 X2, 10 = PLL_DDR0, 11 = PLL_PERIPH0 X4,
-// bits1:0 FACTOR_M = value + 1; reset value 0xc0000000 = gate + reset
-// de-asserted, source OSC24M, M = 1). u-boot clock_init_safe() programs
-// source PLL_PERIPH0 X2 with M = 3 and leaves the gate to the DRAM code,
-// which is what h616_spl.c does.
+// MBUS clock source (bits25:24) and factor (bits1:0, M = value + 1) in
+// MBUS_CFG_REG. u-boot clock_init_safe() programs source PLL_PERIPH0 X2
+// with M = 3 and leaves the gate to the DRAM code, which is what
+// h616_spl.c does.
 #define CCU_H616_MBUS_CLK_SRC_PLL6X2	(1 << 24)
 #define CCU_H616_MBUS_CLK_M(m)		(((m) - 1) << 0)
 
@@ -178,36 +174,27 @@ extern "C" {
 // / APB2).
 //
 // PLL_CPUX_CTRL_REG (0x000, reset 0x0A001000): bit31 PLL_ENABLE (reset 0 -
-//   the PLL starts disabled), bit29 LOCK_ENABLE, bit28 LOCK (R, "indicates
-//   that the PLL has been stable", only meaningful with LOCK_ENABLE set),
-//   bit27 PLL_OUTPUT_ENABLE, bits26:24 PLL_LOCK_TIME ("the step amplitude
-//   from one frequency to another", left at its reset 0), bits17:16
-//   PLL_OUT_EXT_DIVP, the output divider P (00 /1, 01 /2, 10 /4, 11
-//   undefined), bits15:8 N (N = value + 1; "PLL_FACTOR_N shall be more than
-//   or equal to 11", so the smallest usable N is 12), bits1:0 M ("only for
-//   testing", u-boot and Linux keep it 0). Clock = 24 MHz * N / P, so the
-//   reset N = 0x10 is 17 * 24 = 408 MHz, and manual table 3-2 (3.3.2) gives
-//   the stable range of 24 * N / 1 as 288 MHz .. 5.0 GHz, the range it
-//   operates in as 288 MHz .. 1.8 GHz, and a Lock Time of 1.5 ms.
+//   the PLL starts disabled), bit29 LOCK_ENABLE (bit28 LOCK, read-only, is
+//   only meaningful with it set), bit27 PLL_OUTPUT_ENABLE, bits26:24
+//   PLL_LOCK_TIME (left at its reset 0), bits17:16 PLL_OUT_EXT_DIVP, the
+//   output divider P (00 /1, 01 /2, 10 /4, 11 undefined), bits15:8 N
+//   (N = value + 1; the manual requires N >= 11, so the smallest usable N is
+//   12), bits1:0 M ("only for testing", stays 0). Clock = 24 MHz * N / P, so
+//   the reset N = 0x10 is 408 MHz, and the PLL's stable range starts at
+//   288 MHz.
 // PLL_PERIPH0_CTRL_REG (0x020): the same EN / LOCK_ENABLE / LOCK /
 //   OUTPUT_ENABLE bits, bit24 = PLL_SDM_ENABLE, bits15:8 N (N = value + 1,
 //   minimum 12), bit1 M1 and bit0 M0. PLL_PERI0(2X) = 24 MHz * N / M0 / M1
 //   and PLL_PERI0(1X) = that / 2, so the reset value 0x08003100 (N = 50) is
-//   1.2 GHz for 2X and 600 MHz for 1X - which is what
-//   CCU_H616_PLL_PERIPH0_VALUE below is too, with EN, LOCK_ENABLE, LOCK and
-//   OUTPUT_ENABLE set. "It is not recommended to modify the value."
+//   1.2 GHz for 2X and 600 MHz for 1X - "it is not recommended to modify
+//   the value", and CCU_H616_PLL_PERIPH0_VALUE below keeps it with EN,
+//   LOCK_ENABLE, LOCK and OUTPUT_ENABLE set.
 // CPUX_AXI_CFG_REG (0x500, reset 0x00000301): bits26:24 CLK_SRC_SEL - THREE
-//   bits: 000 = OSC24M, 001 = RTC_32K, 010 = RC16M, 011 = PLL_CPUX,
-//   100 = PLL_PERI0(1X), 101..111 reserved. CPUX clock = the source,
-//   CPUX_AXI = source / M (bits1:0, M = value + 1) and CPUX_APB = source / N
-//   (bits9:8, N = value + 1), so the reset pair 0x301 is CPUX_APB /4 and
-//   CPUX_AXI /2 and both follow the CPU clock. u-boot writes the same 0x301
-//   (CCM_CPU_AXI_DEFAULT_FACTORS) and models the source with two bits
-//   (CCM_CPU_AXI_MUX_MASK), which covers the OSC24M and PLL_CPUX values it
-//   uses and not PLL_PERI0(1X); Linux's cpux mux is 0x500, shift 24, width 3
-//   with parents {osc24M, osc32k, iosc, pll-cpux, pll-periph0}, and the dtsi
-//   assigns no CPUX_AXI / CPUX_APB rates, so the boot loader's 0x301 is what
-//   the vendor stack runs with.
+//   bits (u-boot masks only two, which covers the OSC24M and PLL_CPUX values
+//   it uses and not PLL_PERI0(1X)): 000 = OSC24M, 011 = PLL_CPUX,
+//   100 = PLL_PERI0(1X). CPUX clock = the source, CPUX_AXI = source / M
+//   (bits1:0, M = value + 1) and CPUX_APB = source / N (bits9:8, N = value
+//   + 1), so the reset pair 0x301 (/4 and /2) keeps both on the CPU clock.
 // PSI_AHB1_AHB2_CFG_REG (0x510), AHB3_CFG_REG (0x51c), APB1_CFG_REG (0x520),
 //   APB2_CFG_REG (0x524): bits25:24 source, bits9:8 N (N = value + 1, with
 //   powers of two), bits1:0 M (M = value + 1).
@@ -230,18 +217,12 @@ extern "C" {
 #define CCU_H616_AHB3_VALUE		0x03000002
 #define CCU_H616_APB1_VALUE		0x03000102
 
-// PLL_CPUX's output divider P, bits17:16 of PLL_CPUX_CTRL_REG (manual
-// 3.3.5.1): /1, /2, /4 - "when output clock is less than 288 MHz, clock
-// frequency is output by dividing P", and 3.3.3.1 calls P "digital
-// post-frequency division, which can be dynamically switched in real time,
-// and it does not affect the normal work of PLL". It is the only way below
-// the PLL's 288 MHz floor (24 * 12 / 4 = 72 MHz is the CPU clock it can
-// reach at the N minimum). Nobody in the tree programs it: Linux's
-// ccu-sun50i-h616.c models PLL_CPUX as a plain multiplier and leaves P at
-// /1, and u-boot's clock_set_pll1() refuses the low clocks outright ("Do not
-// support clocks < 288MHz as they need factor P",
-// arch/arm/mach-sunxi/clock_sun50i_h6.c), so this framework keeps P at /1
-// too and defines these two macros only to name the field.
+// PLL_CPUX's output divider P, bits17:16 of PLL_CPUX_CTRL_REG: /1, /2, /4.
+// It is the only way below the PLL's 288 MHz floor (24 * 12 / 4 = 72 MHz is
+// the most the CPU can get at the N minimum). Nothing in this tree programs
+// it - u-boot's clock_set_pll1() refuses the low clocks outright ("Do not
+// support clocks < 288MHz as they need factor P") - so these two macros
+// only name the field.
 #define CCU_H616_PLL_CPUX_DIVP(p)	((p) << 16)
 #define CCU_H616_PLL_CPUX_DIVP_MASK	(0x3 << 16)
 
@@ -286,16 +267,15 @@ extern "C" {
 //   25:24 CLK_SRC_SEL  00 OSC24M, 01 RTC_32K, 10 RC16M, 11 PLL_PERI0(1X)
 //    9:8  FACTOR_N     00 1, 01 2, 10 4, 11 8
 //    1:0  FACTOR_M     M = value + 1
-// Boot loader setups differ here (24 MHz at reset, PLL_PERI0(1X) with
-// dividers in many), so the users of the AHB1 clock have to read this register
-// instead of hardcoding 24 MHz.
+// Boot loader setups differ here, so the users of the AHB1 clock have to
+// read this register instead of hardcoding 24 MHz.
 #define PSI_AHB1_AHB2_CFG_REG	MEM(CCU_BASE + 0x510)
 
-// Gate register belonging to the AHB1/AHB2 clock: 0x514, which
-// H616_User_Manual_V1.0 does not document; bit 0 = AHB1 and bit 5 = PIO
-// ("1 = pass"). The PIO / UART / TWI / SPI / EMAC register
-// files hang off AHB1, and a gated Allwinner block can stall the bus, so
-// gpio_init() turns the gates on - enabling a clock is harmless.
+// Gate register of the AHB1/AHB2 clock at 0x514, which the H616 user manual
+// does not document: bit 0 = AHB1 and bit 5 = PIO ("1 = pass"). The PIO /
+// UART / TWI / SPI / EMAC register files hang off AHB1, and a gated
+// Allwinner block can stall the bus, so gpio_init() turns the gates on -
+// enabling a clock is harmless.
 #define PSI_AHB1_AHB2_GATING_REG MEM(CCU_BASE + 0x514)
 
 // SD/MMC (SMHC) - manual 3.3.5.77..80

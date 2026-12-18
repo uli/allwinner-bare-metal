@@ -41,17 +41,14 @@
 // the raw sector rule sdimg writes it to).
 DSTATUS mmc_disk_initialize(BYTE pdrv);
 DSTATUS mmc_disk_read(BYTE pdrv, BYTE* buff, DWORD sector, UINT count);
-// The SMHC driver's report of WHY its last command failed: the stage of the
-// first controller wait that ran out, with the SMHC_RINTSTS error bits that
-// were set at that moment (0 = no wait ran out, i.e. the sequence completed
-// and the card simply did not answer, which is what "no card?" means). The
-// three SD fatals below print it as their reason: the last printed line and
-// that number are the only report a board gives.
+// The SMHC driver's report of why its last command failed: the stage of the
+// first controller wait that ran out plus the SMHC_RINTSTS error bits set at
+// that moment (0 = no wait ran out, i.e. the card did not answer). The three
+// SD fatals below print it: the last printed line and that number are the
+// only report a board gives.
 uint32_t sdmmc_wait_failure(void);
-// One register of the SMHC0 controller, for the report below: the reason word
-// names the driver's wait that ran out, these say what the controller and the
-// card lines were doing while it ran. The read lives in fatfs/mmc_sunxi.c,
-// where the driver's register macros live; the indices are its SD_REG_* list.
+// One SMHC0 register, for the report below. The indices below must match
+// fatfs/mmc_sunxi.c's SD_REG_* list; the read lives there.
 uint32_t sdmmc_reg(uint32_t which);
 #define SD_REG_CTRL 0
 #define SD_REG_CLKDIV 1
@@ -66,25 +63,25 @@ uint32_t sdmmc_reg(uint32_t which);
 #define clrsetbits_le32(addr, clear, set)                                      \
   wr32(addr, (rd32(addr) & ~(uint32_t)(clear)) | (uint32_t)(set))
 
-// "What was the SMHC0 controller doing when the SD sequence stopped?" The
-// reason word of sdmmc_wait_failure() names the driver's wait that ran out;
-// this line is the hardware's side of the same event - the registers of the
-// controller, in the order of fatfs/mmc_sunxi.c's SD_REG_* list:
-//   ctrl   bits 2..0 = DMA / FIFO / controller reset, all self-clearing: a
-//          bit still set = the controller never left reset (and with bit0 set
-//          the card clock is gone, SMHC_CLKDIV being part of that reset)
-//   clkdiv bit16 CCLK_ENB, bits4:0 divider, bit31 MASK_DATA0: 0x00010000 =
-//          card clock on and divided by 1, 0x00010002 = divided by 4, 0 = the
-//          card clock is OFF, bit31 set = DAT0 still masked by a clock update
-//   ctype  0 = 1-bit bus (what this driver runs), 2 = 4-bit
+// The hardware side of an SD failure: sdmmc_wait_failure() names the driver's
+// wait that ran out, this line dumps the controller registers (order = the
+// SD_REG_* indices above) so the state that produced it is visible:
+//   ctrl   bits 2..0 = DMA / FIFO / controller reset, all self-clearing: a bit
+//          still set = the controller never left reset (with bit0 the card
+//          clock is gone too, SMHC_CLKDIV is part of that reset)
+//   clkdiv bit16 CCLK_ENB, bits4:0 divider (0 = no division), bit31
+//          MASK_DATA0: 0 = the card clock is OFF, bit31 set = DAT0 is still
+//          masked by a clock update
+//   ctype  0 = 1-bit bus, 2 = 4-bit
 //   status bit9 CARD_DATA_BUSY = the INVERTED level of the DAT0 pad, bit10
-//          FSM_BUSY, bits25:17 FIFO level; its reset value is 0x00000006
-//   rint   the controller's own report: bit0 CRC error, bit1 data CRC, bit2
-//          CC command done, bit3 DTC data done, bit8 response timeout, bit9
-//          data timeout, bit12 command busy, bit13 data stop, bit15 data end
-//   cmd    the command word the controller last loaded (bit31 CMD_LOAD set =
-//          it never ran, bit21 = it was a "change clock" command)
-//   hwrst  0 = the controller and the card are held in hardware reset
+//          FSM_BUSY, bits25:17 FIFO level (manual 5.3.6.16)
+//   rint   bit1 RE response error, bit2 CC command complete, bit3 DTC data
+//          transfer complete, bit6 RCE response CRC, bit7 DCE data CRC, bit8
+//          RTO response timeout, bit9 DTO data timeout, bit14 ACD auto-CMD12
+//          done; all W1C, bit0 is reserved (manual 5.3.6.15)
+//   cmd    the command word last loaded (bit31 CMD_LOAD still set = it never
+//          ran, bit21 = a "change clock" command)
+//   hwrst  0 = controller and card held in hardware reset
 static void spl_report_sdmmc(void) {
   spl_puts("[ SPL ] SMHC0 ctrl clkdiv ctype status rint cmd hwrst: ");
   spl_puthex(sdmmc_reg(SD_REG_CTRL));
@@ -143,36 +140,28 @@ static uint32_t header_u32(const struct uimage_header* h, uint32_t off) {
 // ---------------------------------------------------------------------------
 // Clock bring-up (the sequence of u-boot's clock_init_safe() for
 // CONFIG_MACH_SUN50I_H616, arch/arm/mach-sunxi/clock_sun50i_h6.c). The BROM
-// leaves the clock tree in its reset state, i.e. everything runs off the
-// 24 MHz oscillator, which is far too slow for the DRAM training loops and
-// the SD polling loops.
+// leaves the clock tree at its reset state, i.e. everything runs off the
+// 24 MHz oscillator, far too slow for the DRAM training and SD polling loops.
 //
-// Frequencies: CPU PLL to AWBM_BOARD_SPL_CPU_FREQ_MHZ (408 MHz, u-boot
-// clock_init_safe()), PLL_PERIPH0 (u-boot's "PLL6") to the register value of
-// the SoC (600 MHz), then the bus clocks. The SPL raises the CPU clock a
-// second time, to AWBM_BOARD_APP_CPU_FREQ_MHZ, right before it enters the
-// application - the same split u-boot uses, clock_init_safe() at 408 MHz
-// early in the SPL and clock_set_pll1(get_board_sys_clk()) only at the end of
-// its board init. Booting at the lower frequency is the safer choice for a
-// first stage, and the application may move the clock further at run time
-// with sys_set_cpu_multiplier() (system.c, which runs this same sequence of
-// manual 3.3.3.1).
-// APB2 (the console UART) deliberately stays on the 24 MHz oscillator, so the
-// SPL's divisor and the framework's are the same value.
+// CPU PLL to AWBM_BOARD_SPL_CPU_FREQ_MHZ, PLL_PERIPH0 (u-boot's "PLL6") to the
+// SoC's register value, then the bus clocks. The CPU clock is raised a second
+// time to AWBM_BOARD_APP_CPU_FREQ_MHZ right before the hand-off: a first stage
+// runs at the lower frequency, and the application may move it further at run
+// time with sys_set_cpu_multiplier() (system.c, manual 3.3.3.1).
+// APB2 (the console UART) deliberately stays on the 24 MHz oscillator, so one
+// UART divisor serves the SPL and the framework.
 // ---------------------------------------------------------------------------
 
 // PRCM (the "display CCU" block at 0x07010000, manual 3.4; u-boot
 // arch/arm/include/asm/arch-sunxi/prcm_sun50i.h).
-// Plain *addresses*: the accesses below go through rd32()/wr32()/
-// setbits_le32(), which already dereference. Spelling these out with util.h's
-// MEM() would dereference the register value and use *that* as an address -
-// a data abort on the first setbits_le32(). Same convention as h616_dram.c's
-// PRCM_* macros.
+// Plain *addresses*: rd32()/wr32()/setbits_le32() already dereference, so
+// util.h's MEM() here would use the register value as an address - a data
+// abort on the first access. Same convention as h616_dram.c's PRCM_* macros.
 #define PRCM_SYS_PWROFF_GATING_REG (H616_PRCM_BASE + 0x250)
 #define PRCM_RES_CAL_CTRL_REG      (H616_PRCM_BASE + 0x310)
 
-// PLL_CPUX constraints: factor N is taken from the 24 MHz oscillator
-// (manual 3.3.5.1), and below 288 MHz the PLL needs factor P, which u-boot's
+// PLL_CPUX constraints: factor N is taken from the 24 MHz oscillator (manual
+// 3.3.5.1), and below 288 MHz the PLL needs factor P, which u-boot's
 // clock_set_pll1() also refuses to program ("Do not support clocks < 288MHz as
 // they need factor P", arch/arm/mach-sunxi/clock_sun50i_h6.c). set_cpu_pll()
 // implements the N-only path, so the two board.h frequencies are checked at
@@ -256,11 +245,10 @@ static void setup_clocks(void) {
     spl_fatal("PLL_PERIPH0 never locked",
               rd32(CCU_H616_PLL_PERIPH0_CTRL_REG));
 
-  // CPU/AXI, AHB1/AHB2, AHB3, APB1 factors and the MBUS clock source. The
-  // values are the SoC's defaults from u-boot's clock_sun50i_h6.h
-  // (CCM_CPU_AXI_DEFAULT_FACTORS, CCM_PSI_AHB1_AHB2_DEFAULT,
-  // CCM_AHB3_DEFAULT, CCM_APB1_DEFAULT, MBUS_CLK_SRC_PLL6X2 | MBUS_CLK_M(3));
-  // the MBUS gate and reset are opened by h616_dram.c's mctl_sys_init().
+  // CPU/AXI, AHB1/AHB2, AHB3, APB1 factors and the MBUS clock source: u-boot's
+  // clock_sun50i_h6.h defaults (CCM_CPU_AXI_DEFAULT_FACTORS,
+  // CCM_PSI_AHB1_AHB2_DEFAULT, CCM_AHB3_DEFAULT, CCM_APB1_DEFAULT, MBUS_*);
+  // h616_dram.c's mctl_sys_init() opens the MBUS gate and reset.
   clrsetbits_le32(CCU_H616_CPU_AXI_CFG_REG, CCU_H616_CPU_AXI_APB_MASK |
                                                 CCU_H616_CPU_AXI_AXI_MASK,
                   CCU_H616_CPU_AXI_FACTORS);
@@ -343,12 +331,10 @@ static void load_and_start(uint32_t dram_size) {
     spl_fatal("image does not fit into DRAM", load);
   }
 
-  // The entry point. rule uimg calls mkimage without -e, and mkimage then
-  // writes entry = the -a address (tools/mkimage.c: "if (!params.eflag) {
-  // params.ep = params.addr; }", the +header_size only for XIP images), so
-  // entry == load for every image of this build. A hand-made image can say
-  // otherwise, and jumping outside the payload the SPL copied is a hang with
-  // no diagnostic at all - so it is checked here, on the console.
+  // The entry point: mkimage without -e writes entry = the -a load address
+  // (tools/mkimage.c), so entry == load for every image of this build. A
+  // hand-made image can say otherwise, and jumping outside the payload the SPL
+  // copied is a hang with no diagnostic - hence the check.
   if (entry == 0)
     entry = load;
   if ((entry & 3) != 0 || entry < load || entry >= load + size) {
@@ -390,20 +376,12 @@ static void load_and_start(uint32_t dram_size) {
       if (load + head_bytes + sectors * UIMAGE_SECTOR_SIZE > dram_top)
         spl_fatal("image (rounded to a sector) exceeds DRAM",
                   load + head_bytes + sectors * UIMAGE_SECTOR_SIZE);
-      // One MMC read of the whole payload. fatfs/mmc_sunxi.c runs the card at
-      // 3 MHz on a 1-bit bus: SD_CLK_FAST = SMHC0_CLK_REG 0x80000000 is OSC24M
-      // with N = M = 1, and that clock's /2 post-divider is FIXED hardware
-      // (H616 manual 3.3.5.77 documents no divider field for it; mainline
-      // models it as ccu_mp's CCU_FEATURE_FIXED_POSTDIV = 2), so SCLK is
-      // 12 MHz, and SMHC_CLKDIV 2 - whose field divides by 2 * value,
-      // manual 5.3.6.23 - makes SMHC_CCLK 3 MHz. SMHC_CTYPE = 0, deliberately:
-      // the 4-bit and high-speed modes need the sample-delay tuning of
-      // SMHC_TMR/SMHC_NTSR, which that driver does not implement. The ceiling
-      // is therefore 3 MHz / 8 = 0.375 MB/s, so a ~400 KB payload costs about
-      // a second. Feeding the watchdog (if armed) on the way in and on the way
-      // out bounds a single read at ~5 MiB against spl_wdt_guard()'s 16s
-      // interval; the framework's images are far below that. A larger payload
-      // would need a read loop with a feed per chunk.
+      // One MMC read of the whole payload. The card runs at 3 MHz on a 1-bit
+      // bus (see fatfs/mmc_sunxi.c's SD_CLK_FAST), i.e. 0.375 MB/s, so a
+      // ~400 KB payload costs about a second. Feeding the watchdog (if armed)
+      // on the way in and on the way out bounds a single read at ~5 MiB
+      // against spl_wdt_guard()'s 16 s interval; a larger payload needs a read
+      // loop with a feed per chunk.
       spl_wdt_feed();
       if (mmc_disk_read(0, (BYTE*)(dest + head_bytes),
                         AWBM_BOARD_APP_SD_SECTOR + 1, sectors) != 0) {
@@ -419,15 +397,12 @@ static void load_and_start(uint32_t dram_size) {
   spl_puts(", leaving EL3 for AArch32 EL1 (SVC)\r\n");
 
 #if AWBM_SPL_RAISES_APP_CPU_FREQ
-  // The clock the application starts on: raise it here, at the very end, so
-  // that the whole boot
-  // (DRAM training, the SD reads) stays on the conservative SPL frequency and
-  // only the application runs at the frequency that depends on the core rail
-  // (AWBM_BOARD_APP_CPU_FREQ_MHZ, the board file's section 7b).
-  // set_cpu_pll() moves the core to the 24 MHz oscillator while PLL_CPUX is
-  // re-programmed and switches back once LOCK is set. PLL_CPUX feeds
-  // CPU_AXI_CFG only: the DRAM, MBUS, AHB and APB clocks and the console UART
-  // (APB2 = oscillator) are unaffected, so no driver state depends on it.
+  // The clock the application starts on: raised here, at the very end, so the
+  // boot (DRAM training, the SD reads) stays on the conservative SPL frequency
+  // and only the application runs at the frequency that depends on the core
+  // rail. set_cpu_pll() moves the core to the oscillator while PLL_CPUX is
+  // re-programmed; PLL_CPUX feeds CPU_AXI_CFG only, so the DRAM, MBUS, AHB,
+  // APB and the console UART are unaffected and no driver state depends on it.
   spl_puts("[ SPL ] CPU -> ");
   spl_putdec(AWBM_BOARD_APP_CPU_FREQ_MHZ);
   spl_puts(" MHz\r\n");
@@ -451,11 +426,9 @@ void spl_main(void) {
   gpio_init();
 
   spl_uart_init();
-  // AWBM_BOARD_NAME already names the SoC, because it is the board's identity
-  // ("OrangePi Zero2 (Allwinner H616)", "OrangePi Zero 3 (Allwinner H618)",
-  // "X96Q TV box (Allwinner H313)"), so the banner must not append one: on the
-  // Zero 2W, the Zero 3 and the X96Q that printed the WRONG chip on the very
-  // line a bring-up starts from.
+  // AWBM_BOARD_NAME already names the SoC (it is the board's identity, e.g.
+  // "OrangePi Zero 3 (Allwinner H618)"), so the banner must not append a chip
+  // name: not every board of this family is an H616.
   spl_puts("\r\n[ SPL ] " AWBM_BOARD_NAME ", SD-card boot, AArch32 EL3\r\n");
 
   // A watchdog that an earlier stage armed resets the whole system (CFG

@@ -18,15 +18,13 @@ extern struct display_timing default_timing;
 extern int display_is_digital;
 extern int display_is_pal;
 
-// HDMI controller output resolution
-// NB: Any change in resolution requires additional changes in the HDMI
-// controller register settings below.
+// HDMI controller output resolution. NB: changing the resolution requires
+// changes in the HDMI controller register settings as well.
 #define DISPLAY_PHYS_RES_X	(display_is_digital ? default_timing.hactive.typ : 720)
 #define DISPLAY_PHYS_RES_Y	(display_is_digital ? default_timing.vactive.typ : (display_is_pal ? 576 : 480))
 
 #define VIDEO_RAM_BYTES 0x180000
 
-// The HDMI registers base address.
 #ifdef AWBM_PLATFORM_h3
   #define HDMI_BASE     0x01EE0000
 #elif defined(AWBM_PLATFORM_h616)
@@ -95,94 +93,69 @@ extern int display_is_pal;
 #define LCD1_TCON1_IO_TRI     MEM(LCD1_BASE + 0x0F4)
 // end H3 only?
 
-// GINT0 (0x004) / GINT1 (0x008) interrupt bits. The bit layout is the same on
-// both SoCs (H3 datasheet 7.2.5.2/7.2.5.3, H616 manual 7.1.6); the *channel*
-// that carries the display output is not, and neither is the event the
-// framework uses as its tick source - so the bit the shared display_init()
-// writes is selected here per platform.
+// GINT0 / GINT1 interrupt bits. The bit layout is the same on both SoCs, the
+// channel that carries the display output and the tick source are not, so the
+// bit that the shared display_init() writes is picked per platform here.
 #ifdef AWBM_PLATFORM_h3
-  // H3 TCON0 (0x01c0c000); the datasheet's "TCON1_*" names refer to channel 1,
-  // the channel the H3's HDMI output runs on:
-  //   bit 30 = TCON1_Vb_Int_En,      bit 28 = TCON1_Line_Int_En,
-  //   bit 14 = TCON1_Vb_Int_Flag,    bit 12 = TCON1_Line_Int_Flag
-  //   (writing 0 to a flag clears it),
-  //   GINT1 bits 11:0 = TCON1_Line_Int_Num, the scan line the line interrupt
-  //   fires on (the inactive lines are counted).
-  // The H3 path has always armed the channel-1 *line* interrupt at line 1
-  // (GINT1 = 1), i.e. the first scan line of a frame; keep that.
+  // H3 TCON0: the datasheet's "TCON1_*" names are channel 1, the channel the
+  // H3's HDMI output runs on. Writing 0 to a flag bit clears it; the H3 path
+  // arms the channel-1 line interrupt at line 1 (GINT1 = 1).
   #define LCD0_GINT0_LINE_INT_EN  BIT(28)
   #define LCD0_GINT0_VB_INT_EN    BIT(30)
   #define LCD0_GINT0_VB_FLAG      BIT(14)
   #define LCD0_GINT0_LINE_FLAG    BIT(12)
   #define LCD0_TICK_INT_EN        LCD0_GINT0_LINE_INT_EN
 #elif defined(AWBM_PLATFORM_h616)
-// TCON_TV0 (0x06515000, manual 7.1.6 "TCON_TV0").
-//
-// The display engine output of the H616 TCON_TV is taken from **channel 1**,
-// i.e. the TCON1_* register block (TCON1_CTL at 0x90, TCON1_BASIC0..5 at
-// 0x94...0xa8 in the manual), so the LCD0_TCON1_* macros above are the
-// right ones for the H616.
-  // SRC_CTL: bits 2:0 = data source of the channel
-  // (0 = DE, 1 = color bar generator, ...), manual 7.1.6.
+  // TCON_TV0 (0x06515000). Its display output comes from channel 1, i.e. the
+  // TCON1_* register block, so the LCD0_TCON1_* macros above are the ones the
+  // H616 path uses.
+  // SRC_CTL bits 2:0: data source of the channel (0 = DE).
   #define LCD0_TCON1_SRC_CTL    MEM(LCD0_BASE + 0x040)
-  // Pad control: on the H6/H616 TCON_TV the pads that matter are the
-  // *channel 0* pad registers (IO_POL at 0x88, IO_TRI at 0x8c) although
-  // the active channel is 1. The channel 1 pad registers (0xf0, 0xf4)
-  // exist as well, they are only used by the R40's channel 1 RGB output.
+  // Pad control: on the H6/H616 TCON_TV the pads that matter are the *channel
+  // 0* pad registers (0x88, 0x8c) although the active channel is 1; the channel
+  // 1 pad registers (0xf0, 0xf4) are only used by the R40's channel 1 output.
   #define LCD0_TCON1_IO_POL     MEM(LCD0_BASE + 0x088)
   #define LCD0_TCON1_IO_TRI     MEM(LCD0_BASE + 0x08C)
   #define LCD0_TCON0_IO_POL     LCD0_TCON1_IO_POL      // 0x88 alias
   #define LCD0_TCON0_IO_TRI     LCD0_TCON1_IO_TRI      // 0x8c alias
   #define LCD0_TCON1_IO_POL_CH1 MEM(LCD0_BASE + 0x0F0) // TCON1_IO_POL_REG
   #define LCD0_TCON1_IO_TRI_CH1 MEM(LCD0_BASE + 0x0F4) // TCON1_IO_TRI_REG
-  // IO_POL (0x88): bits 29:28 = DCLK phase, bit 27 = DE active low,
-  // bit 26 = DCLK active on the falling edge, bit 25 = HSYNC positive,
-  // bit 24 = VSYNC positive.
   #define LCD0_IO_POL_DCLK_PHASE(p) ((((p) & 3)) << 28)
   #define LCD0_IO_POL_DE_NEG        BIT(27)
   #define LCD0_IO_POL_DCLK_NEG      BIT(26)
   #define LCD0_IO_POL_HSYNC_POS     BIT(25)
   #define LCD0_IO_POL_VSYNC_POS     BIT(24)
-  // IO_TRI (0x8c): bit 25 = HSYNC tri-stated, bit 24 = VSYNC tri-stated,
-  // bits n:0 = data pin n tri-stated. On the H616 the DE -> TCON -> HDMI
-  // data path is internal, there are no LCD pins to drive.
+  // IO_TRI: bits 25/24 tri-state HSYNC/VSYNC, bits n:0 tri-state data pin n. On
+  // the H616 the DE -> TCON -> HDMI path is internal, there are no LCD pins.
   #define LCD0_IO_TRI_HSYNC_DIS     BIT(25)
   #define LCD0_IO_TRI_VSYNC_DIS     BIT(24)
   #define LCD0_IO_TRI_ALL           0xffffffff
-  // GCTL (0x00): bit 31 = TCON enable, bit 1 = PAD_SEL, bit 0 = IOMAP
-  // (1 = the pads are driven by channel 1).
   #define LCD0_GCTL_ENABLE          BIT(31)
   #define LCD0_GCTL_PAD_SEL         BIT(1)
   #define LCD0_GCTL_IOMAP_TCON1     BIT(0)
-  // GINT0: bit 30 = vertical blank interrupt enable for channel 1
-  // (BIT(31-pipe)), bit 28 = line interrupt enable, bit 14 = VB flag W1C
-  // (BIT(15-pipe)), bit 12 = line flag W1C; GINT1 bits 11:0 = line
-  // interrupt number.
+  // GINT0: channel 1's vblank enable is BIT(31 - channel) and its flag
+  // BIT(15 - channel) (write 1 to clear); GINT1 bits 11:0 = the line number.
   #define LCD0_GINT0_VB_INT_EN  BIT(30)
   #define LCD0_GINT0_VB_FLAG    BIT(14)
-  // The channel-1 vblank is this SoC's tick source (display_init() arms it,
-  // the handler acknowledges it by clearing LCD0_GINT0_VB_FLAG).
+  // The channel-1 vblank is this SoC's tick source (display_init() arms it).
   #define LCD0_TICK_INT_EN      LCD0_GINT0_VB_INT_EN
 
-// TCON TOP (0x06510000), the block between the DE33 mixer and the TCONs.
-// It has to route mixer0 to a TCON and open the clock gate of that TCON's
-// channel 1 (TCON_TOP_TCON_TV0_GATE below). Bus clock/reset:
-// DISPLAY_IF_TOP_BGR_REG (CCU 0xb5c, bit 0 gate / bit 16 reset).
+// TCON TOP (0x06510000), the block between the DE33 mixer and the TCONs. It
+// has to route mixer 0 to a TCON and open that path's clock gate. Its bus
+// clock/reset is DISPLAY_IF_TOP_BGR_REG (CCU 0xb5c, bit 0 gate / bit 16 reset).
   #define TCON_TOP_BASE             0x06510000
   #define TCON_TOP_PORT_SEL         MEM(TCON_TOP_BASE + 0x01c)
   #define TCON_TOP_GATE_SRC         MEM(TCON_TOP_BASE + 0x020)
-  // PORT_SEL: bits 1:0 = TCON that mixer0 drives, bits 5:4 = TCON that
-  // mixer1 drives. Index space of the H6 family: 0 = TCON_LCD0,
-  // 1 = TCON_LCD1, 2 = TCON_TV0, 3 = TCON_TV1; the H616's TCON_TV0 is
-  // index 2 (an HDMI-capable TCON must be index 2 or 3).
+  // PORT_SEL bits 1:0 = the TCON that mixer 0 drives (bits 5:4: mixer 1). The
+  // H6 family's indices: 0 = TCON_LCD0, 1 = TCON_LCD1, 2 = TCON_TV0,
+  // 3 = TCON_TV1; an HDMI-capable TCON has to be index 2 or 3.
   #define TCON_TOP_PORT_DE0_MSK     (0x3 << 0)
   #define TCON_TOP_PORT_DE0_TV0     2
   #define TCON_TOP_PORT_DE1_MSK     (0x3 << 4)
-  // GATE_SRC: bits 29:28 = TCON that drives the HDMI input; the field is
-  // "TCON index - 1", so TCON_TV0 (index 2) would be 1, while 0 is the
-  // reset value that works on the H616. If the picture stays black, try
-  // TCON_TOP_HDMI_SRC(1). Bits 24/20/16 are the clock gates of the
-  // TCON_TV1/TCON_TV0/DSI paths.
+  // GATE_SRC bits 29:28 = the TCON that drives the HDMI input; the field is
+  // "TCON index - 1", so TCON_TV0 (index 2) would be 1, while 0 is the reset
+  // value that works on the H616. If the picture stays black, try
+  // TCON_TOP_HDMI_SRC(1). Bits 24/20/16 gate the TCON_TV1/TCON_TV0/DSI paths.
   #define TCON_TOP_HDMI_SRC_MSK     (0x3 << 28)
   #define TCON_TOP_HDMI_SRC(v)      (((v) & 3) << 28)
   #define TCON_TOP_TCON_TV0_GATE    BIT(20)
@@ -206,9 +179,7 @@ extern int display_is_pal;
   #define LCD1_IRQ 99
 #endif
 
-// DE2
-
-// same for H616 (DE3.3)
+// Display Engine: DE2 on the H3, DE33 on the H616.
 #define DE_BASE 0x01000000
 
 #ifdef AWBM_PLATFORM_h3
@@ -229,13 +200,9 @@ extern int display_is_pal;
   // DE2: mixer 0 register block.
   #define DE_MIXER0		      (DE_BASE + 0x100000)
 #elif defined(AWBM_PLATFORM_h616)
-  // DE33 (H616): the mixer register file is spread over three windows, all
-  // relative to the DE base at 0x01000000:
-  //   engine: 0x01100000  channels, layers, CSC, scalers
-  //   top:    0x01008100  global control / size / clock / DBuffer
-  //   disp:   0x01028000  the blender block
-  // DE_MIXER0 is the "engine" window (same numeric address as on the DE2,
-  // and the per-channel offsets below are relative to it).
+  // DE33 (H616): the mixer register file is spread over the windows listed in
+  // the DE33 section below. DE_MIXER0 is the "engine" window, at the same
+  // numeric address as the DE2's mixer 0.
   #define DE_MIXER0		      (DE_BASE + 0x100000)
   // "top" (global) and "disp" (blender) windows of the DE33.
   #define DE33_TOP_BASE		      (DE_BASE + 0x008100)
@@ -245,8 +212,7 @@ extern int display_is_pal;
 #ifdef AWBM_PLATFORM_h3
   #define DE_MIXER0_GLB		      (DE_MIXER0 + 0x0)
 #elif defined(AWBM_PLATFORM_h616)
-  // DE33 "top" module = the global registers, ioresource 1 of the mixer,
-  // NOT the start of the DE block.
+  // DE33 "top" module = the global registers, not the start of the DE block.
   #define DE_MIXER0_GLB		      DE33_TOP_BASE
 #endif
 
@@ -257,8 +223,7 @@ extern int display_is_pal;
   #define DE_MIXER0_GLB_DBUFFER       MEM(DE_MIXER0_GLB + 0x008)
   #define DE_MIXER0_GLB_SIZE          MEM(DE_MIXER0_GLB + 0x00C)
 #elif defined(AWBM_PLATFORM_h616)
-  // DE33 global registers: the size and the dbuffer registers swapped
-  // places compared to the DE2.
+  // DE33: the size and the DBuffer registers swapped places versus the DE2.
   #define DE_MIXER0_GLB_DBUFFER       MEM(DE_MIXER0_GLB + 0x010)
   #define DE_MIXER0_GLB_SIZE          MEM(DE_MIXER0_GLB + 0x008)
   #define DE_MIXER0_GLB_CLK           MEM(DE_MIXER0_GLB + 0x00C)
@@ -267,8 +232,8 @@ extern int display_is_pal;
 #ifdef AWBM_PLATFORM_h3
   #define DE_MIXER0_BLD		      (DE_MIXER0 + 0x1000)
 #elif defined(AWBM_PLATFORM_h616)
-  // DE33: the blender is at offset 0x1000 inside the "disp" window, i.e. at
-  // 0x010281000. Its register layout is the DE2 layout below.
+  // DE33: the blender is at offset 0x1000 in the "disp" window and has the DE2
+  // layout.
   #define DE_MIXER0_BLD		      (DE33_DISP_BASE + 0x1000)
 #endif
 
@@ -287,18 +252,15 @@ extern int display_is_pal;
 #define DE_MIXER0_BLD_KEY_MIN(x)      MEM(DE_MIXER0_BLD + 0x0E0 + x * 0x4)
 #define DE_MIXER0_BLD_OUT_COLOR       MEM(DE_MIXER0_BLD + 0x0FC)
 
-// Overlay (layer) registers. The H616 (DE33) has a per-channel layout that
-// is completely different from the DE2 one - the DE_MIXER0_OVL_V_* macros
-// are mapped to the DE33 channel 0 layer below so that the shared code
-// (display_swap_buffers()) keeps working.
+// Overlay (layer) registers. The DE33's per-channel layout is completely
+// different from the DE2 one, so the DE_MIXER0_OVL_V_* macros are mapped to the
+// DE33 channel 0 layer below to keep the shared code working.
 #ifdef AWBM_PLATFORM_h3
   #define DE_MIXER0_OVL_V	      (DE_MIXER0 + 0x2000)
 #elif defined(AWBM_PLATFORM_h616)
   // DE33: channel 0's layer register block. A DE33 channel sits at
-  // map[n] * 0x20000 + 0x1000 of the engine window (the H616 mixer0 map is
-  // {0,6,7,8}), and its layer registers are at +0x30 * layer with the DE2
-  // offsets, so channel 0's layer 0 is at DE_MIXER0 + 0x1000
-  // (= 0x01101000).
+  // map[n] * 0x20000 + 0x1000 of the engine window (mixer 0's map is
+  // {0, 6, 7, 8}), so channel 0's layer 0 is at DE_MIXER0 + 0x1000.
   #define DE_MIXER0_OVL_V	      (DE_MIXER0 + 0x1000)
 #endif
 
@@ -327,12 +289,10 @@ extern int display_is_pal;
 
 #elif defined(AWBM_PLATFORM_h616)
 
-  // DE33: DE_MIXER0_OVL_V is channel 0's layer block (channel base + 0x1000).
-  // A DE33 VI channel has a single layer and uses the DE2 register offsets
-  // (ATTR = base + 0x30*layer + 0x0, SIZE +0x4, COORD +0x8, PITCH
-  // +0xc+4*plane, TOP_LADDR +0x18+4*plane), so the DE2 macro set applies
-  // unchanged; "x" is the layer index, always 0 for channel 0. The overlay
-  // size register is at channel base + 0xe8.
+  // DE33: DE_MIXER0_OVL_V is channel 0's layer block. A DE33 VI channel has a
+  // single layer and uses the DE2 layer register offsets, so the DE2 macro set
+  // applies unchanged ("x" is the layer index, always 0 here). The overlay size
+  // register is at channel base + 0xe8.
   #define DE_MIXER0_OVL_V_ATTCTL(x)     MEM(DE_MIXER0_OVL_V + 0x00 + x * 0x30)
   #define DE_MIXER0_OVL_V_MBSIZE(x)     MEM(DE_MIXER0_OVL_V + 0x04 + x * 0x30)
   #define DE_MIXER0_OVL_V_COOR(x)       MEM(DE_MIXER0_OVL_V + 0x08 + x * 0x30)
@@ -349,11 +309,10 @@ extern int display_is_pal;
 #ifdef AWBM_PLATFORM_h3
   #define DE_MIXER0_VS_BASE	      (DE_MIXER0 + 0x20000)
 #elif defined(AWBM_PLATFORM_h616)
-  // DE33: the vi_scaler of channel 0. NOTE: the DE33 vi_scaler register
-  // layout is *not* the DE2 layout encoded in the DE_MIXER0_VS_* macros
-  // below, so the H616 display code does not use them (scaling is set up
-  // 1:1 via the channel/layer registers); they are only kept so that the
-  // shared DE2 code paths compile.
+  // DE33: the vi_scaler of channel 0. Its register layout is *not* the DE2 one
+  // that the DE_MIXER0_VS_* macros below encode, so the H616 code does not use
+  // them (it runs 1:1 through the channel/layer registers); they exist only so
+  // that the shared DE2 code paths compile.
   #define DE_MIXER0_VS_BASE	      (DE_MIXER0 + 0x3100)
 #endif
 
@@ -383,34 +342,25 @@ extern int display_is_pal;
 #ifdef AWBM_PLATFORM_h616
 
 // ---------------------------------------------------------------------------
-// DE33 (H616 / H618 / H700) specifics
-//
-// The DE33 register file is spread over several windows:
-//   top  : DE_BASE + 0x8100  global control/size/clock/DBuffer
-//                        (= DE_MIXER0_GLB, DE_MIXER0_GLB_*)
-//   ccu  : DE_BASE + 0x8000  clock gates, resets, dividers (DE_SCLK_GATE...)
-//   engine: DE_BASE + 0x100000  channels, layers, CSCs, scalers (= DE_MIXER0)
-//   disp : DE_BASE + 0x280000  the blender block (= DE33_DISP_BASE)
-//
-// Mixer 0 of the H616 has 4 channels with map = {0, 6, 7, 8}: channel 0 is
-// the "VI" channel (RGB/YUV input, has the vi_scaler), channels 1..3 are the
-// "UI" channels. This framework uses channel 0.
+// DE33 (H616) specifics. The register file is spread over several windows:
+//   ccu   : DE_BASE + 0x8000     clock gates, resets, dividers
+//   top   : DE_BASE + 0x8100     global control/size/clock/DBuffer
+//   engine: DE_BASE + 0x100000   channels, layers, CSCs, scalers
+//   disp  : DE_BASE + 0x280000   the blender block
+// Mixer 0 has 4 channels with map = {0, 6, 7, 8}: channel 0 is the "VI"
+// channel (RGB/YUV input, it has the vi_scaler), channels 1..3 are the "UI"
+// channels. This framework uses channel 0.
 
-// DE33 CCU block - in addition to the gates/resets above, two undocumented
-// registers must be written before use: 0 at base + 0x24 and 0xa980 at
-// base + 0x28.
+// DE33 CCU block: besides the gates/resets, two undocumented registers have to
+// be written before use: 0 at base + 0x24 and 0xa980 at base + 0x28.
 #define DE33_CCU_UNKNOWN0             MEM(DE_CLOCK_BASE + 0x024)
 #define DE33_CCU_UNKNOWN1             MEM(DE_CLOCK_BASE + 0x028)
 
-// Channels. Mixer 0 of the H616 has 4 channels (1 "VI" + 3 "UI"), and their
-// register blocks live in 0x20000-byte slots of the engine window; the slot
-// map of mixer 0 is {0, 6, 7, 8}, i.e.
-// channel_base = map[channel] * 0x20000 + 0x1000.
-// Inside the slot "map[n] * 0x20000" of the engine window (DE_MIXER0):
-//   +0x1000  layer registers
-//   +0x1100  channel/pipeline regs  (Allwinner_DE3.0_Spec_V1.0.txt)
-//   +0x3000  vi_scaler
-// and the CSC of a channel sits 0x200 below its layer registers.
+// Channels. Mixer 0 has 4 of them (1 "VI" + 3 "UI") in 0x20000-byte slots of
+// the engine window; its slot map is {0, 6, 7, 8}, so channel_base =
+// map[channel] * 0x20000 + 0x1000. Inside a slot: +0x1000 layer registers,
+// +0x1100 channel/pipeline registers, +0x3000 vi_scaler; the CSC of a channel
+// sits 0x200 below its layer registers.
 #define DE33_CH_MAP(n)                ((n) == 0 ? 0 : (n) + 5) // {0,6,7,8}
 #define DE33_CH_BLOCK(n)              (DE_MIXER0 + DE33_CH_MAP(n) * 0x20000)
 #define DE33_LAYER_BASE(n)            (DE33_CH_BLOCK(n) + 0x1000)
@@ -428,18 +378,15 @@ extern int display_is_pal;
 #define DE33_CH_VSDA(n)               MEM(DE33_CH_BASE(n) + 0x018)
 #define DE33_CH_LBCF(n)               MEM(DE33_CH_BASE(n) + 0x01C)
 #define DE33_CH_KEY_CTL(n)            MEM(DE33_CH_BASE(n) + 0x020)
-  // PIPELINE_MODE: bits 2:0 select the data path (0 = layer direct, no
-  // scaling; 6/7 = scalers), bit 5 = color (CSC) mode, bit 6 = color (CSC)
-  // enable, bit 7 = channel enable.
+  // PIPELINE_MODE bits 2:0 select the data path (0 = layer direct, no scaling;
+  // 6/7 = the scalers).
 #define DE33_CH_SEL_MASK              0x7
 #define DE33_CH_COLOR_MODE            BIT(5)
 #define DE33_CH_COLOR_EN              BIT(6)
 #define DE33_CH_ENABLE                BIT(7)
 
-// The layer of a channel (a DE33 channel has exactly one layer; "n" is the
-// channel number). The DE33 uses the DE2 layer register offsets:
-// ATTR = base + 0x30*layer + 0x0, SIZE +0x4, COORD +0x8, PITCH +0xc +
-// 4*plane, TOP_LADDR +0x18 + 4*plane, overlay size = base + 0xe8.
+// The layer of a channel: a DE33 channel has exactly one layer, so "n" is the
+// channel number. The DE33 kept the DE2 layer register offsets.
 #define DE33_LAYER_ATTR(n)            MEM(DE33_LAYER_BASE(n) + 0x000)
 #define DE33_LAYER_SIZE(n)            MEM(DE33_LAYER_BASE(n) + 0x004)
 #define DE33_LAYER_COOR(n)            MEM(DE33_LAYER_BASE(n) + 0x008)
@@ -450,12 +397,9 @@ extern int display_is_pal;
 #define DE33_LAYER_L1ADDR(n)          MEM(DE33_LAYER_BASE(n) + 0x01C)
 #define DE33_LAYER_L2ADDR(n)          MEM(DE33_LAYER_BASE(n) + 0x020)
 #define DE33_LAYER_OVL_SIZE(n)        MEM(DE33_LAYER_BASE(n) + 0x0E8)
-  // ATTR: bit 0 = layer enable, bits 2:1 = alpha mode (0 = per-pixel,
-  // 1 = layer alpha, 2 = combined), bits 12:8 = pixel format (the DE2
-  // numbering, XRGB8888 = 4), bit 15 = RGB mode (set for RGB formats,
-  // cleared for YCbCr), bits 31:24 = layer alpha. The "pixel" alpha mode
-  // is used when the layer is fully opaque, "layer" (UI channels) resp.
-  // "combined" (VI channels) when a global alpha is to be applied.
+  // ATTR alpha mode: "pixel" while the layer is fully opaque; UI channels use
+  // "layer", the VI channel "combined" (its global alpha is the FCC register
+  // below).
 #define DE33_LAYER_ATTR_EN            BIT(0)
 #define DE33_LAYER_ATTR_ALPHA_MODE(m) ((m) << 1)
 #define DE33_LAYER_ATTR_ALPHA_MODE_PIXEL    (0 << 1)
@@ -466,17 +410,15 @@ extern int display_is_pal;
 #define DE33_LAYER_ATTR_ALPHA(v)      ((v) << 24)
 #define DE33_LAYER_FMT_XRGB8888       4 // DE2 format numbering
 
-// CSC (color space conversion unit) of a channel, 0x200 below the channel's
-// layer registers; used for YCbCr input only. CTRL at +0x0 (bit 0 =
-// enable), COEFF(i) at +0x10 + 4*i (17 bit signed Q13 coefficients).
+// CSC (color space conversion unit) of a channel; used for YCbCr input only.
+// Its coefficients are 17 bit signed Q13 values.
 #define DE33_CSC_CTRL(n)              MEM(DE33_CSC_BASE(n) + 0x000)
 #define DE33_CSC_COEFF(n, i)          MEM(DE33_CSC_BASE(n) + 0x010 + (i) * 4)
 #define DE33_CSC_EN                   BIT(0)
 
-// Sub-engine enable registers of the DE33 engine window. None of these
-// "enhancement" sub-engines is needed for a plain RGB framebuffer (the
-// "FCC" unit provides the VI global alpha, see below), so all of them are
-// kept disabled (write 0 to their EN register).
+// Sub-engine EN registers of the DE33 engine window: none of these
+// enhancement units is needed for a plain RGB framebuffer, so all are kept
+// disabled (write 0) - except FCC, which provides the VI global alpha.
 #define DE33_EN_FCE                   (DE_MIXER0 + 0x70000)
 #define DE33_EN_PEAK                  (DE_MIXER0 + 0x70800)
 #define DE33_EN_LCTI                  (DE_MIXER0 + 0x71000)
@@ -491,12 +433,10 @@ extern int display_is_pal;
   // layer alpha goes to the FCC unit at 0xaa000 + 0x90, not to the ALPHA
   // field of the layer attribute register.
 #define DE33_FCC_GLOBAL_ALPHA         MEM(DE_MIXER0 + 0xaa090)
-  //  Bits 31:24  GLOBAL_ALPHA  global alpha value, 0..255 (255 = opaque).
 #define DE33_FCC_SET_GLOBAL_ALPHA(v)  ((v) << 24)
 #define DE33_FMT_CTRL                 MEM(DE_MIXER0 + 0xa8004)
 
-// Blender: the DE33 keeps it at offset 0x1000 inside the "disp" window, so
-// this block is at 0x010281000 and has the DE2 layout.
+// Blender: at offset 0x1000 in the DE33 "disp" window, with the DE2 layout.
 #define DE33_BLD_BASE                 (DE33_DISP_BASE + 0x1000)
 #define DE33_BLD_PIPE_CTL             MEM(DE33_BLD_BASE + 0x000)
 #define DE33_BLD_FC_COLOR(n)          MEM(DE33_BLD_BASE + 0x004 + (n) * 0x10)
@@ -508,19 +448,16 @@ extern int display_is_pal;
 #define DE33_BLD_OUTSIZE              MEM(DE33_BLD_BASE + 0x08C)
 #define DE33_BLD_MODE(n)              MEM(DE33_BLD_BASE + 0x090 + (n) * 4)
 #define DE33_BLD_OUTCTL               MEM(DE33_BLD_BASE + 0x0FC)
-  // PIPE_CTL: bit 8+n enables pipeline n, bit n enables the fill
-  // (background) color of pipeline n; the pipeline enable bits are in
-  // bits 12:8. ROUTE selects the channel feeding each pipeline, 4 bits
-  // per pipeline (shift 4*n).
+  // PIPE_CTL: the pipeline enable bits are the field 12:8, the fill-color
+  // enable of pipeline n is bit n. ROUTE selects the channel feeding each
+  // pipeline, 4 bits per pipeline.
 #define DE33_BLD_PIPE_CTL_EN(n)       BIT(8 + (n))
 #define DE33_BLD_PIPE_CTL_EN_MSK      0x1f00
 #define DE33_BLD_PIPE_CTL_FC_EN(n)    BIT(n)
 #define DE33_BLD_ROUTE_SHIFT(n)       ((n) * 4)
 #define DE33_BLD_ROUTE_MSK(n)         (0xf << ((n) * 4))
-  // MODE(n) is indexed by *pipeline* only, one register per pipeline at
-  // base + 0x90 + 4*x - the H616 mixer has 4 of them. Every pipeline is
-  // programmed with DE33_BLD_MODE_DEF, and DE33_BLEND_COLOR_BLACK is the
-  // background resp. the fill color of the bottom pipeline.
+  // MODE(n) is indexed by pipeline (the H616 mixer has 4), not by channel;
+  // DE33_BLEND_COLOR_BLACK is the background/fill color of the bottom one.
 #define DE33_BLD_MODE_DEF             0x03010301
 #define DE33_BLEND_COLOR_BLACK        0xff000000
 

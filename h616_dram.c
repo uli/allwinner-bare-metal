@@ -9,27 +9,16 @@
 //   arch/arm/mach-sunxi/dram_helpers.c                (register waits, memtest)
 //   arch/arm/include/asm/arch-sunxi/dram_sun50i_h616.h (register layouts)
 // GPL-2.0+ (C) 2015 Hans de Goede, (C) 2017-2020 Jernej Skrabec, Icenowy
-// Zheng. The driver carries the two memory types the boards of this tree
-// have: DDR3-1333 (u-boot CONFIG_SUNXI_DRAM_H616_DDR3_1333, the OrangePi
-// Zero2 and the X96Q) and LPDDR4-2133 (CONFIG_SUNXI_DRAM_H616_LPDDR4, the
-// OrangePi Zero 2W and Zero 3). u-boot's runtime switch on dram_t->type is
-// the compile-time AWBM_H616_DRAM_LPDDR4 knob of the board file here, so
-// every image carries exactly its own path. The LPDDR3 and DDR4 branches
-// of the u-boot driver are left out.
+// Zheng.
 //
-// Three adaptations for this environment, all deliberate:
-//  - u-boot's panic()/debug() become spl_fatal()/nothing, and
-//    mctl_await_completion() is bounded by an iteration count instead of
-//    timer_get_us(), because the SPL has no timer running.
-//  - No 64-bit runtime arithmetic: this toolchain has no AArch32 libgcc for
-//    -mcpu=cortex-a53, so a 64-bit division by a variable would be an
-//    undefined symbol. u-boot's 1ULL << (cols + rows + 3) shifts fold to
-//    constants here (the loop bounds are constant), and the size arithmetic
-//    is done in 32 bits, which is enough for the sizes the H616 maps.
-//  - The training/detection helpers take the board parameters as const data
-//    (u-boot's mctl_phy_bit_delay_compensation() shifts the caller's
-//    dram_para fields, which is impossible with a const pointer; the field
-//    indexing is spelled out here instead).
+// u-boot's runtime switch on the memory type is the compile-time
+// AWBM_H616_DRAM_LPDDR4 knob of the board file; the LPDDR3 and DDR4
+// branches are left out.
+// The register waits are bounded by an iteration count: the SPL has no
+// timer running.
+// No 64-bit runtime arithmetic: this toolchain has no AArch32 libgcc for
+// -mcpu=cortex-a53, so a 64-bit division by a variable is an undefined
+// symbol.
 
 #ifdef AWBM_PLATFORM_h616
 
@@ -44,12 +33,9 @@
 #include <stdint.h>
 
 // ---------------------------------------------------------------------------
-// Volatile MMIO access, and the read-modify-write helpers u-boot uses under
-// these names.
+// Read-modify-write helpers (the MMIO accessors come from h616_spl.h).
 // ---------------------------------------------------------------------------
 
-// Volatile MMIO access comes from h616_spl.h (rd32/wr32); the
-// read-modify-write helpers u-boot uses under these names are defined here.
 #define setbits_le32(addr, mask) wr32(addr, rd32(addr) | (uint32_t)(mask))
 #define clrbits_le32(addr, mask) wr32(addr, rd32(addr) & ~(uint32_t)(mask))
 #define clrsetbits_le32(addr, clear, set)                                      \
@@ -164,17 +150,15 @@ struct mctl_ctl_reg {
 #define MCTL_COM                                                     \
   ((volatile struct mctl_com_reg *)(uintptr_t)H616_DRAM_COM_BASE)
 
-// DRAM PHY MMIO window. Accessible only after mctl_ctrl_init() enabled it
-// through MCTL_COM->unk_0x500 (u-boot: "this write seems to enable PHY MMIO
-// region").
+// DRAM PHY MMIO window. Accessible only after mctl_ctrl_init() has enabled
+// it through MCTL_COM->unk_0x500.
 #define PHY0(offset) (H616_DRAM_PHY0_BASE + (offset))
 
-// The R_PRCM registers of the DRAM bring-up (u-boot CCU_PRCM_RES_CAL_CTRL /
-// CCU_PRCM_OHMS240, R_PRCM offsets 0x310 / 0x318).
+// The R_PRCM registers of the DRAM bring-up (offsets 0x310 / 0x318).
 #define PRCM_RES_CAL_CTRL_REG (H616_PRCM_BASE + 0x310)
 #define PRCM_OHMS240_CTRL_REG (H616_PRCM_BASE + 0x318)
 
-// Controller register fields (u-boot dram_sun50i_h616.h).
+// Controller register fields.
 #define MSTR_DEVICETYPE_DDR3 BIT(0)
 #define MSTR_DEVICETYPE_LPDDR4 BIT(5) // the type field of the LPDDR4 sets
 #define MSTR_2TMODE BIT(10)
@@ -191,13 +175,12 @@ struct mctl_ctl_reg {
 #define TPR10_READ_CALIBRATION BIT(21)
 #define TPR10_READ_TRAINING BIT(22)
 #define TPR10_WRITE_TRAINING BIT(23)
-// u-boot tests BIT(30) of TPR10 to switch the bit delay compensation to the
-// field encoding the LPDDR3/LPDDR4 boot0 parameter sets use. None of the
-// DDR3-1333 parameter sets of this framework's boards sets it.
+// Selects the alt field encoding of the bit delay compensation, which the
+// LPDDR4 parameter sets use; no DDR3-1333 set of this tree sets it.
 #define TPR10_ALT_FIELD_ENCODING BIT(30)
 
-// Board DRAM parameters; the field names are u-boot's struct dram_para ones,
-// the values come from the AWBM_H616_DRAM_* knobs in h616_dram.h.
+// Board DRAM parameters; the values come from the AWBM_H616_DRAM_* knobs in
+// h616_dram.h.
 struct dram_para {
   uint32_t clk; // DRAM clock in MHz
   uint32_t dx_odt, dx_dri, ca_dri, odt_en;
@@ -213,17 +196,15 @@ static struct h616_dram_config sDRAMConfig;
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 
 // A time in nanoseconds in controller clock cycles. The controller runs at
-// half the DRAM clock rate (DDR), u-boot ns_to_t().
+// half the DRAM clock rate (DDR).
 static inline uint32_t ns_to_t(uint32_t nanoseconds) {
   const uint32_t ctrl_freq = DRAM_CLK_MHZ / 2;
   return (ctrl_freq * nanoseconds + 999) / 1000;
 }
 
-// Wait until (register & mask) == value. u-boot mctl_await_completion()
-// allows 1 s; the SPL has no timer, so the bound is an iteration count,
-// which at the 24 MHz the SPL runs at is on the order of seconds. Reaching
-// it means the DRAM blocks stopped answering (reset not released, clock off,
-// or dead memory), which is fatal - the SPL says so on the console.
+// Wait until (register & mask) == value. Bounded by an iteration count (the
+// SPL has no timer); reaching the bound means the DRAM blocks stopped
+// answering (reset not released, clock off, or dead memory).
 static void mctl_await_completion(volatile uint32_t* reg, uint32_t mask,
                                   uint32_t value) {
   uint32_t remaining = 40000000u;
@@ -235,10 +216,9 @@ static void mctl_await_completion(volatile uint32_t* reg, uint32_t mask,
 }
 
 // ---------------------------------------------------------------------------
-// MBUS QoS / bandwidth limiting for every master (u-boot
-// mctl_set_master_priority(), values from the vendor boot0). Not strictly
-// required for DRAM to work, but without it every peripheral of the
-// framework (DMA, DE, USB, ...) runs with the reset QoS.
+// MBUS QoS / bandwidth limiting for every master (values from the vendor
+// boot0). Not required for DRAM to work; without it every master runs with
+// the reset QoS.
 // ---------------------------------------------------------------------------
 
 #define MBUS_QOS_LOWEST 0
@@ -292,9 +272,8 @@ static void mctl_set_master_priority(void) {
 }
 
 // ---------------------------------------------------------------------------
-// Clock and reset bring-up (u-boot mctl_sys_init()). This is what makes the
-// DRAM/MBUS/PHY register windows answer at all: PLL_DDR0, the DRAM mod clock
-// and gate, the MBUS clock and reset, the controller clock enable hack.
+// Clock and reset bring-up. Until this has run, the DRAM / MBUS / PHY
+// register windows do not answer.
 // ---------------------------------------------------------------------------
 
 static void mctl_sys_init(uint32_t clk_rate) {
@@ -342,8 +321,8 @@ static void mctl_sys_init(uint32_t clk_rate) {
 }
 
 // ---------------------------------------------------------------------------
-// SDRAM address mapping (u-boot mctl_set_addrmap()): rank, bank, column and
-// row bit positions in the DRAM address space.
+// SDRAM address mapping: rank, bank, column and row bit positions in the
+// DRAM address space.
 // ---------------------------------------------------------------------------
 
 static void mctl_set_addrmap(const struct h616_dram_config* config) {
@@ -434,14 +413,11 @@ static void mctl_set_addrmap(const struct h616_dram_config* config) {
   MCTL->addrmap[8] = 0x3F3F;
 }
 
-// The DQ<->DQS pin mapping the PHY uses (u-boot's CONFIG_DRAM_SUNXI_PHY_
-// ADDR_MAP_0 table, the default for the H616 family: SUN50I_GEN_H6 selects
-// map 0, Kconfig). It is the byte-permuted wiring of the Zero2-class boards;
-// map 1 is the alternative board wiring, select it with
-// AWBM_H616_DRAM_PHY_MAP1 in the board file (it is an override knob of its
-// section 7). u-boot has one map pair PER MEMORY TYPE (the vendor boot0 of
-// each type wires the pads differently), so the table depends on
-// AWBM_H616_DRAM_LPDDR4 as well.
+// The DQ<->DQS pin mapping the PHY uses. Map 0 is the H616 family default
+// (the byte-permuted wiring of the Zero2-class boards), map 1 the
+// alternative board wiring (AWBM_H616_DRAM_PHY_MAP1 in the board file). The
+// vendor boot0 wires the pads differently per memory type, so the table
+// depends on AWBM_H616_DRAM_LPDDR4 as well.
 #if AWBM_H616_DRAM_LPDDR4
 #ifdef AWBM_H616_DRAM_PHY_MAP1
 static const uint8_t phy_init[] = {
@@ -477,12 +453,11 @@ static const uint8_t phy_init[] = {
 static void mctl_phy_configure_odt(const struct dram_para* para) {
   uint32_t val;
 #if AWBM_H616_DRAM_LPDDR4
-  // u-boot's LPDDR4 case: one register per DQ byte group takes BIT(4)
-  // instead of BIT(5) (undocumented, only the LPDDR4 boot0 writes it), the
-  // SECOND register of every driver-impedance pair takes the fixed code
-  // 0x04040404, from which MASK_BYTE() yields 4 for every lane, and the
-  // second register of every ODT pair takes 0, i.e. LPDDR4 terminates
-  // nothing on those signals.
+  // LPDDR4: one register per DQ byte group takes BIT(4) instead of BIT(5)
+  // (undocumented, only the LPDDR4 boot0 writes it), the SECOND register of
+  // every driver-impedance pair takes the fixed code 0x04040404, from which
+  // MASK_BYTE() yields 4 for every lane, and the second register of every
+  // ODT pair takes 0, i.e. LPDDR4 terminates nothing on those signals.
   const uint32_t dri_hi = 0x04040404;
   const uint32_t odt_hi = 0;
 
@@ -491,8 +466,7 @@ static void mctl_phy_configure_odt(const struct dram_para* para) {
   clrsetbits_le32(PHY0(0x410), BIT(5), BIT(4));
   clrsetbits_le32(PHY0(0x450), BIT(5), BIT(4));
 #else
-  // DDR3: both registers of a pair take the code of the same lane, which is
-  // what the writes below did before the LPDDR4 path existed.
+  // DDR3: both registers of a pair take the code of the same lane.
   const uint32_t dri_hi = para->dx_dri;
   const uint32_t odt_hi = para->dx_odt;
 #endif
@@ -528,8 +502,8 @@ static void mctl_phy_configure_odt(const struct dram_para* para) {
 
 
 // ---------------------------------------------------------------------------
-// PHY training (u-boot mctl_phy_*()). All of these run against the PHY MMIO
-// window, which mctl_ctrl_init() has to enable first.
+// PHY training. All of these run against the PHY MMIO window, which
+// mctl_ctrl_init() has to enable first.
 // ---------------------------------------------------------------------------
 
 // DQS write leveling: the PHY measures the DQS trace length of every byte
@@ -540,10 +514,9 @@ static bool mctl_phy_write_leveling(const struct h616_dram_config* config) {
   bool result = true;
   uint32_t val;
   // The mode register values the PHY writes during leveling. DDR3: MR2 with
-  // the write-leveling-enable bit. LPDDR4: u-boot's 0x1b/0 pair - the
-  // vendor LPDDR4 boot0 has no write-leveling mode for this IP (u-boot
-  // carries the same "check if this is possible at all" TODO), so no LPDDR4
-  // parameter set of this tree enables TPR10_WRITE_LEVELING.
+  // the write-leveling-enable bit. LPDDR4 has no write-leveling mode for
+  // this IP, so no LPDDR4 parameter set of this tree enables
+  // TPR10_WRITE_LEVELING; the 0x1b/0 pair is a placeholder.
 #if AWBM_H616_DRAM_LPDDR4
   const uint32_t wl_mr_value = 0x1b, wl_mr_ctrl = 0;
 #else
@@ -552,7 +525,6 @@ static bool mctl_phy_write_leveling(const struct h616_dram_config* config) {
 
   clrsetbits_le32(PHY0(8), 0xc0, 0x80);
 
-  // The mode register values the PHY writes during leveling.
   wr32(PHY0(0xc), wl_mr_value);
   wr32(PHY0(0x10), wl_mr_ctrl);
 
@@ -600,13 +572,10 @@ static bool mctl_phy_write_leveling(const struct h616_dram_config* config) {
 }
 
 // RX DQS gate calibration: the PHY searches the window in which the read
-// DQS strobe arrives (one bit lane group at a time) and reports the widest
-// window it found; the maximum of the four result registers is written back
-// as the sample point offset. The loop ends either with all lanes done
-// (== val) or with the error bit (0x20) set.
-//
-// u-boot lets this loop run unbounded; the SPL bounds it, because a broken
-// board must produce a console message, not silence.
+// DQS strobe arrives, one bit-lane group at a time, and the widest window it
+// reports becomes the sample point offset. The loop ends when all lanes are
+// done (== val) or when the error bit (0x20) is set.
+// Bounded, so that a broken board produces a console message, not silence.
 static bool mctl_phy_read_calibration(const struct h616_dram_config* config) {
   bool result = true;
   uint32_t val, tmp, attempts;
@@ -679,8 +648,7 @@ static bool mctl_phy_read_training(const struct h616_dram_config* config) {
   int i;
 
 #if AWBM_H616_DRAM_LPDDR4
-  // u-boot's LPDDR4 case: the read training of LPDDR4 starts from a zeroed
-  // window register pair.
+  // LPDDR4: the read training starts from a zeroed window register pair.
   wr32(PHY0(0x800), 0);
   wr32(PHY0(0x81c), 0);
 #endif
@@ -749,9 +717,8 @@ static bool mctl_phy_read_training(const struct h616_dram_config* config) {
 
     // The rank is selected by PHY0(0x198) bits[1:0] alone: the PHY has ONE
     // read-training status register per byte group, 0x840 / 0xa40, and both
-    // rank passes poll it (0x8e0 is the WRITE training status, which the
-    // read-training state machine never sets - polling it always runs into
-    // the wait bound). u-boot and the A523 port poll 0x840/0xa40 here too.
+    // rank passes poll it. 0x8e0 is the WRITE training status, which the
+    // read-training state machine never sets - polling it always times out.
     mctl_await_completion((volatile uint32_t*)PHY0(0x840), 0xc, 0xc);
     if (rd32(PHY0(0x840)) & 3)
       result = false;
@@ -866,17 +833,14 @@ static bool mctl_phy_write_training(const struct h616_dram_config* config) {
 
 
 // ---------------------------------------------------------------------------
-// Static delay-line compensation of the write data strobe (DQS) and the data
-// lines (DQ). The vendor boot0 parameter set encodes eight delay fields per
-// group in TPR11 (DQS group) and TPR12 (DQ group); the "alt" encoding the
-// LPDDR3/LPDDR4 parameter sets use (TPR10 bit 30) widens the four loop fields
-// to 6 bits in place and moves the four quad fields to ODT_EN.
+// Static delay-line compensation of the write DQS and DQ lines. The vendor
+// parameter set encodes eight delay fields per group in TPR11 (DQS group)
+// and TPR12 (DQ group); the "alt" encoding of the LPDDR4 sets (TPR10 bit 30)
+// widens the four loop fields to 6 bits in place and moves the four quad
+// fields to ODT_EN.
 //
-// Each of the eight fields goes to either a block of nine delay lines (the
-// loop: two adjacent registers per lane plus a copy 0x30 bytes above) or a
-// quad of four registers (the DQS/DQ lines of the second byte group). One
-// table entry per field keeps the two encodings and the two groups from
-// multiplying into 32 hand-written blocks.
+// One table entry per field, so that the two encodings and the two groups do
+// not multiply into 32 hand-written blocks.
 // ---------------------------------------------------------------------------
 
 struct dx_field {
@@ -932,13 +896,9 @@ static const struct dx_field dx_delay_fields_0[] = {
 #define DX_FIELD_COUNT(table) (sizeof(table) / sizeof((table)[0]))
 
 // The value of one delay field, right-aligned by a shift and then shifted
-// back to the width the PHY register wants.
-//
-// The normal encoding always comes from TPR11/TPR12. The alt encoding the
-// LPDDR3/LPDDR4 parameter sets use splits the eight fields by their
-// destination: the four loop fields stay in TPR11/TPR12 (at bits 0, 8, 16,
-// 24) and only grow from 5 to 6 bits, the four quad fields move to ODT_EN.
-// .alt_from_tpr is what selects the source register.
+// back to the width the PHY register wants. In the alt encoding the four
+// loop fields stay in TPR11/TPR12 (at bits 0, 8, 16, 24, 6 bits wide) and
+// the four quad fields move to ODT_EN; .alt_from_tpr selects the source.
 static uint32_t dx_field_value(const struct dram_para* para, uint32_t tpr,
                                const struct dx_field* field) {
   if (para->tpr10 & TPR10_ALT_FIELD_ENCODING) {
@@ -951,12 +911,8 @@ static uint32_t dx_field_value(const struct dram_para* para, uint32_t tpr,
 // A group of eight fields: clear the handshake bit, take the DQS/DQ lines out
 // of the training mux, write every field, then set the handshake bit again -
 // which is what applies the delay lines in the PHY.
-//
 // setup_reg 0 = none (PHY0(0) is the PHY ID register, never written).
-//
-// extra_clear_reg/mask is the clear u-boot's LPDDR4 case adds to the DQS
-// group, after the setup write and before the delay lines (PHY0(4) BIT(7)).
-// 0 = none, which is what the DDR3 sets pass; the test folds away.
+// extra_clear_reg/mask = the extra clear the LPDDR4 DQS group needs, 0 = none.
 static void mctl_phy_dx_delay_group(const struct dram_para* para,
                                     const struct dx_field* fields,
                                     uint32_t field_count, uint32_t tpr,
@@ -1015,10 +971,9 @@ static void mctl_phy_bit_delay_compensation(const struct dram_para* para) {
                             0x54, 0x80, 4, 0, 0, 0, 0);
 }
 
-// Command/address and clock delay lines, from TPR10 (and the two extra fields
-// in TPR0, which the vendor sets encode in TPR0 bits 31/30). Written before
-// the DQ/DQS groups: the CKE/CK/CS lines have one delay line per pin, the
-// register at PHY0(0x780) is the block of 32 for the data/clock pair.
+// Command/address and clock delay lines, from TPR10 (plus the two extra
+// fields in TPR0 bits 31/30). Written before the DQ/DQS groups; the CKE/CK/CS
+// lines have one delay line per pin, PHY0(0x780) is the block of 32.
 static void mctl_phy_ca_bit_delay_compensation(
     const struct dram_para* para, const struct h616_dram_config* config) {
   uint32_t val;
@@ -1041,11 +996,10 @@ static void mctl_phy_ca_bit_delay_compensation(
   // wires CK/CKE to (the two halves of the PHY's CA block).
   val = (para->tpr10 >> 7) & 0x1e;
 #if AWBM_H616_DRAM_LPDDR4
-  // u-boot's LPDDR4 case: the CK/CKE/CS delay lines are ONE register here,
-  // TPR0 bit 31 and TPR2 bit 0 select nothing, and rank 2 takes one more
-  // register. Note this is also where the LPDDR4 TPR10 CA delay field (the
-  // same (tpr10 >> 7) & 0x1e value) goes to PHY0(0x788) instead of the DDR3
-  // pin-set-dependent register.
+  // LPDDR4: the CK/CKE/CS delay lines are ONE register, and rank 2 takes one
+  // more. The TPR10 CA delay field (the (tpr10 >> 7) & 0x1e value computed
+  // above) goes to PHY0(0x788) here, to a pin-set-dependent register in the
+  // DDR3 path.
   wr32(PHY0(0x788), val);
   if (config->ranks == 2) {
     val = (para->tpr10 >> 11) & 0x1e;
@@ -1087,11 +1041,8 @@ static void mctl_phy_ca_bit_delay_compensation(
 // ---------------------------------------------------------------------------
 // PHY init: the ZQ/ODT/DLL setup, the DQ<->DQS pin map, the DFI init
 // handshake, the SDRAM mode-register writes and the training sequence.
-// The sites u-boot switches on the memory type are the ZQ/DLL times, the
-// TPR6 byte that carries the DQ read gate value, the PHY type field, the CA
-// bit delay register and the mode-register sequence; all of them are
-// compile-time selected by AWBM_H616_DRAM_LPDDR4. The u-boot LPDDR3 and
-// DDR4 cases are absent here.
+// Every site the vendor driver switches on the memory type is compile-time
+// selected here by AWBM_H616_DRAM_LPDDR4.
 // ---------------------------------------------------------------------------
 
 static bool mctl_phy_init(const struct dram_para* para,
@@ -1103,8 +1054,8 @@ static bool mctl_phy_init(const struct dram_para* para,
   unsigned int i;
 
 #if AWBM_H616_DRAM_LPDDR4
-  // u-boot's LPDDR4 case: the PHY comes up with the second DX delay group
-  // pad mux (PHY0(4) BIT(7)) cleared.
+  // LPDDR4: the PHY comes up with the second DX delay group pad mux
+  // (PHY0(4) BIT(7)) cleared.
   clrbits_le32(PHY0(4), 0x80);
 #endif
 
@@ -1150,8 +1101,8 @@ static bool mctl_phy_init(const struct dram_para* para,
   if (para->tpr10 & TPR10_CA_BIT_DELAY)
     mctl_phy_ca_bit_delay_compensation(para, config);
 
-  // DQ read gate / drive-strength byte from TPR6, which of the four bytes
-  // of TPR6 carries it depends on the memory type (u-boot's switch).
+  // DQ read gate / drive-strength byte from TPR6; which of its four bytes
+  // carries it depends on the memory type.
 #if AWBM_H616_DRAM_LPDDR4
   val = (para->tpr6 >> 24) & 0xff;
 #else
@@ -1244,11 +1195,10 @@ static bool mctl_phy_init(const struct dram_para* para,
   mctl_await_completion(&MCTL->mrctrl0, BIT(31), 0);
 #else
   // LPDDR4 mode registers: the "mrctrl1 = (register << 8) | value, mrctrl0 =
-  // 0x80000030" pair writes one LPDDR4 mode register, and the last four
-  // extended-mode writes need the 10 us delay on BOTH sides of the command
-  // (the vendor LPDDR4 boot0 sequence u-boot reproduces; MR11 and MR12
-  // change the ODT and the DQ-RW pulse width, which need tMRD + the LPDDR4
-  // mode-register set time before the next command).
+  // 0x80000030" pair writes one mode register. The last four extended-mode
+  // writes need the 10 us delay on BOTH sides of the command: MR11 and MR12
+  // change the ODT and the DQ-RW pulse width, which need tMRD + the
+  // mode-register set time before the next command.
   static const uint32_t lpddr4_mr[] = {0x0, 0x134, 0x21b, 0x333, 0x403};
 
   for (uint32_t m = 0; m < sizeof(lpddr4_mr) / sizeof(lpddr4_mr[0]); m++) {
@@ -1330,12 +1280,9 @@ static bool mctl_phy_init(const struct dram_para* para,
 
 // ---------------------------------------------------------------------------
 // SDRAM timing parameters. Exactly ONE of the two functions below is built,
-// for the memory type of the board: the DDR3-1333 set of the vendor boot0
-// (u-boot dram_timings/h616_ddr3_1333.c, values with their JEDEC source), or
-// the LPDDR4-2133 set (u-boot dram_timings/h616_lpddr4_2133.c, the boot0
-// values for the H618 + LPDDR4 OrangePi Zero 3). Both are programmed for the
-// clock rate of AWBM_H616_DRAM_CLK, so a board that raises that clock has to
-// provide its own timing set.
+// for the memory type of the board (DDR3-1333 / LPDDR4-2133). Both are
+// programmed for the clock rate of AWBM_H616_DRAM_CLK, so a board that
+// raises that clock has to provide its own timing set.
 // ---------------------------------------------------------------------------
 
 #if !AWBM_H616_DRAM_LPDDR4
@@ -1426,10 +1373,9 @@ static void mctl_set_timing_params(const struct dram_para* para) {
 #else // AWBM_H616_DRAM_LPDDR4
 
 static void mctl_set_timing_params(const struct dram_para* para) {
-  // LPDDR4-2133, the Allwinner boot0 values of an H618 board with LPDDR4
-  // (u-boot dram_timings/h616_lpddr4_2133.c). The nCK values of LPDDR4 are
-  // twice the DDR3 ones in parts per burst: LPDDR4 is x16 per channel and
-  // runs BL16, so tCCD (the write-to-write gap on the same bank) is 4nCK.
+  // LPDDR4-2133 timings: the vendor boot0 values of an H618 + LPDDR4 board.
+  // The nCK values are twice the DDR3 ones in parts per burst: LPDDR4 is x16
+  // per channel and runs BL16, so tCCD is 4nCK.
   (void)para; // the LPDDR4 boot0 set is a fixed list, no TPR2 variants
 
   uint32_t tccd = 4;            /* LPDDR4: 4nCK */
@@ -1524,10 +1470,9 @@ static bool mctl_ctrl_init(const struct dram_para* para,
   setbits_le32(&MCTL_COM->unk_0x008, 0xff00);
 
 #if AWBM_H616_DRAM_LPDDR4
-  // u-boot's LPDDR4 case: DRAM_COM 0x50 = 1. The manual does not document
-  // this register, and only the LPDDR4 boot0 writes it (it sits in the
-  // MBUS block's reserved window, next to the "make the window accessible"
-  // bits of unk_0x500).
+  // LPDDR4 writes DRAM_COM 0x50 = 1. Undocumented register, in the MBUS
+  // block's reserved window next to the "make the window accessible" bits
+  // of unk_0x500.
   wr32(&MCTL_COM->unk_0x050, 1);
 #endif
   clrsetbits_le32(&MCTL->sched[0], 0xff00, 0x3000);
@@ -1537,7 +1482,7 @@ static bool mctl_ctrl_init(const struct dram_para* para,
   setbits_le32(&MCTL_COM->unk_0x008, 0xff00);
 
   // Master register: active ranks, burst length, device type, bus width.
-  // LPDDR4 runs BL16 and has no 2T mode (u-boot's type switch).
+  // LPDDR4 runs BL16 and has no 2T mode.
 #if AWBM_H616_DRAM_LPDDR4
   reg_val = MSTR_ACTIVE_RANKS(config->ranks) | MSTR_BURST_LENGTH(16) |
             MSTR_DEVICETYPE_LPDDR4;
@@ -1546,11 +1491,9 @@ static bool mctl_ctrl_init(const struct dram_para* para,
             MSTR_DEVICETYPE_DDR3 | MSTR_2TMODE;
 #endif
   reg_val |= config->bus_full_width ? MSTR_BUSWIDTH_FULL : MSTR_BUSWIDTH_HALF;
-  // u-boot writes this as writel(BIT(31) | BIT(30) | reg_val, &mctl_ctl->mstr)
-  // - u-boot's writel takes (value, address), this file's wr32 takes
-  // (address, value). Bits 31:30 are part of the VALUE u-boot writes (the
-  // undocumented top pair of the master register), and the address of
-  // MCTL->mstr is not a value that belongs in it.
+  // Bits 31:30 are part of the value (the undocumented top pair of the
+  // master register), not the register address: u-boot's writel() takes
+  // (value, address), this file's wr32 takes (address, value).
   wr32(&MCTL->mstr, BIT(31) | BIT(30) | reg_val);
 
   // ODT: which rank terminates which (0x0201 = rank 0 terminates rank 0, ...).
@@ -1566,9 +1509,7 @@ static bool mctl_ctrl_init(const struct dram_para* para,
   wr32(&MCTL->unk_0x3240, reg_val);
   wr32(&MCTL->unk_0x4240, reg_val);
 
-  // u-boot's writel(BIT(31), &mctl_com->cr) - (value, address) there, so the
-  // pair is (address, value) here, as everywhere in this file: BIT(31) of the
-  // MBUS/common control register enables it.
+  // BIT(31) of the MBUS / common control register enables it.
   wr32(&MCTL_COM->cr, BIT(31));
 
   mctl_set_addrmap(config);
@@ -1620,9 +1561,8 @@ static bool mctl_ctrl_init(const struct dram_para* para,
 }
 
 // The two steps every detection pass runs: clocks/resets, then the controller
-// and the PHY (u-boot mctl_core_init()). The rank/width detection calls this
-// repeatedly with different configurations and looks at the result, so it
-// reports failure instead of stopping the SPL.
+// and the PHY. The rank/width detection calls this repeatedly with different
+// configurations, so it reports failure instead of stopping the SPL.
 static bool mctl_core_init(const struct dram_para* para,
                            const struct h616_dram_config* config) {
   mctl_sys_init(para->clk);
@@ -1633,14 +1573,12 @@ static bool mctl_core_init(const struct dram_para* para,
 
 
 // ---------------------------------------------------------------------------
-// Rank / bus-width / size detection (u-boot dram_dw_helpers.c). The controller
-// has to be told how the DRAM is wired, and nothing in the SID/eFuse says so:
-// the driver *probes*. The rank/width probe simply tries the four shapes in
-// decreasing order of demand, and the size probe writes a pattern of address
-// words at the start of DRAM and looks for the aliasing that a missing address
-// bit produces: reading the pattern back at 1 << (cols + shift) means that
-// column bit is not connected, so the first offset that does NOT alias is the
-// real column count (same for the rows).
+// Rank / bus-width / size detection. Nothing in the SID / eFuse says how the
+// DRAM is wired, so the driver probes: the rank/width probe tries the four
+// shapes in decreasing order of demand, and the size probe looks for the
+// aliasing a missing address bit produces - the pattern reads back at
+// 1 << (cols + shift) if that column bit is not connected, so the first
+// offset that does NOT alias is the real column count (same for the rows).
 //
 // The pattern is 16 words, chosen so that a bit which is stuck shows up: the
 // even words hold their own address, the odd words its complement.
@@ -1669,7 +1607,7 @@ static bool mctl_check_pattern(uint32_t offset) {
 }
 
 // A single read/write/restore round trip at an absolute address: is that
-// address backed by memory? (u-boot mctl_check_memory().)
+// address backed by memory?
 static bool mctl_check_memory(uint32_t addr) {
   uint32_t orig = rd32((volatile uint32_t*)(uintptr_t)addr);
   uint32_t val;
@@ -1813,8 +1751,7 @@ static uint32_t mctl_calc_size(const struct h616_dram_config* config) {
 // ---------------------------------------------------------------------------
 
 uint32_t h616_dram_init(void) {
-  // The board's DDR3 parameters (u-boot orangepi_zero2_defconfig values, the
-  // vendor boot0 parameter set of that class of boards).
+  // The board's DRAM parameters (the AWBM_H616_DRAM_* knobs of board.h).
   static const struct dram_para para = {
       .clk = AWBM_H616_DRAM_CLK,
       .dx_odt = AWBM_H616_DRAM_DX_ODT,
@@ -1831,8 +1768,7 @@ uint32_t h616_dram_init(void) {
   uint32_t size;
 
   // R_PRCM: enable the external ZQ calibration resistor block and clear the
-  // 240 Ohm pad-calibration code, which the vendor boot0 does before touching
-  // the DRAM blocks (u-boot sunxi_dram_init()).
+  // 240 Ohm pad-calibration code, before touching the DRAM blocks.
   setbits_le32(PRCM_RES_CAL_CTRL_REG, BIT(8));
   clrbits_le32(PRCM_OHMS240_CTRL_REG, 0x3f);
 

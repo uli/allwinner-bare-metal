@@ -1,8 +1,7 @@
-// ccu.h is platform-aware (it provides DMA_BGR_REG for the H616 and
-// BUS_CLK_GATING0 / BUS_SOFT_RST0 for the H3), so it is included outside the
-// platform guards below.
 #include <stdint.h>
 
+// Platform-aware: DMA_BGR_REG on the H616, BUS_CLK_GATING0 / BUS_SOFT_RST0
+// on the H3, so the use sites need no #ifdef.
 #include "ccu.h"
 #include "dma.h"
 #include "mmu.h"
@@ -41,7 +40,7 @@ volatile struct dma_desc memcpy_desc __attribute__((section("UNCACHED")));
 
 void dma_memcpy(void *dest, void *src, int size, int channel)
 {
-  memcpy_desc.config    = 0x04c104c1;  // 0x04810481;
+  memcpy_desc.config    = 0x04c104c1;  // 32 bit, burst 16, linear, DRQ type 1
   memcpy_desc.src_addr  = (uint32_t)src;
   memcpy_desc.dest_addr = (uint32_t)dest;
   memcpy_desc.count     = size;
@@ -50,7 +49,7 @@ void dma_memcpy(void *dest, void *src, int size, int channel)
 
   DMA_EN_REG(channel)        = 0;
   DMA_DESC_ADDR_REG(channel) = (uint32_t)&memcpy_desc;
-  mmu_flush_dcache();
+  mmu_flush_dcache();   // the DMA master reads DRAM, it does not snoop the cache
   DMA_EN_REG(channel) = 1;
 }
 
@@ -79,24 +78,20 @@ void dma_wait(int channel)
 
 void dma_init(void)
 {
-  // MBUS (DRAM interconnect) clocks. MBUS_MAT_CLK_GATING_REG (CCU + 0x804)
-  // resets to zero, i.e. the MBUS clock of every master is masked, so the
-  // DMA engine can not reach the DRAM until its gate (bit 0, CLK_MBUS_DMA)
-  // is opened. The MBUS clock
-  // itself (0x540) comes up enabled and out of reset (reset value
-  // 0xC000_0000), but a boot loader may have touched it, so make sure the
-  // gate is on and the reset is de-asserted. Leave the source/M field
-  // (which the boot loader configured for the DRAM) alone.
+  // MBUS (DRAM interconnect) clocks: MBUS_MAT_CLK_GATING_REG resets to 0, so
+  // no master reaches the DRAM until its gate (bit 0 = CLK_MBUS_DMA) is
+  // opened. The MBUS clock (0x540) comes up enabled and out of reset, but a
+  // boot loader may have touched it; leave its source field, which the
+  // loader configured for the DRAM, alone.
   MBUS_CFG_REG |= BIT(31) | BIT(30);
   MBUS_MAT_CLK_GATING_REG |= BIT(0);
 
   // de-assert reset (bit 16) and pass the AHB1 clock (bit 0)
   DMA_BGR_REG |= BIT(16) | BIT(0);
 
-  // The channels are "secure" out of reset; the framework runs in the
-  // Non-secure world, so all channels have to be marked Non-secure
-  // (DMA_SEC_REG bit n = 1), otherwise their registers read as zero and
-  // writes are ignored.
+  // The channels are "secure" out of reset and this framework runs
+  // Non-secure: until DMA_SEC_REG bit n is set, that channel's registers
+  // read as zero and its writes are ignored.
   DMA_SEC_REG = 0xffff;
 
   for (int i = 0; i < DMA_CHANNELS; ++i)
@@ -118,7 +113,7 @@ volatile struct dma_desc memcpy_desc __attribute__((section("UNCACHED")));
 
 void dma_memcpy(void *dest, void *src, int size, int channel)
 {
-  memcpy_desc.config    = 0x04c104c1;  // 32 bit, burst 4, m2m, no DRQ
+  memcpy_desc.config    = 0x04c104c1;  // 32 bit, burst 16, linear, DRQ type 1
   memcpy_desc.src_addr  = (uint32_t)src;
   memcpy_desc.dest_addr = (uint32_t)dest;
   memcpy_desc.count     = size;
@@ -127,7 +122,7 @@ void dma_memcpy(void *dest, void *src, int size, int channel)
 
   DMA_EN_REG(channel)        = 0;
   DMA_DESC_ADDR_REG(channel) = (uint32_t)&memcpy_desc;
-  mmu_flush_dcache();
+  mmu_flush_dcache();   // the DMA master reads DRAM, it does not snoop the cache
   DMA_EN_REG(channel) = 1;
 }
 

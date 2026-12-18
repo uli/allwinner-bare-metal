@@ -46,28 +46,16 @@ void h616_hs_timer_init(void);
 
 // Boot progress trace on the console UART, on both SoCs.
 //
-// Each step announces itself *before* it runs, so on a board where a step
-// hangs (a clock gate that never answers, a DRAM probe that walks off the end
-// of memory, a display controller that needs a PHY) the last line on the
-// console is the step that did not finish. The trace before these lines comes
-// from boot.S (its own markers, same knob: AWBM_BOARD_EARLY_DEBUG in board.h)
-// and from the loader: aarch64_shim.S on the H616 U-Boot path, h616_spl.c on
-// the H616 SD-card path.
+// A step announces itself *before* it runs, so when a step hangs the last
+// console line names the step that did not finish.  boot.S prints its own
+// markers ahead of this, under the same knob AWBM_BOARD_EARLY_DEBUG.
 //
-// H616: uart_print() needs no uart_init() here - the loader (U-Boot, or the
-// SD-card SPL, which muxes the same pins and programs the same divisor at the
-// same 24 MHz source) has already set the console UART up and uart_init() only
-// repeats that. The earlier stages cannot use uart.c at all: they run in
-// AArch64, in the SPL's 32 KiB of SRAM, or with SP = 0, which is why they have
-// their own poll-THR writers.
-//
-// H3: uart_print() blocks in uart.c's uart_tx_ready() on UART_USR (+0x7C), and
-// that register only answers once uart_init(0) has opened the uart0 clock gate
-// (BUS_CLK_GATING3 bit 16) and muxed PA4/PA5, which the boot stages on H3 do
-// not do for uart0 (their console is uart1 on PH0/PH1). A boot_progress() in
-// front of uart_init(0) would spin for ever on the clock-gated uart0, so on
-// H3 the trace starts at that call and the announcements in front of it stay
-// inside "#ifdef AWBM_PLATFORM_h616".
+// H616: no uart_init() is needed - the loader (U-Boot, or the SD-card SPL,
+// which muxes the same pins at the same 24 MHz source) set the console UART
+// up.  H3: uart_print() blocks in uart.c's uart_tx_ready() on UART_USR
+// (+0x7C), which only answers once uart_init(0) has opened the uart0 clock
+// gate and muxed PA4/PA5 (the H3 boot stages use uart1), so the H3 trace
+// starts there.
 static void boot_progress(const char *stage)
 {
   uart_print("[init] ");
@@ -98,14 +86,10 @@ void startup()
 {
 #ifdef AWBM_PLATFORM_h616
   // SP is the SVC stack in SRAM A1 that boot.S loaded, so a C call is safe.
-  // The loader left the console UART running, so the trace can start with the
-  // first statement; H3 has to wait for uart_init(0), see boot_progress().
   boot_progress("startup() on " AWBM_BOARD_NAME);
-  // The H616 die exists in two revisions, and they put the secondary-core
-  // release registers in two different blocks (C0_CPUX_CFG 0x09010000 on
-  // 0x00, CPU_SUBSYS_CFG 0x08100000 on 0x02, see smp.c), so a secondary core
-  // that never starts is most likely a release through the wrong block: this
-  // is the number to read first.
+  // The two H616 die revisions put the secondary-core release registers in
+  // different blocks (smp.c), so this is the first number to read when a
+  // secondary core never starts.
   boot_progress_hex("VER_REG die revision (SYS_CFG 0x03000024)",
                     h616_die_revision());
 #endif
@@ -120,8 +104,8 @@ void startup()
 
   // detect memory size
   //
-  // The result is the heap end and goes to the console; on H3 that is only
-  // possible once uart_init(0) has run, which is why it is kept in a variable.
+  // The result is the heap end; printing it on H3 has to wait for
+  // uart_init(0), hence the variable.
   void *dram_end = mmu_detect_dram_end();
 #ifdef AWBM_PLATFORM_h616
   boot_progress_hex("DRAM top", (uint32_t)dram_end);
@@ -134,31 +118,26 @@ void startup()
   install_ivt();
 
 #ifdef AWBM_PLATFORM_h616
-  // Up to this line the console has relied on the set-up of the stage that
-  // loaded this image - U-Boot (plus aarch64_shim.S) or the SD-card SPL, which
-  // muxes the same pins and programs the same divisor at the same 24 MHz
-  // source; from here on the divisor, FIFO and pin mux are the framework's.
+  // Up to here the console relied on the loader's UART set-up; from here the
+  // divisor, FIFO and pin mux are the framework's (they match the loader's).
   boot_progress("uart_init(0)");
 #endif
   uart_init(0);
 #ifdef AWBM_PLATFORM_h3
-  // The first point at which an H3 trace line is possible (see
-  // boot_progress()): the banner, and the DRAM probe result above, which is
-  // why that result is kept in a variable.
+  // The first H3 trace lines are possible only now (see boot_progress()), so
+  // the banner and the DRAM result above are printed here.
   boot_progress("startup() on " AWBM_BOARD_NAME);
   boot_progress("uart_init(0)");
   boot_progress_hex("DRAM top", (uint32_t)dram_end);
 #endif
 
 #ifdef AWBM_PLATFORM_h616
-  // Watchdog: the framework never arms it (sys_reset() is the only writer of
-  // WDOG_MODE_REG, and that is a deliberate "reset the board"), but an earlier
-  // stage can - a vendor boot0, a FEL-loaded 1st stage, a U-Boot built with
-  // CONFIG_WDT, or a previous sys_reset(). A timeout resets the whole system
-  // (WDOG_CFG_REG defaults to "to whole system") and WDOG_MODE_REG bit0 is
-  // documented R/W1S, so check the state now: sys_wdt_guard() disarms it, and
-  // if the enable bit turns out to be un-clearable it takes the 16s interval
-  // and interrupts.c feeds the counter for as long as the application lives.
+  // The framework never arms the watchdog (only sys_reset() writes
+  // WDOG_MODE_REG), but a previous stage may have - vendor boot0, a FEL
+  // loader, a U-Boot with CONFIG_WDT, an earlier sys_reset() - and a timeout
+  // then resets the whole system.  The enable bit is R/W1S, so it may not be
+  // clearable: sys_wdt_guard() disarms it, or falls back to the 16 s interval
+  // with interrupts.c feeding the counter for the application's lifetime.
   boot_progress("sys_wdt_guard()");
   sys_wdt_guard();
 #endif
@@ -167,10 +146,8 @@ void startup()
   gdbstub_init();
 #endif
 
-  // Set up MMU and paging configuration
-  //
-  // From here on the caches and the page tables are live: a wrong mapping
-  // hangs or aborts inside this call, so it must be announced first.
+  // A wrong mapping hangs or aborts inside this call, so mmu_init() is
+  // announced before the caches and page tables go live.
   boot_progress("mmu_init() (MMU + page tables on)");
   mmu_init();
 
@@ -178,13 +155,11 @@ void startup()
   boot_progress("gpio_init()");
   gpio_init();
 
-  // Configure the UART for debugging
   uart_print("Booting!\r\n");
 
 #ifdef AWBM_PLATFORM_h3
-  // BOARD-SPECIFIC (H3): the H3 board signals are hard-wired here (OrangePi
-  // PC / NanoPi family); they are not centralised in a board file (board_h3.h
-  // states only the knobs the shared boot code reads).
+  // BOARD-SPECIFIC (H3): these board signals are hard-wired (OrangePi PC /
+  // NanoPi family); board_h3.h carries only the knobs shared code reads.
   // Illuminate the power LED
   set_pin_mode(PORTL, 10, 1);  // PORT L10 output
   set_pin_data(PORTL, 10, 1);  // PORT L10 high
@@ -205,12 +180,9 @@ void startup()
 #endif	// AWBM_PLATFORM_h3
 
 #ifdef AWBM_PLATFORM_h616
-  // BOARD-SPECIFIC (board.h): the status LED's pin and polarity are the
-  // AWBM_BOARD_LED_STATUS_* knobs; led_status_setup() writes the "off" level
-  // before it drives the pin, so an active-low LED sees no lit->dark glitch.
-  // The activity LED (AWBM_BOARD_LED_MMC_*) is left to the application, which
-  // uses led_mmc() / led_mmc_toggle(). led.h is a no-op when
-  // AWBM_BOARD_HAS_LEDS = 0.
+  // BOARD-SPECIFIC (board.h AWBM_BOARD_LED_STATUS_*): led_status_setup()
+  // writes the "off" level before it drives the pin, so an active-low LED sees
+  // no lit->dark glitch.  The MMC activity LED (led_mmc()) is the app's.
   led_status_setup();
   led_status(1);
   boot_progress("LED on (status LED lit)");
@@ -222,11 +194,9 @@ void startup()
   boot_progress("__libc_init_array() (C++ ctors)");
   __libc_init_array();
 
-  // Configure display; try HDMI/DVI first, fall back to analog if it fails to initialize
-  // XXX: We have to init the display because the system timer
-  // initialization uses it for calibration.
-  // The output that comes up decides the tick source below (display vblank on
-  // H616, HSTIMER on H3), so the result is kept.
+  // XXX: the display must be up before sys_init_timer() below, which
+  // calibrates against the display counter.  The output that comes up decides
+  // the tick source (display vblank, HSTIMER on H3), so the result is kept.
   int display_rc = display_init(NULL);
   boot_progress_rc("display_init()", display_rc);
   if (display_rc != 0) {
@@ -234,9 +204,8 @@ void startup()
     tve_init(TVE_NORM_NTSC);
   } else {
 #if AWBM_BOARD_HAS_HDMI_AUDIO
-    // BOARD-SPECIFIC (board.h AWBM_BOARD_HAS_HDMI_AUDIO): this board's HDMI
-    // connector carries the transmitter's audio input, so the audio hub that
-    // feeds it is brought up here (it sets audio_hdmi_enabled).
+    // BOARD-SPECIFIC (AWBM_BOARD_HAS_HDMI_AUDIO): this board's HDMI connector
+    // carries the transmitter's audio input, so the hub feeding it comes up.
     boot_progress("audio_hdmi_init()");
     audio_hdmi_init();
 #endif
@@ -246,10 +215,9 @@ void startup()
 #endif
 
 #ifdef AWBM_PLATFORM_h616
-  // The tick counter is driven by the display vblank interrupt (LCD0_IRQ,
-  // enabled by display_init(); interrupts.c turns it into the 60 Hz tick).
-  // HSTIMER0 is the fallback for the "no display" case only: running both
-  // would double the tick rate sys_init_timer() (which assumes 60 Hz) sees.
+  // The tick comes from the display vblank interrupt (LCD0_IRQ; interrupts.c
+  // makes the 60 Hz tick).  HSTIMER0 is the no-display fallback only: running
+  // both would double the 60 Hz rate sys_init_timer() assumes.
   if (!display_is_digital) {
     boot_progress("no digital display: HSTIMER0 drives the tick");
     h616_hs_timer_init();
@@ -257,18 +225,14 @@ void startup()
     boot_progress("tick source: display vblank (LCD0_IRQ)");
 #endif
 
-  // Calibration reads the display counter, so a display that never starts
-  // makes this the hang to look for.
   boot_progress("sys_init_timer()");
   sys_init_timer();
 
-  // The EMAC of emac_h616.c does its own clock / reset / pin setup; lwIP runs
-  // in its cooperative NO_SYS=1 mode, so an application starts the link with
-  // network_if_start() and polls network_task() from its main loop (both
-  // platforms).
   boot_progress("usb_init()");
   usb_init();
 
+  // lwIP runs cooperatively (NO_SYS=1): the application brings the link up
+  // with network_if_start() and polls network_task() from its main loop.
   boot_progress("network_init()");
   network_init();
 

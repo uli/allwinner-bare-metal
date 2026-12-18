@@ -52,14 +52,12 @@ extern "C" {
 
 /* The tinyusb OHCI driver is instantiated once per host port: the wrappers
  * tinyusb/src/host/ohci/ohci1.c .. ohci3.c define "USB" to 1, 2 or 3, and
- * AWBM_OHCI_BASE_FOR(USB) has to select the matching module above. The
- * macro name that gets pasted must *end* with the port number: pasting "1"
- * onto "_OHCI_BASE" yields the token "1_OHCI_BASE" (a number with an
- * invalid suffix), not "USB1_OHCI_BASE", so the paste-friendly aliases
- * AWBM_OHCI_BASE_1..3 are defined next to the readable USBn_OHCI_BASE
- * names. AWBM_PASTE() expands its arguments - that is how "USB" becomes 1 -
- * and AWBM_PASTE2() does the pasting; the two levels are required so that
- * the expansion happens before the paste. */
+ * AWBM_OHCI_BASE_FOR(USB) must select the matching module above. The pasted
+ * name has to *end* with the port number: "1" + "_OHCI_BASE" yields the token
+ * "1_OHCI_BASE" (a number with an invalid suffix), not "USB1_OHCI_BASE", so
+ * the paste-friendly aliases AWBM_OHCI_BASE_1..3 sit next to the readable
+ * USBn_OHCI_BASE names. AWBM_PASTE() expands before AWBM_PASTE2() pastes -
+ * the two levels are required for that. */
 #define AWBM_PASTE2(a, b)     a##b
 #define AWBM_PASTE(a, b)      AWBM_PASTE2(a, b)
 #define AWBM_OHCI_BASE_1      USB1_OHCI_BASE
@@ -125,11 +123,10 @@ void usb_init();
 void usb_task();
 
 /*
- * VBUS of a host port is switched by a board-level regulator, usually a
- * GPIO, so the pin is board data, not SoC data. usb.c defines a weak
- * default (H616: PC16, active high - the VBUS regulator of the OrangePi
- * Zero2; H3: the Type-A ports are hard-wired on, so the default does nothing
- * there) which applications override with their own definition.
+ * VBUS of a host port is switched by a board-level regulator, usually a GPIO,
+ * so the pin is board data, not SoC data. usb.c has a weak default (H616:
+ * PC16 active high, the OrangePi Zero2 regulator; H3: the Type-A ports are
+ * hard-wired on) which applications override.
  */
 void usb_vbus_enable(int port);
 

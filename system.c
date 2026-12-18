@@ -133,7 +133,7 @@ static uint32_t h616_ahb1_rate(void)
 
 void h616_hs_timer_init(void)
 {
-  // enable AHB1 clock gate and de-assert reset for the HSTIMER block
+  // Gate and reset first: reading a gated Allwinner block stalls the bus.
   HSTIMER_BGR_REG |= BIT(16) | BIT(0);
 
   HS_TMR0_CTRL_REG &= ~1; // stop
@@ -199,34 +199,25 @@ void sys_reset(void)
 #ifdef AWBM_PLATFORM_h616
 // ---- Defensive watchdog handling (called from startup.c) -------------------
 //
-// sys_reset() above is the only place in the framework that arms the
-// watchdog, on purpose. An earlier stage can leave it armed as well: a vendor
-// boot0, a FEL-loaded 1st stage, a U-Boot built with CONFIG_WDT, or the
-// sys_reset() of the previous boot. A timeout then resets the whole system
-// (WDOG_CFG_REG defaults to 1 = "to whole system", manual 3.6.6.12), and the
-// interval field of WDOG_MODE_REG defaults to 0 = 0.5s (manual 3.6.6.13), so
-// an application that never touches the watchdog would be dead in half a
-// second.
+// sys_reset() above is the only place in the framework that arms the watchdog,
+// on purpose. An earlier stage can leave it armed (a vendor boot0, a FEL-loaded
+// 1st stage, a U-Boot with CONFIG_WDT, the sys_reset() of the previous boot); a
+// timeout then resets the whole system (WDOG_CFG_REG defaults to 1 = "to whole
+// system", manual 3.6.6.12) and WDOG_MODE_REG's interval defaults to 0.5s
+// (manual 3.6.6.13), so an application that never touches the watchdog would
+// be dead in half a second.
 //
-// Manual 3.6.6.13 documents the enable bit as R/W1S ("0: No effect"), while
-// mainline clears it with plain writel(0, mode):
-// linux-6.1.55/drivers/watchdog/sunxi_wdt.c's sunxi_wdt_stop() (sun6i layout,
-// wdt_key_val = 0) is called from sunxi_wdt_probe(), and every H616 board runs
-// with that node (sun50i-h616.dtsi watchdog@30090a0, status = "okay"). Try the
-// mainline way and let the read-back decide.
+// Manual 3.6.6.13 documents the enable bit as R/W1S ("0: No effect") while
+// mainline clears it with writel(0, mode), so try that and let the read-back
+// decide.
 int sys_wdt_armed;
 
 void sys_wdt_guard(void)
 {
-  // Open the gate + reset of the register file the watchdog lives in before
-  // the first read, exactly as h616_hs_timer_init() does for the timer half of
-  // the same block: WDOG_CTRL/CFG/MODE (0x030090b0/b4/b8) are part of the
-  // "Timer 0x03009000" module of the manual's 3.6.5 register list, and
-  // HSTIMER_BGR_REG (manual 3.3.5.65) resets to 0 = clock Masked, reset
-  // Asserted. A read of a gated Allwinner block stalls the bus. On the SD path
-  // the SPL already opened it; on the U-Boot + shim path (which runs no SPL of
-  // ours) this is the first access, and sys_reset()'s arming needs the block
-  // clocked for its counter to run at all.
+  // Open the gate + reset of the "Timer 0x03009000" module (HSTIMER_BGR_REG,
+  // reset value 0 = clock masked, reset asserted) before the first read: a
+  // read of a gated Allwinner block stalls the bus. On the SD path the SPL
+  // already opened it; on the U-Boot + shim path this is the first access.
   HSTIMER_BGR_REG |= BIT(16) | BIT(0);
 
   if ((WDOG_MODE_REG & WDOG_MODE_EN) == 0)
@@ -238,25 +229,20 @@ void sys_wdt_guard(void)
     return;
   }
 
-  // The documented R/W1S case: bit0 stays set, and bits 7:4 (the interval)
-  // are writable, so take the longest interval (16s) and feed the counter
-  // from the interrupt handler (interrupts.c, which calls sys_wdt_feed()).
-  // WDOG_CFG_REG is deliberately left as the earlier stage set it: if it said
-  // "only interrupt", a missed feed stays harmless.
-  //
-  // The order follows manual 3.6.3.4.3 ("write WDOG_CFG_REG, write the initial
-  // count value to WDOG_MODE_REG, write the enable to WDOG_MODE_REG"), and the
-  // CTRL restart is what loads the counter (manual 3.6.3.3.2).
+  // The documented R/W1S case: bit0 stays set, bits 7:4 (the interval) are
+  // writable, so take the longest interval (16s) and feed the counter from the
+  // interrupt handler (interrupts.c calls sys_wdt_feed()). WDOG_CFG_REG is left
+  // as the earlier stage set it: if it says "only interrupt", a missed feed
+  // stays harmless. The write order is manual 3.6.3.4.3, and the CTRL write is
+  // what loads the counter (manual 3.6.3.3.2).
   WDOG_MODE_REG = WDOG_MODE_INTV(WDOG_INTV_16S) | WDOG_MODE_EN;
   WDOG_CTRL_REG = WDOG_CTRL_KEY | WDOG_CTRL_RESTART;
   sys_wdt_armed = 1;
   printf("wdt: armed and not clearable, feeding from the interrupt handler\n");
 }
 
-// "Write 0xA57 to bit[12:1], then write 1 to bit[0]" of WDOG_CTRL_REG
-// restarts the counter (manual 3.6.3.3.2 and 3.6.4.3; u-boot's WDT_CTRL_KEY |
-// WDT_CTRL_RESTART and Linux's WDT_CTRL_RELOAD are the same two writes in one
-// word).
+// WDOG_CTRL_REG: the key 0xA57 in bits 12:1 plus bit0 restarts the counter
+// (manual 3.6.3.3.2).
 void sys_wdt_feed(void)
 {
   WDOG_CTRL_REG = WDOG_CTRL_KEY | WDOG_CTRL_RESTART;
@@ -305,10 +291,6 @@ void sys_set_cpu_multiplier(int factor)
   //   (3) write Lock Enable 0 and then 1,
   //   (4) wait for Lock (bit28),
   //   (5) switch the CPU clock source back to PLL_CPUX.
-  // Nobody else in the tree moves the CPU clock at run time: mainline hands
-  // it to the firmware (the cpus nodes of sun50i-h616.dtsi say
-  // "enable-method = \"psci\"") and u-boot programs it once, in its SPL, so
-  // the two sources of this sequence are the manual's five steps and the SPL.
   //
   // The bounds are those of the N-only path at P = /1:
   //   N >= 12  - manual 3.3.5.1 ("PLL_FACTOR_N shall be more than or equal
@@ -320,15 +302,6 @@ void sys_set_cpu_multiplier(int factor)
   //   higher clock needs (the OPP voltages, see board.h).
   // A request outside the range is clamped and the achieved clock is
   // printed, which is how the H3 branch above handles its MIN/MAX too.
-  //
-  // Clocks below 288 MHz (factor < 12) are deliberately NOT reachable: they
-  // need PLL_CPUX's output divider P (ccu.h CCU_H616_PLL_CPUX_DIVP), a field
-  // nothing in the tree writes (Linux's ccu-sun50i-h616.c models PLL_CPUX as
-  // a pure multiplier, and u-boot's clock_set_pll1() refuses the same range
-  // - "Do not support clocks < 288MHz as they need factor P"). SYS_CPU_
-  // MULTIPLIER_MIN = 1 is an H3 number: the H3 PLL is 24 MHz*N*K/(M*P)
-  // (datasheet 4.3.5.1) and reaches 24 MHz*1/1/1, which this SoC's PLL does
-  // not.
   //
   // What moving the clock does not disturb: PLL_CPUX feeds CPUX_AXI_CFG_REG
   // only, so the DRAM, MBUS, AHB1/2/3, APB1/APB2 clocks and the arch timer

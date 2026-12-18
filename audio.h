@@ -16,18 +16,13 @@ void audio_i2s2_init(void);
 void audio_i2s2_on(void);
 
 // Set once the platform's HDMI audio stream is up, and read by an
-// application to report it. The stream itself is platform-specific:
-//  - H616: audio_hdmi_init() (audio_hdmi.c) brings up the audio hub
-//    I2S1 -> HDMI_TX audio sampler path and sets this flag. It then selects
-//    the *HDMI half* of audio_start()'s two outputs: audio_start() always
-//    brings up the analog codec, and audio_queue_samples() feeds the codec TX
-//    FIFO and - while this flag is set - the audio hub APBIF_TXDIF0 TX FIFO
-//    with the same sample, so the 3.5 mm jack and the HDMI stream play the
-//    same tone; the interrupt handler services the audio hub FIFO-empty
-//    interrupt (SPI 56) in addition to the codec's (SPI 90).
-//  - H3: the HDMI transmitter is fed by the I2S2 controller, which
-//    audio_start() brings up (audio_i2s2_init()/audio_i2s2_on()), so the
-//    stream is up only from audio_start() on and the flag stays 0 before it.
+// application to report it. audio_queue_samples() feeds the analog codec TX
+// FIFO and - while this flag is set - the audio hub APBIF_TXDIF0 TX FIFO with
+// the same sample, so the 3.5 mm jack and the HDMI stream play the same tone;
+// the interrupt handler then services the audio hub FIFO-empty interrupt
+// (SPI 56) in addition to the codec's (SPI 90). On H3 the stream is fed by
+// the I2S2 controller, which audio_start() brings up, so the flag stays 0
+// before that call.
 extern int audio_hdmi_enabled;
 
 void audio_queue_samples(void);
@@ -107,12 +102,11 @@ void audio_queue_samples(void);
 #ifdef AWBM_PLATFORM_h616
 
 // BOARD-SPECIFIC (board.h): AWBM_BOARD_HAS_ANALOG_CODEC = 0 is a board whose
-// audio codec has no analog output wired out at all - the X96Q's dts has no
-// &codec node. Such a board must not touch the codec's register file: opening
-// its clock gate is what audio_codec_init() (audio_i2s.c) does, and a gated
-// Allwinner block can stall the bus, so its FIFO registers may not even be
-// read. All codec code is compiled out then, and the HDMI/audio hub path (the
-// audio hub is a separate block with its own gate) is the only audio output.
+// codec has no analog output wired out at all - the X96Q dts has no &codec
+// node. Its register file must not be touched, not even read: opening the
+// clock gate is what audio_codec_init() (audio_i2s.c) does, and a gated
+// Allwinner block can stall the bus. All codec code is compiled out then; the
+// audio hub is a separate block with its own gate and is the only output.
 #ifndef AWBM_BOARD_HAS_ANALOG_CODEC
 #define AWBM_BOARD_HAS_ANALOG_CODEC 1  // the SoC's codec is the default output
 #endif

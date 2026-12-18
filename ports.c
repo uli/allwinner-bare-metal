@@ -3,10 +3,9 @@
 #include "util.h"
 
 #ifdef AWBM_PLATFORM_h616
-// H616: the pin interrupt registers are in a separate block
-// (Pn_INT_CFG0 = PIO_BASE + 0x200 + n * 0x20, n = 2,5,6,7,8), i.e. the
-// stride is 0x20 per port index. PORTL has its own interrupt registers in
-// the R_PIO block, they are not handled here.
+// H616: the pin interrupt registers are in a separate block at
+// PIO_BASE + 0x200 + idx * 0x20. PORTL's are in the R_PIO block and are not
+// handled here.
 static volatile struct port_irq_registers *h616_eint_regs(uint32_t port_addr)
 {
   uint32_t idx = (port_addr - PIO_BASE) / 0x24;
@@ -21,11 +20,11 @@ void gpio_init()
   BUS_CLK_GATING2 |= (1 << 5);
   APB0_CLK_GATING |= (1 << 0);
 #elif defined(AWBM_PLATFORM_h616)
-  // The PIO block is on AHB1. The H616 manual documents the AHB1 clock
-  // (PSI_AHB1_AHB2_CFG_REG, 3.3.5.46) but not its gate register; the gate
-  // register is at CCU + 0x514, bit 0 = AHB1, bit 5 = PIO. Writing
-  // "1 = pass" is a no-op if the gates are already set, so do it here -
-  // accesses to a gated Allwinner module can stall the bus.
+  // The PIO block is on AHB1. The manual documents the AHB1 clock
+  // (PSI_AHB1_AHB2_CFG_REG) but not its gate register; that is at
+  // CCU + 0x514, bit 0 = AHB1, bit 5 = PIO. Writing "1 = pass" is a no-op if
+  // the gates are already set, and accessing a gated Allwinner module can
+  // stall the bus.
   PSI_AHB1_AHB2_GATING_REG |= BIT(0) | BIT(5);
 #else
 #error unknown platform
@@ -95,18 +94,13 @@ void set_pin_pull(uint32_t port_addr, uint32_t pin, uint32_t pull)
 void gpio_irq_set_trigger(uint32_t port_addr, int pin, uint8_t mode)
 {
 #ifdef AWBM_PLATFORM_h616
-  // H616: one 4 bit trigger-mode field per pin in Pn_INT_CFGn
-  // (Pn_INT_CFG0 = PIO_BASE + 0x200 + n*0x20, 8 pins per register;
-  // manual 9.6.5.x, e.g. PC_EINT_CFG0 at 0x0240):
-  //   0 = positive (rising) edge, 1 = negative (falling) edge,
-  //   2 = high level, 3 = low level, 4 = double edge, others reserved.
-  // There is no "disabled" encoding: the pin interrupt is gated by
-  // Pn_INT_CTL (gpio_irq_enable) and by the GIC (irq_enable). NB this
-  // encoding is *not* the H6/H5 one (1 rising / 2 falling / 3 both /
-  // 4 high / 5 low). The framework only ever passes GPIO_EINT_NEGEDGE (1),
-  // which is a falling-edge trigger here.
-  // The pin mux has to be "input" (0), there is no EINT pin function on
-  // the H616.
+  // H616: one 4 bit trigger-mode field per pin in Pn_INT_CFGn (8 pins per
+  // register): 0 = rising edge, 1 = falling edge, 2 = high level, 3 = low
+  // level, 4 = double edge, others reserved. There is no "disabled" encoding;
+  // the interrupt is gated by Pn_INT_CTL (gpio_irq_enable) and by the GIC.
+  // This encoding is *not* the H6/H5 one (1 rising / 2 falling / 3 both /
+  // 4 high / 5 low). The pin mux has to be "input" (0), the H616 has no EINT
+  // pin function.
   volatile struct port_irq_registers *port = h616_eint_regs(port_addr);
   volatile uint32_t *cfg = &port->cfg0 + (pin / 8);
   uint32_t shift = (pin % 8) * 4;

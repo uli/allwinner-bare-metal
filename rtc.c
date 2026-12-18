@@ -100,14 +100,12 @@ int rtc_get_second(void) {
 
 #ifdef AWBM_PLATFORM_h616
 
-// H616: RTC_DAY_REG (0x10) is a plain 16 bit day counter counting days
-// since 1970-01-01 (UDF = undefined after power-on, so 0 also means
-// "not set"), RTC_HH_MM_SS_REG (0x14) has hour[20:16], minute[13:8] and
-// second[5:0]. There is no year/month/day and no weekday field; those are
-// computed here.
-// LOSC_CTRL_REG bit 7 (DAY access busy) and bit 8 (HH-MM-SS access busy)
-// are set by a write and cleared when the value has latched - the
-// registers must not be written while they are set.
+// H616: RTC_DAY_REG (0x10) counts days since 1970-01-01 (undefined after
+// power-on, so 0 also means "not set"), RTC_HH_MM_SS_REG (0x14) has
+// hour[20:16], minute[13:8], second[5:0]; year, month and weekday are
+// computed here. LOSC_CTRL_REG bits 7/8 (DAY / HH-MM-SS access busy) are set
+// by a write and cleared once the value has latched - no write while they
+// are set.
 
 static void wait_for_time_write(void)
 {

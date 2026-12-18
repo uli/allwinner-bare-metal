@@ -7,18 +7,16 @@
 #include "uart.h"
 #include "util.h"
 
-// Set up a UART (serial port)
 void uart_init(int n)
 {
   if (n == 0) {
-    // Configure port
 #ifdef AWBM_PLATFORM_h3
     // UART0: PA4 = TX, PA5 = RX, mux 2
     set_pin_mode(PORTA, 4, 2);
     set_pin_mode(PORTA, 5, 2);
 #elif defined(AWBM_PLATFORM_h616)
-    // BOARD-SPECIFIC (board.h): the console pins of the board (uart0 on the
-    // Zero2 is PH0 = TX, PH1 = RX, function select 2).
+    // BOARD-SPECIFIC (board.h): the console pins; Zero2 uart0 is PH0 = TX,
+    // PH1 = RX, mux 2.
     set_pin_mode(AWBM_BOARD_UART_TX_PORT, AWBM_BOARD_UART_TX_PIN,
                  AWBM_BOARD_UART_PIN_MUX);
     set_pin_mode(AWBM_BOARD_UART_RX_PORT, AWBM_BOARD_UART_RX_PIN,
@@ -31,7 +29,6 @@ void uart_init(int n)
 #endif
   }
 
-  // Enable clock
   if (n < 4) {
 #ifdef AWBM_PLATFORM_h3
     BUS_CLK_GATING3 |= BIT(16 + n);
@@ -42,12 +39,12 @@ void uart_init(int n)
 #error unknown platform
 #endif
   } else {
-    // XXX: S_UART?
+    // XXX: the serial UART (n >= 4) has no clock enable here.
   }
 
   // Configure baud rate
-  // BOARD-SPECIFIC (board.h): the divisor follows the board's console UART
-  // clock and the wanted baud rate; on both platforms that clock is 24 MHz.
+  // BOARD-SPECIFIC (board.h): the divisor follows the board's UART clock,
+  // which is 24 MHz on both platforms.
 #ifdef AWBM_PLATFORM_h616
   const uint32_t divisor = AWBM_BOARD_UART_DIVISOR;
 #else
@@ -89,7 +86,6 @@ unsigned char uart_rx_ready(int n)
 // Push one byte to the UART port (blocking until ready to transmit)
 void uart_write_byte(int n, char byte)
 {
-  // Wait for UART transmit FIFO to be not full.
   while (!uart_tx_ready(n))
     ;
   UART_THR(n) = byte;
@@ -121,7 +117,7 @@ void uart_print(const char *str)
   }
 }
 
-// Print a char to the UART as ASCII HEX
+// Print a byte as ASCII hex.
 void uart_print_uint8(unsigned char number)
 {
   unsigned char chars[] = "0123456789ABCDEF";
@@ -129,7 +125,7 @@ void uart_print_uint8(unsigned char number)
   uart_putc(chars[(number >> 0) & 0xF]);
 }
 
-// Print a uint32 to the UART as ASCII HEX
+// Print a uint32_t as ASCII hex.
 void uart_print_uint32(uint32_t number)
 {
   unsigned char chars[] = "0123456789ABCDEF";

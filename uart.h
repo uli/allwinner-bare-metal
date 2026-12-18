@@ -4,7 +4,8 @@ extern "C" {
 
 #include <stdint.h>
 
-// The UART registers base address.
+// H3: ports 0..3 live in the CCU peripheral block, port >= 4 is the R-UART
+// at 0x01F02800.
 #ifdef AWBM_PLATFORM_h3
   #define UART_BASE_ADDR 0x01C28000
   #define UART_BASE(n) ((n) < 4 ? UART_BASE_ADDR + (n) * 0x400 : 0x01F02800)
@@ -15,7 +16,6 @@ extern "C" {
   #error unknown platform
 #endif
 
-// Macros to access UART registers.
 #define UART_RBR(n) *(volatile uint32_t *)(UART_BASE(n) + 0x00)
 #define UART_THR(n) *(volatile uint32_t *)(UART_BASE(n) + 0x00)
 #define UART_DLL(n) *(volatile uint32_t *)(UART_BASE(n) + 0x00)

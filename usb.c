@@ -156,16 +156,12 @@ static void h616_usb_port_init(int port)
   *(volatile uint32_t *)(base + 0x810) = 0;	// PHY control: clear SIDDQ
   *(volatile uint32_t *)(base + 0x800) = 0x701;	// bursts + UTMI PHY
 
-  // Diagnostic, and the first thing to look at when the bring-up does not
-  // work: a gated / unclocked Allwinner block reads 0, so HcRevision 0x00
-  // means the gates, the resets or the clocks are missing (tinyusb's
-  // ohci_init() would then hang in its "controller_reset" loop). A module
-  // that is alive reports the OHCI revision (reset value 0x10 = 1.0a,
-  // manual 9.5.5.1) and the host-controller functional state in
-  // HcCommandStatus bits 2:0 (0 = suspended, 2 = operational; tinyusb's
-  // reset sequence puts it into the reset state 6 first).
+  // A gated / unclocked Allwinner block reads 0: HcRevision 0x00 here means
+  // gates, resets or clocks are missing, and tinyusb's ohci_init() would
+  // then hang in its controller_reset loop. A live module reports the OHCI
+  // revision (reset value 0x10 = 1.0a, manual 9.5.5.1).
   // uint32_t is "unsigned long" in this newlib, so the 32 bit value needs
-  // the "l" length modifier (this is a -Wall -Wextra build).
+  // the "l" length modifier (-Wall -Wextra build).
   printf("usb%d: HcRevision 0x%02x HcCommandStatus 0x%08lx\n", port,
          *(volatile uint8_t *)(base + 0x400),
          (unsigned long)*(volatile uint32_t *)(base + 0x408));
@@ -173,21 +169,16 @@ static void h616_usb_port_init(int port)
 
 static void h616_usb_bringup(void)
 {
-  // BOARD-SPECIFIC (board.h): the number of host ports the board has. The
-  // H616 has three OHCI/EHCI modules (USB1..3); a board that wires only some
-  // of them to connectors can reduce this and save the bring-up time.
+  // BOARD-SPECIFIC (board.h): the number of host ports the board wires up.
   for (int port = 1; port <= AWBM_BOARD_USB_HOST_PORTS; port++) {
     h616_usb_port_init(port);
-    // VBUS of a host port is a board regulator (board.h): on the OrangePi
-    // Zero2 only port 1 has a socket with a switched supply.
     usb_vbus_enable(port);
   }
 }
 #endif	/* AWBM_PLATFORM_h3 / AWBM_PLATFORM_h616 */
 
 void usb_init() {
-  // clock, reset, PHY power-up of all three host ports (plus VBUS on the
-  // H616, where the ports are not hard-wired on)
+  // clock, reset, PHY power-up of the host ports
 #ifdef AWBM_PLATFORM_h3
   h3_usb_bringup();
 #else
@@ -208,9 +199,8 @@ void usb_init() {
 #include <common/tusb_types.h>
 #include "interrupts.h"
 
-// The OHCI interrupt of each host port: the H3 numbers come from the H3
-// datasheet interrupt table (107, 109, 111), the H616 ones from
-// interrupts.h (user manual 3.8.1: 61, 63, 65).
+// OHCI interrupt number of each host port (H616: interrupts.h, manual
+// 3.8.1).
 #ifdef AWBM_PLATFORM_h616
 #define USB1_OHCI_INT USB1_OHCI_IRQ
 #define USB2_OHCI_INT USB2_OHCI_IRQ
@@ -222,21 +212,16 @@ void usb_init() {
 #endif
 
 /*
- * VBUS of a host port is switched by a board regulator, so the pin is board
- * data. This is the weak default and it comes from board.h: on the OrangePi
- * Zero2 the only port wired to a USB-A socket is port 1, whose regulator is
- * enabled by PC16 (active high); ports 2 and 3 expose D+/D- on the expansion
- * header and have no VBUS switch. A board whose VBUS is active low sets
- * AWBM_BOARD_USB_VBUS_ACTIVE_LOW, a board without a switch sets
- * AWBM_BOARD_USB_VBUS_ENABLED to 0, and an application can override this
- * weak function entirely.
+ * Weak default: VBUS of a host port is switched by a board regulator, so the
+ * port, the pin and the active level are board data (board.h). A board
+ * without a switch sets AWBM_BOARD_USB_VBUS_ENABLED to 0, an application can
+ * override this function.
  */
 void __attribute__((weak)) usb_vbus_enable(int port)
 {
 #ifdef AWBM_PLATFORM_h616
 #if AWBM_BOARD_USB_VBUS_ENABLED
-  // BOARD-SPECIFIC (board.h): port, port base and pin of the regulator, and
-  // the level that switches it on.
+  // BOARD-SPECIFIC (board.h): port, pin and active level of the regulator.
   if (port == AWBM_BOARD_USB_VBUS_PORT) {
     set_pin_mode(AWBM_BOARD_USB_VBUS_PIN_PORT, AWBM_BOARD_USB_VBUS_PIN,
                  1);                     // 1 = output
@@ -652,21 +637,12 @@ DRESULT usb1_disk_read ( BYTE pdrv, BYTE *buff, DWORD sector, UINT count );
 DRESULT usb2_disk_read ( BYTE pdrv, BYTE *buff, DWORD sector, UINT count );
 DRESULT usb3_disk_read ( BYTE pdrv, BYTE *buff, DWORD sector, UINT count );
 
-/*
- * The OHCI data stage of a SCSI read10 / write10 uses the caller's address
- * as the transfer buffer (tinyusb's gtd_init() stores it in the TD), and
- * fatfs passes an ordinary application buffer here - write-back cached DRAM
- * that the USB master does not snoop. The cache therefore has to be
- * maintained by hand:
- *   - before a read: clean + invalidate, so the CPU sees what the controller
- *     writes (the clean keeps the data of neighbours sharing the first and
- *     the last cache line of the range),
- *   - before a write: clean, so the controller reads the CPU's data.
- * "count" counts fatfs sectors, which are 512 bytes here (FF_MIN_SS ==
- * FF_MAX_SS == 512 in fatfs/ffconf.h), and the MSC backend transfers
- * 512-byte blocks. mmu_flush_dcache_range() is the MVA-to-PoC maintenance
- * mmu.c provides (its cache line size comes from CTR_EL0).
- */
+// The OHCI data stage DMAs into / from the fatfs application buffer, and the
+// USB master does not snoop the write-back cache, so the range has to be
+// maintained by hand: clean + invalidate before a read (the clean keeps the
+// neighbours of the first and the last partial cache line), clean before a
+// write. "count" counts 512-byte fatfs sectors (FF_MIN_SS == FF_MAX_SS ==
+// 512 in fatfs/ffconf.h), which is also the MSC backend's block size.
 #ifdef AWBM_PLATFORM_h616
 #define USB_STORAGE_FLUSH_READ(buff, count) \
   mmu_flush_dcache_range((void *)(buff), (count) * 512, MMU_DCACHE_CLEAN_INVALIDATE)

@@ -101,9 +101,8 @@ extern uint32_t emac_base;
 #define EMAC_MDC_DIV_32 (1U << EMAC_MDC_DIV_SHIFT)
 #define EMAC_MDC_DIV_64 (2U << EMAC_MDC_DIV_SHIFT)
 #define EMAC_MDC_DIV_128 (3U << EMAC_MDC_DIV_SHIFT)
-// The MDC clock is derived from the AHB clock, which is between 24 MHz and
-// 200 MHz depending on the configuration; MDC has to stay below 2.5 MHz,
-// so divide by 128.
+// MDC must stay below 2.5 MHz; with the AHB clock at 24 - 200 MHz that means
+// divide by 128.
 #define EMAC_MDC_DIV EMAC_MDC_DIV_128
 #define EMAC_PHY_ADDR_SHIFT 12
 #define EMAC_PHY_REG_SHIFT 4
@@ -131,9 +130,8 @@ struct emac_desc {
 
 // TX descriptor word 0.
 #define EMAC_TX_OWN BIT(31)  // set to hand the descriptor over to the DMA
-// TX descriptor word 1 (manual 6.3.5.2). Note that the frame length is
-// *not* in the status word on this IP as it is on the H3's EMAC, it goes
-// into the 11 bit BUF_SIZE field of the control word.
+// TX descriptor word 1. The frame length is *not* in the status word as it is
+// on the H3's EMAC; it goes into the 11 bit BUF_SIZE field of this word.
 #define EMAC_TX_INT_CTL BIT(31)
 #define EMAC_TX_LAST_DESC BIT(30)
 #define EMAC_TX_FIRST_DESC BIT(29)
@@ -166,15 +164,11 @@ struct emac_desc {
 #define EMAC_RX_INT_CTL BIT(31)
 #define EMAC_RX_BUF_SIZE_MASK 0x7ff
 
-// EMAC_EPHY_CLK_REG0 / _REG1 in the SYS_CFG block (base 0x03000000).
-// EMAC0's register is at offset 0x0030 (reset value 0x00058000, i.e. PHY
-// address 5 and the 24 MHz reference selected), EMAC1's at offset 0x0034,
-// with the same layout. The H616 manual documents 0x30 only; the offset of
-// EMAC1's register comes from mainline, which passes the index in the second
-// phandle cell of the "syscon" property - sun50i-h616.dtsi:
-//   emac0: syscon = <&syscon>;     emac1: syscon = <&syscon 1>;
-// and dwmac-sun8i.c: sun8i_syscon_reg_field.reg = 0x30 with
-//   syscon_field.reg += syscon_idx * sizeof(u32);   -> 0x30 and 0x34.
+// EMAC_EPHY_CLK_REG0 / _REG1 in the SYS_CFG block (base 0x03000000): EMAC0's
+// is at offset 0x30 (reset value 0x00058000 = PHY address 5, 24 MHz
+// reference), EMAC1's at 0x34, same layout. The manual documents 0x30 only;
+// 0x34 is mainline's - sun50i-h616.dtsi passes syscon index 1 for emac1, and
+// dwmac-sun8i.c adds syscon_idx * 4 to a 0x30 field offset.
 #define SYS_CFG_BASE 0x03000000
 #define EMAC_EPHY_CLK_REG0 MEM(SYS_CFG_BASE + 0x0030)
 #define EMAC_EPHY_CLK_REG1 MEM(SYS_CFG_BASE + 0x0034)
@@ -190,34 +184,29 @@ struct emac_desc {
 #define EMAC_ERXDC_SHIFT 5       // RX RGMII delay in 100 ps steps
 #define EMAC_ERXIE BIT(4)
 #define EMAC_ETXIE BIT(3)
-// The MAC's pad interface is the combination of RMII_EN, EPIT and ETCS; this
-// is the encoding mainline writes in dwmac-sun8i.c's sun8i_dwmac_set_syscon()
+// The MAC's pad interface is the combination of RMII_EN, EPIT and ETCS:
 //   RGMII: EPIT = 1, ETCS = 10, RMII_EN = 0
-//   RMII:  EPIT = 0, ETCS = 01, RMII_EN = 1   (the manual: "RMII enable,
-//          overrides EPIT", so the clock source bit says "external")
-//   MII:   EPIT = 0, ETCS = 00, RMII_EN = 0   (all three at their reset value)
+//   RMII:  EPIT = 0, ETCS = 01, RMII_EN = 1   ("RMII enable overrides EPIT",
+//          so the clock-source bit says "external")
+//   MII:   EPIT = 0, ETCS = 00, RMII_EN = 0   (all at their reset value)
 #define EMAC_EPIT_RGMII BIT(2)  // 1: RGMII/GMII (0: MII/RMII)
 #define EMAC_ETCS_MASK 3U
-// EMAC Transmit Clock Source (bits 1:0, manual 3.5.4.2):
-//   00 MII, 01 the PHY drives the TX clock (GMII with an external clock),
-//   10 the MAC generates the TX clock, 11 reserved.
-// RGMII needs value 10: the MAC supplies the 125 MHz TX clock (GTX_CLK) that
-// the PHY forwards with the data; 01 is only correct for a PHY that drives
-// the TX clock itself, which is the case mainline selects for RMII (the RMII
-// REF_CLK, 25 MHz, comes from the PHY).
+// EMAC Transmit Clock Source (bits 1:0): 00 MII, 01 the PHY drives the TX
+// clock, 10 the MAC generates the TX clock, 11 reserved. RGMII needs 10: the
+// MAC supplies the 125 MHz GTX_CLK the PHY forwards with the data. 01 is for
+// a PHY that drives the TX clock itself, as with RMII, whose 25 MHz REF_CLK
+// comes from the PHY.
 #define EMAC_ETCS_EXTERNAL_CLK (1U << 0)
 #define EMAC_ETCS_INTERNAL_CLK (2U << 0)
-// TX / RX delay chain field widths (manual 3.5.4.2: bits 12:10 and 9:5),
-// which is why the TX delay tops out at 700 ps and the RX at 3100 ps.
+// The TX/RX delay fields are bits 12:10 and 9:5, which is why the TX delay
+// tops out at 700 ps and the RX at 3100 ps.
 #define EMAC_ETXDC_MAX 7
 #define EMAC_ERXDC_MAX 31
 
-// Standard MII register addresses (IEEE 802.3 clause 22).
-// Register 9 is the 1000BASE-T *control* register and 10 the 1000BASE-T
-// *status* register - a Gigabit link's speed and duplex come from register
-// 10, NOT from the auto-negotiation registers. Registers 4..6 carry the
-// base-page (10/100 MBit) abilities; register 17 is vendor-specific
-// (Realtek: "mode control" / "status of extended registers").
+// Standard MII register addresses (IEEE 802.3 clause 22). A Gigabit link's
+// speed and duplex come from register 10 (1000BASE-T *status*), NOT from the
+// auto-negotiation registers; 4..6 are the base-page (10/100 MBit) abilities
+// and 17 is vendor-specific.
 #define MII_BMCR 0
 #define MII_BMSR 1
 #define MII_PHYID1 2
@@ -248,8 +237,7 @@ struct emac_desc {
                                    // first read has cleared it
 
 // Base-page abilities advertised in MII_ANAR and read back from the link
-// partner in MII_ANLPAR (copper). The 1000BASE-X (fibre) definitions share
-// these bit numbers; for copper these are the values.
+// partner in MII_ANLPAR; the values here are the copper ones.
 #define MII_ANLPAR_10HALF BIT(5)
 #define MII_ANLPAR_10FULL BIT(6)
 #define MII_ANLPAR_100HALF BIT(7)
@@ -283,29 +271,26 @@ struct emac_desc {
 // register of that page directly, and write 0 back afterwards to be on
 // page 0 again.
 #define MII_RTL821x_PAGE_SELECT 0x1f
-// RTL8211F / RTL8211FS (PHYID1 0x001c, the OrangePi Zero2's PHY), page
-// 0xd08: extended register 0x11 bit 8 is the TX clock delay cell and
-// extended register 0x15 bit 3 the RX one.
+// RTL8211F/FS (PHYID1 0x001c): on page 0xd08, extended register 0x11 bit 8 is
+// the TX clock delay cell and extended register 0x15 bit 3 the RX one.
 #define RTL8211F_DELAY_PAGE 0xd08
 #define RTL8211F_DELAY_TX_REG 0x11
 #define RTL8211F_DELAY_TX_BIT BIT(8)
 #define RTL8211F_DELAY_RX_REG 0x15
 #define RTL8211F_DELAY_RX_BIT BIT(3)
-// RTL8211E: a single register, page
-// 0xd20 extended register 0x1e, whose bits 11 (RGIGA1) and 10 (RGIGA2)
-// together select the internal delay ("11" = 2 ns on both directions).
+// RTL8211E: one register, page 0xd20 extended register 0x1e, whose bits 11
+// (RGIGA1) and 10 (RGIGA2) select the internal delay ("11" = 2 ns both ways).
 #define RTL8211E_DELAY_PAGE 0xd20
 #define RTL8211E_DELAY_REG 0x1e
 #define RTL8211E_DELAY_RX_BIT BIT(11)
 #define RTL8211E_DELAY_TX_BIT BIT(10)
 
 // -----------------------------------------------------------------------------
-// Driver interface (emac_h616.c). These are the entry points a network stack
-// uses; they match the H3 driver's, so a stack only has to switch the header.
-// The driver does its own CCU gating (EPHY_25M_CLK_REG, EMAC_BGR_REG) and PI
-// pin multiplexing in emac_init(), i.e. the H3 sequence
-// "BUS_CLK_GATING0/BUS_SOFT_RST0 |= BIT(17)" must not be repeated here -
-// those H3 CCU registers do not exist on the H616.
+// Driver interface (emac_h616.c); the entry points match the H3 driver's, so a
+// network stack only has to switch the header. emac_init() does its own CCU
+// gating and pin multiplexing - the H3 sequence
+// "BUS_CLK_GATING0/BUS_SOFT_RST0 |= BIT(17)" must not be repeated, those
+// registers do not exist on the H616.
 // -----------------------------------------------------------------------------
 
 // Clock, pins, syscon, PHY probe/reset, MAC address, descriptor rings.

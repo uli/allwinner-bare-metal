@@ -1,25 +1,16 @@
 // ---------------------------------------------------------------------------
 // board_opiz3.h - board description of the "OrangePi Zero 3".
 //
-// This file is a BOARD file of the framework: board.h includes it when it is
-// selected with
+// A BOARD file: board.h includes it for "BOARD=opiz3 PLATFORM=h616" and then
+// skips the platform's built-in board (board_opiz2.h) completely, so every
+// knob whose value a driver reads has to be defined here. The knob meanings
+// and the rules for a board file are in board.h.
 //
-//   BOARD=opiz3 PLATFORM=h616 ./configure.sh       (or BOARD=board_opiz3.h)
-//
-// and board.h then skips the built-in board of the platform, the OrangePi
-// Zero2 of board_opiz2.h, completely. A board file therefore has to describe
-// the whole board: every knob whose value a driver reads is defined here,
-// section by section, in the order in which board_opiz2.h documents them. The
-// rules for a board file, the meaning of each knob and the checklist for a new
-// board are in board.h.
-//
-// A board file contains data only - no code and no #include. The PORTx
-// addresses and the AWBM_BOARD_EMAC_PHY_MODE_* constants arrive from board.h,
-// which includes this file (and, for C, its ports.h), so this file is also
-// usable from the assembly of boot.S and aarch64_shim.S. Every value below is
-// a plain "#define": for the knobs it describes, a board file IS the value;
-// the "#ifndef" defaults of the mechanism are board.h's fallback section and
-// the DRAM words of h616_dram.h, which section 7c below overrides by naming.
+// Data only - no code, no #include: the PORTx addresses and the
+// AWBM_BOARD_EMAC_PHY_MODE_* constants arrive from board.h, which includes
+// this file, so it is also usable from the assembly of boot.S and
+// aarch64_shim.S. Plain "#define" only. Defaults come from board.h's fallback
+// section and from h616_dram.h, which section 7c below overrides by naming.
 //
 // The board: "OrangePi Zero3",
 //            compatible = "xunlong,orangepi-zero3", "allwinner,sun50i-h616".
@@ -45,14 +36,12 @@
 //   linux-6.1.55/arch/arm64/boot/dts/allwinner/sun50i-h616-cpu-opp.dtsi, for
 //     the operating points the dts's &cpu0 inherits
 //
-// Not supported by this framework, and therefore not described here: the
-// WiFi/BT module on mmc1 and uart1 (SDIO and Bluetooth are not implemented;
-// the module is on always-on regulators, its shutdown / wakeup lines PL4..PL6
-// are the r_pio pins of the dts's bluetooth node), the SPI NOR on spi0, the
-// AXP313a PMIC on r_i2c at 0x36, the GPU (mali-supply = reg_dcdc1), the IR
-// receiver (the dts enables &ir with rc-beelink-gs1 and this framework has no
-// H616 IR driver), and the USB-C socket (dr_mode = "peripheral"; this
-// framework drives host controllers only).
+// Not supported by this framework, so not described: the WiFi/BT module on
+// mmc1 and uart1 (its shutdown / wakeup lines are the r_pio pins PL4..PL6 of
+// the dts's bluetooth node), the SPI NOR on spi0, the AXP313a PMIC on r_i2c at
+// 0x36, the GPU (mali-supply = reg_dcdc1), the IR receiver (the dts enables
+// &ir with rc-beelink-gs1, no H616 IR driver here) and the USB-C socket
+// (dr_mode = "peripheral"; only host controllers are driven).
 // ---------------------------------------------------------------------------
 
 #ifndef __BOARD_OPIZ3_H__
@@ -64,13 +53,9 @@
 // 1. Console serial port
 //    dts: aliases { serial0 = &uart0; }, chosen { stdout-path =
 //    "serial0:115200n8"; }, and &uart0 with the uart0_ph_pins group:
-//    PH0 = TX, PH1 = RX, function select 2.
-//    Pad-for-pad every other H616 board of this tree: 115200 8N1, derived
-//    from the 24 MHz oscillator (the per-port UART clock mux 0 = osc24M,
-//    manual 9.2), RX pulled up because nothing is attached at power-on. The
-//    console is on the 40-pin header.
-//    &uart1 (uart1_pins + uart1_rts_cts_pins, uart-has-rtscts) is the
-//    Bluetooth UART of the WiFi/BT module, not a console.
+//    PH0 = TX, PH1 = RX, function select 2. 115200 8N1 from the 24 MHz
+//    oscillator (per-port clock mux 0 = osc24M); RX pulled up,
+//    nothing is attached at power-on.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_UART_INDEX 0
 #define AWBM_BOARD_UART_BAUD 115200
@@ -87,17 +72,11 @@
 
 // ---------------------------------------------------------------------------
 // 2. LEDs
-//    dts:
-//      led-red   = LED_FUNCTION_DISK_ACTIVITY, <&pio 2 12 GPIO_ACTIVE_HIGH>
-//        (PC12), linux,default-trigger = "mmc0"      -> the framework's "mmc"
-//                                                       activity LED
-//      led-green = LED_FUNCTION_STATUS,        <&pio 2 13 GPIO_ACTIVE_HIGH>
-//        (PC13), linux,default-trigger = "heartbeat" -> the framework's
-//                                                       "status" LED
-//    Both LEDs are on the same two pins and with the same polarity as the
-//    reference board, so this section is its shape: the status LED is what
-//    startup.c lights early, the mmc LED is left to an application
-//    (led_mmc() / led_mmc_toggle()).
+//    dts: led-red = LED_FUNCTION_DISK_ACTIVITY, <&pio 2 12 GPIO_ACTIVE_HIGH>
+//         (PC12), default-trigger "mmc0" - the framework's "mmc" activity LED.
+//    dts: led-green = LED_FUNCTION_STATUS, <&pio 2 13 GPIO_ACTIVE_HIGH>
+//         (PC13), default-trigger "heartbeat" - the framework's "status" LED,
+//         the one startup.c lights early.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_LED_STATUS_PORT PORTC
 #define AWBM_BOARD_LED_STATUS_PIN 13
@@ -169,25 +148,16 @@
 //    TX 700 ps -> 7 (3-bit field), RX 1800 ps -> 18 (5-bit field). The RX
 //    tap is the one value that differs from the Zero2's 31 here.
 //
-//    The PHY chip is where the boards part: the reference board has a Realtek
-//    RTL8211FS, this board a Motorcomm part - u-boot binds it with
-//    CONFIG_PHY_MOTORCOMM (drivers/net/phy/motorcomm.c; the family's
+//    The PHY is a Motorcomm part, not the Zero2's Realtek RTL8211FS: u-boot
+//    binds it with CONFIG_PHY_MOTORCOMM (drivers/net/phy/motorcomm.c) and
 //    PHY_ID_YT8531S is 0x4f51e91a, so PHYID1 reads 0x4f51, not the Realtek
-//    0x001c). The consequence for this framework's driver is limited and
-//    documented at its site in emac_h616.c: phy_set_rgmii_delays() returns
-//    without touching the PHY unless PHYID1 is 0x001c, so the PHY's own delay
-//    cells stay at their reset defaults. That is the right state for this
-//    link, because the mode asks for the cells OFF: motorcomm.c's comment on
-//    YT8531_CHIP_CONFIG_REG (extended register 0xa001) bit 8, the 1.9 ns RX
-//    clock delay, reads "1b0 disable ... *default*", and u-boot's
-//    ytphy_rgmii_clk_delay_config() for PHY_INTERFACE_MODE_RGMII clears
-//    exactly that bit and the RX / GE-TX delay fields of
-//    YT8531_RGMII_CONFIG1_REG (0xa003). The MAC's taps carry the link, as the
-//    dts says. A board that needs the PHY side programmed has to teach
-//    emac_h616.c the Motorcomm extended-register addressing (0xa001 bit 8,
-//    0xa003 bits 13:10 RX / 3:0 GE-TX); AWBM_BOARD_EMAC_PHY_DELAY_REGS is the
-//    knob that selects the chip family, and it only offers the Realtek
-//    variants today.
+//    0x001c. Consequence for this driver: phy_set_rgmii_delays() only programs
+//    a 0x001c PHY, so this PHY's delay cells stay at their reset defaults -
+//    which is what "phy-mode = rgmii" asks for (cells off; motorcomm.c calls
+//    extended register 0xa001 bit 8's reset value the "default") - and the
+//    MAC's taps carry the link. Programming the PHY side needs the Motorcomm
+//    extended-register addressing (0xa001 bit 8, 0xa003 bits 13:10 RX / 3:0
+//    GE-TX), which AWBM_BOARD_EMAC_PHY_DELAY_REGS cannot select today.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_HAS_EMAC 1
 #define AWBM_BOARD_EMAC_INSTANCE 0  // EMAC0 at 0x05020000, the pads on Port I
@@ -197,9 +167,8 @@
 #define AWBM_BOARD_EMAC_PIN_FIRST 0
 #define AWBM_BOARD_EMAC_PIN_LAST 15
 #define AWBM_BOARD_EMAC_PIN_MUX 2  // "emac0" on PI0..PI16
-// 40 mA of the dts group = level 3 of the Pn_DRV0 fields (the encoding is in
-// section 4 of board_opiz2.h; u-boot's H616 pinctrl driver does not program
-// drive strength at all, so the value is the board file's to state).
+// 40 mA of the dts group = level 3 of the Pn_DRV0 fields; u-boot's H616 pinctrl
+// driver programs no drive strength, so the board file has to state it.
 #define AWBM_BOARD_EMAC_PIN_DRIVE 3
 #define AWBM_BOARD_EMAC_SUPPLY_25MHZ 1  // the PHY takes its reference from the SoC
 #define AWBM_BOARD_EMAC_REF_CLK_PIN_PORT PORTI
@@ -207,14 +176,11 @@
 #define AWBM_BOARD_EMAC_REF_IS_24MHZ 1
 #define AWBM_BOARD_EMAC_TX_DELAY_TAPS 7   // allwinner,tx-delay-ps = <700>
 #define AWBM_BOARD_EMAC_RX_DELAY_TAPS 18  // allwinner,rx-delay-ps = <1800>
-// -1 = program the PHY's delay cells from AWBM_BOARD_EMAC_PHY_MODE, which for
-// "rgmii" means "off" - the state the Motorcomm chip resets to, so the two
-// ends cannot disagree (the paragraph above for the details).
+// -1 = program the PHY's delay cells from AWBM_BOARD_EMAC_PHY_MODE, i.e. off
+// for "rgmii" - the Motorcomm reset state, so the two ends cannot disagree.
 #define AWBM_BOARD_EMAC_PHY_RGMII_DELAYS (-1)
-// The RTL8211F/FS extended-register addressing (page 0xd08), which is what
-// this driver knows; the PHY of this board is a Motorcomm part, whose
-// addressing emac_h616.c does not implement (and does not need for
-// "phy-mode = rgmii", see the paragraph above).
+// 0 = the RTL8211F/FS extended-register addressing (page 0xd08), the only
+// family emac_h616.c implements; not needed with the PHY's cells left off.
 #define AWBM_BOARD_EMAC_PHY_DELAY_REGS 0
 // Manual 3.5.4.2, EMAC_EPHY_CLK_REG0 bits 4/3; reset value 0.
 #define AWBM_BOARD_EMAC_INVERT_TX_CLOCK 0
@@ -225,10 +191,8 @@
 // SYS_CFG bit 27 XMII_SEL: 0 = the SoC's internal SMI/MII routing, which is
 // what mainline leaves it at.
 #define AWBM_BOARD_EMAC_XMII_EXTERNAL 0
-// No MAC address is programmed into this board's SID, so the driver derives a
-// locally administered address from the SoC id. Set these six bytes to give
-// the board an address of its own (even first byte = unicast, stored
-// big-endian, mac[0] first).
+// No MAC address in this board's SID, so -1 keeps the address the driver
+// derives from the SoC id; six bytes would give the board one of its own.
 #define AWBM_BOARD_EMAC_FORCE_MAC0 (-1)
 #define AWBM_BOARD_EMAC_FORCE_MAC1 (-1)
 #define AWBM_BOARD_EMAC_FORCE_MAC2 (-1)
@@ -244,19 +208,12 @@
 
 // ---------------------------------------------------------------------------
 // 5. USB host ports
-//    dts: reg_vcc5v = "board wide 5V supply directly from the USB-C socket",
-//    and
-//      reg_usb1_vbus { vin-supply = <&reg_vcc5v>; enable-active-high;
-//                      gpio = <&pio 2 16 GPIO_ACTIVE_HIGH>; /* PC16 */ }
-//    with &usbphy { usb1_vbus-supply = <&reg_usb1_vbus>; }.
-//    So this board does switch its host-port VBUS with a GPIO, and it is the
-//    reference board's pin with the reference board's polarity: PC16, active
-//    high (the X96Q, whose dts comments that gpio out, is the counterexample
-//    that made AWBM_BOARD_USB_VBUS_ENABLED necessary).
-//    &ehci0..3 and &ohci0..3 are all "okay"; controller 0 is the USB-C
-//    socket, which the dts sets dr_mode = "peripheral", and this framework
-//    drives host controllers only, so the host ports are 1..3 (the board's
-//    USB-A socket plus the two on the expansion header).
+//    dts: reg_usb1_vbus { enable-active-high;
+//                         gpio = <&pio 2 16 GPIO_ACTIVE_HIGH>; /* PC16 */ }
+//    feeds &usbphy's usb1_vbus-supply: VBUS is switched by PC16, active high.
+//    &ehci0..3 / &ohci0..3 are all "okay", but controller 0 is the USB-C
+//    socket (dr_mode = "peripheral"), which this framework does not drive, so
+//    the host ports are 1..3: the USB-A socket plus two on the header.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_USB_HOST_PORTS 3  // ports 1..3 (OHCI/EHCI controllers)
 #define AWBM_BOARD_USB_VBUS_ENABLED 1
@@ -267,24 +224,17 @@
 
 // ---------------------------------------------------------------------------
 // 6. Display and audio: what this board has, and the mode it comes up in
-//    dts: &de = "okay", &hdmi = "okay" (hvcc-supply = <&reg_aldo1>, the
-//    1.8 V rail of the AXP313a, always-on) and a top-level
-//      connector { compatible = "hdmi-connector"; type = "d"; }
-//    on &hdmi_out: a full-size HDMI Type-A socket, no panel, no LVDS, no
-//    CVBS, no backlight. The pipeline is the reference board's, DE33 ->
-//    TCON TOP -> TCON-TV0 -> HDMI TX, and so is the mode: CEA-861 1080p60.
-//    The HDMI PHY words h616_hdmi_phy_setup() writes are the 148.5 MHz set,
-//    so these macros stay together (board_opiz2.h section 6).
-//
-//    Audio: the dts has no &codec node at all, i.e. the H616 dtsi's codec
-//    stays disabled and the board wires no analog line output - audio leaves
-//    the board over the HDMI connector only. AWBM_BOARD_HAS_ANALOG_CODEC is
-//    therefore 0, exactly as on the X96Q, and the codec register block of the
-//    audio hub stays untouched (its gate is never opened: touching a gated
-//    Allwinner module can stall the bus). The HDMI audio input is what
-//    startup.c brings up, so AWBM_BOARD_HAS_HDMI_AUDIO is 1.
-//    &ir is "okay" with rc-beelink-gs1; this framework has no H616 IR driver,
-//    so AWBM_BOARD_HAS_IR stays 0.
+//    dts: &de = "okay", &hdmi = "okay" (hvcc-supply = <&reg_aldo1>) and
+//    connector { compatible = "hdmi-connector"; type = "d"; } on &hdmi_out:
+//    a full-size HDMI Type-A socket, no panel, LVDS, CVBS or backlight. The
+//    pipeline (DE33 -> TCON TOP -> TCON-TV0 -> HDMI TX) and the mode are the
+//    reference board's, CEA-861 1080p60, so the timing macros below and the
+//    148.5 MHz HDMI PHY words h616_hdmi_phy_setup() writes stay together.
+//    Audio: the dts has no &codec node and the board wires no analog line
+//    output, so audio leaves over HDMI only. HAS_ANALOG_CODEC is 0 and the
+//    codec register block stays untouched (its gate is never opened: touching
+//    a gated Allwinner module can stall the bus). &ir is "okay" with
+//    rc-beelink-gs1, but there is no H616 IR driver, so HAS_IR stays 0.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_HAS_HDMI 1
 #define AWBM_BOARD_HAS_HDMI_AUDIO 1
@@ -308,15 +258,14 @@
 
 // ---------------------------------------------------------------------------
 // 7. Where the application is loaded
-//    DRAM is at 0x40000000 on this SoC family as well, and the load address
-//    is that DRAM base (the framework-wide one: the ". =" of linker_h616.ld,
-//    AWBM_BASE_ADDR in fixed_addr.h and configure.sh's AWBM_LOAD_ADDR have to
-//    agree with AWBM_BOARD_LOAD_ADDR; the shim address likewise, 3.2).
-//    AWBM_BOARD_DRAM_SIZE_MIN stays at the 512 MB floor of the other H616
-//    boards: this board is sold with 1 GB, 2 GB and 4 GB LPDDR4 populations,
-//    and h616_spl.c turns a probe result below this floor into a fatal error
-//    - a low floor keeps every population bootable, because the SPL detects
-//    the real size itself (7c).
+//    DRAM is at 0x40000000 on this SoC family as well, and the load address is
+//    that DRAM base; it has to agree with the ". =" of linker_h616.ld,
+//    AWBM_BASE_ADDR in fixed_addr.h and configure.sh's AWBM_LOAD_ADDR, as does
+//    the shim address.
+//    AWBM_BOARD_DRAM_SIZE_MIN stays at the 512 MB floor: this board ships with
+//    1 GB, 2 GB and 4 GB LPDDR4 populations, and h616_spl.c turns a probe
+//    result below this floor into a fatal error, so a low floor keeps every
+//    population bootable (the SPL detects the real size itself, section 7c).
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_DRAM_BASE 0x40000000
 #define AWBM_BOARD_DRAM_SIZE_MIN 0x20000000
@@ -325,16 +274,13 @@
 
 // ---------------------------------------------------------------------------
 // 7b. Direct SD-card boot: the SPL of h616_spl_head.S / h616_spl.c
-//     The SD-card layout and the SRAM addresses are the framework-wide
-//     values: the H616/H618 BROM is AArch32 at EL3, loads the SPL from SD
-//     sector 16 (byte 8 KiB) into SRAM A1 at 0x00020000 and runs it there,
-//     and the SPL loads the application from byte 40 KiB and enters it at
-//     EL1. Same for the SPL console: the BROM leaves the PH0/PH1 pads in
-//     their reset state, so the SPL muxes them itself (h616_spl_sys.c reads
-//     the console knobs of section 1).
-//     Note for a board with no card detect: the SPL's SD access takes the
-//     "card present" answer from sd_card_present() (section 3), which is
-//     always yes here - the slot of this board is the "always a card" case.
+//     Framework-wide values: the H616/H618 BROM (AArch32 at EL3) loads the SPL
+//     from SD sector 16 (byte 8 KiB) into SRAM A1 at 0x00020000 and runs it
+//     there; the SPL loads the application from byte 40 KiB and enters it at
+//     EL1. The BROM leaves the PH0/PH1 pads at their reset state, so the SPL
+//     muxes the console itself (h616_spl_sys.c reads section 1's knobs).
+//     The SPL's SD access asks sd_card_present() whether a card is in (section
+//     3), which always says yes for this board's switchless slot.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_SPL_LOAD_ADDR 0x00020000
 #define AWBM_BOARD_SPL_SRAM_SIZE 0x8000  // 32 KiB SRAM A1
@@ -342,17 +288,16 @@
   (AWBM_BOARD_SPL_LOAD_ADDR + AWBM_BOARD_SPL_SRAM_SIZE)
 // sizeof(struct boot_file_head) of u-boot/include/sunxi_image.h.
 #define AWBM_BOARD_SPL_HEAD_SIZE 0x60
-// The sector the BROM reads the head from (8 KiB), and the slot of the
-// application image (40 KiB) - the same layout the H3 image uses.
+// Sector the BROM reads the head from (8 KiB), and slot of the application
+// image (40 KiB).
 #define AWBM_BOARD_SPL_SD_SECTOR 16
 #define AWBM_BOARD_APP_SD_BYTE 0xa000
 #define AWBM_BOARD_APP_SD_SECTOR (AWBM_BOARD_APP_SD_BYTE / 512)
 // dram_size of the vendor head, in MiB: 1 GB, the common Zero 3 population.
 // Not read by this SoC's BROM; the SPL detects the real size itself.
 #define AWBM_BOARD_SPL_DRAM_SIZE_MIB 1024
-// The frequency the SPL runs at (u-boot's clock_init_safe() ->
-// clock_set_pll1(408000000), the value every H616 board uses; PLL_CPUX is a
-// multiple of the 24 MHz oscillator).
+// Frequency the SPL runs at: u-boot's clock_init_safe() ->
+// clock_set_pll1(408000000), the value every H616 board uses.
 #define AWBM_BOARD_SPL_CPU_FREQ_MHZ 408
 // The frequency the SPL switches to before it enters the application, and
 // therefore the frequency the application runs at. It is also the ceiling

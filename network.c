@@ -13,9 +13,8 @@
 #include "system.h"
 
 #ifdef AWBM_PLATFORM_h616
-// The H616 driver is emac_h616.c (self-contained: CCU gates, pin multiplex,
-// syscon, MDIO, rings); it exports the same entry points as lib-h3's H3
-// driver and declares them all in its header.
+// The H616's driver is emac_h616.c; it exports the same entry points as
+// lib-h3's H3 driver and declares them in its header.
 #include "emac_h616.h"
 #else
 #include <device/emac.h>
@@ -45,12 +44,8 @@ static struct pbuf *eth_recv_pbuf(void)
 }
 
 // BOARD-SPECIFIC (board.h AWBM_BOARD_HAS_EMAC): the four entry points below
-// exist for the "this board has an EMAC behind a PHY" case only - netif_output
-// and _netif_init() are the netif's glue (they call the driver's
-// emac_eth_send() and read the MAC from its registers), and
-// netif_status_callback() is the callback network_init() registers. On a board
-// that says it has no Ethernet, network_init() never runs, so all four would be
-// dead code.
+// are the netif glue of a board that has an EMAC behind a PHY. On a board
+// without Ethernet network_init() never runs, so they would all be dead code.
 #if AWBM_BOARD_HAS_EMAC
 static err_t netif_output(struct netif *netif, struct pbuf *p)
 {
@@ -79,10 +74,9 @@ static err_t _netif_init(struct netif *netif)
   netif->mtu        = 1500;
   netif->flags      = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_IGMP | NETIF_FLAG_MLD6;
 
-  // NB: This reads the MAC from the EMAC's registers and thus only works if
-  // the EMAC is clocked and unresetted. On the H616 the driver's version
-  // (emac_h616.c) does the same, falling back to the SID e-fuses and to a
-  // locally administered address, and it is clocked by emac_init() before.
+  // Reads the MAC from the EMAC's registers, so the EMAC has to be clocked
+  // and out of reset already (emac_init() did that); the H616 driver falls
+  // back to the SID e-fuses and to a locally administered address.
   hardware_get_mac_address(mac);
   //printf("==mac %02X %02X %02X %02X %02X %02X\n", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
@@ -100,20 +94,16 @@ void network_task(void)
   struct pbuf *p = NULL;
 
 #ifdef AWBM_PLATFORM_h616
-  // lwIP is configured NO_SYS=1 with LWIP_NETIF_LOOPBACK=1, so a packet
-  // destined for our own address is queued by netif_loop_output() and has to
-  // be fed back into the stack from here; netif_poll_all() walks every
-  // interface (the loop interface included, which has no link state), so it
-  // runs before the link check below.
+  // lwIP is NO_SYS=1 with LWIP_NETIF_LOOPBACK=1: a packet for our own address
+  // is queued by netif_loop_output() and has to be fed back from here. This
+  // runs before the link check, because the loop interface has no link state.
   netif_poll_all();
 
 #if AWBM_BOARD_HAS_EMAC
-  // Keep the interface's link state in step with the hardware: the H616
-  // driver evaluates the PHY on demand (emac_get_link_state() reads the MII
-  // status registers, programs the MAC's speed/duplex and reports the link),
-  // so a cable that is plugged in after boot, a PHY reset and auto-negotiation
-  // finishing late are all picked up here. Every call costs a handful of MDIO
-  // transactions (tens of microseconds), which is acceptable in the main loop.
+  // Keep the netif's link state in step with the hardware: the H616 driver
+  // evaluates the PHY on demand, so a cable plugged in after boot, a PHY
+  // reset or a late auto-negotiation are picked up here. A call costs a few
+  // MDIO transfers, which the main loop tolerates.
   bool link = emac_get_link_state();
   bool link_was_up = netif_is_link_up(&netif_eth0) != 0;
 
@@ -184,24 +174,20 @@ void network_if_stop(void)
 void network_init(void)
 {
 #if !AWBM_BOARD_HAS_EMAC
-  // BOARD-SPECIFIC (board.h AWBM_BOARD_HAS_EMAC): this board has no Ethernet
-  // MAC/PHY wired at all (the OrangePi Zero 2W has no Ethernet connector), so
-  // nothing is brought up: the EMAC register block stays gated - reading a
-  // gated Allwinner module can stall the AHB -, the MDIO bus that no PHY
-  // answers on is never scanned (phy_probe() over the whole bus costs ~3 s of
-  // boot time on a board like this), and no interface is added to lwIP, so
-  // netif_eth0 stays zeroed: netif_is_link_up() is false, which makes
-  // network_task() drain the loop interface and return.
+  // BOARD-SPECIFIC (board.h AWBM_BOARD_HAS_EMAC): no Ethernet MAC/PHY on this
+  // board, so nothing is brought up: the gated EMAC register block is never
+  // read (reading a gated Allwinner module can stall the AHB), the MDIO bus
+  // no PHY answers on is never scanned (a full phy_probe() costs ~3 s), and
+  // netif_eth0 stays zeroed, so network_task() only drains the loop interface.
   return;
 #else
   // fast initialization bits that do not delay boot
 
   // turn on hardware
 #ifdef AWBM_PLATFORM_h3
-  // H3: the EMAC sits on AHBS2; its gate and soft reset are the CCU's
-  // BUS_CLK_GATING0 / BUS_SOFT_RST0 bit 17. These registers do not exist on
-  // the H616 (the H3 CCU base is not even mapped there), and its driver
-  // opens its own gates (EPHY_25M_CLK_REG, EMAC_BGR_REG) in emac_init().
+  // The H3's EMAC sits on AHBS2: gate and soft reset are BUS_CLK_GATING0 /
+  // BUS_SOFT_RST0 bit 17, registers that do not exist on the H616, whose
+  // driver opens its own gates in emac_init().
   BUS_CLK_GATING0 |= BIT(17);
   BUS_SOFT_RST0 |= BIT(17);
 #endif
