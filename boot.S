@@ -32,7 +32,7 @@ VMSR FPEXC,r0            // Set EN bit in FPEXC
 // responding to snoop requests (its L1 caches then go stale when a peer core
 // writes), CC = 1 disables the cache-line fill broadcast / L2 eviction
 // messages, AMP = 1 keeps the core out of the SMP interrupt/SEV-SEVL
-// machinery. Setting them (the previous 0x190 here) turns a 4-core cluster
+// machinery. Setting them turns a 4-core cluster
 // into 4 uniprocessors, which breaks every shared data structure of this
 // framework (tasks[], spinlocks, tick_counter, printf buffers, DMA
 // descriptors in the cached region, ...).

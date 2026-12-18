@@ -19,8 +19,7 @@ FATFS Fatfs;
 
 #ifdef AWBM_PLATFORM_h616
 // BOARD-SPECIFIC (board.h): the card-detect line of the SD socket. On the
-// OrangePi Zero2 it is PF6 and active low - card in = pin low, from the dts's
-// "cd-gpios = <&pio 5 6 GPIO_ACTIVE_LOW>"; the polarity is
+// OrangePi Zero2 it is PF6 and active low - card in = pin low, expressed by
 // AWBM_BOARD_SDMMC_CD_ACTIVE_LOW. A slot without a detect switch sets
 // AWBM_BOARD_SDMMC_CD_ENABLED to 0, and then "a card is always in".
 // All PF pins come up with mux 7 ("IO Disable", PF_CFG0 reset value
@@ -117,7 +116,7 @@ int sd_detect(void)
 
   // "cd_high" is the raw sense line: 1 = switch open = no card. On the H616
   // it comes from the board's detect pin and polarity (BOARD-SPECIFIC,
-  // board.h); on the H3 it is the same PF6 line the code has always used.
+  // board.h); on the H3 the same PF6 pin is read directly.
 #ifdef AWBM_PLATFORM_h616
   int cd_high = !sd_cd_card_in();
 #else

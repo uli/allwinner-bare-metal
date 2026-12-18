@@ -18,11 +18,9 @@ test -z "$OBJDIR" && OBJDIR=$OSDIR/build
 
 # The lib-h3 SD backend (lib-h3/lib-hal/src/h3/sdcard/diskio.c, added to
 # SOURCES below when LIBH3_MMC is on) is H3-only: on the H616 the fatfs
-# disk_* entry points are provided by fs.c plus fatfs/mmc_sunxi.c, so the
-# lib-h3 file would add five duplicate symbols and an application link
-# against libos.a would fail. The H616 build therefore always uses the
-# built-in SMHC driver, and -DLIBH3_MMC stays off (it also guards the
-# lib-h3 pin setup in fs.c).
+# disk_* entry points are provided by fs.c plus fatfs/mmc_sunxi.c, so lib-h3's
+# file would duplicate them. -DLIBH3_MMC also guards the lib-h3 pin setup in
+# fs.c.
 test "$PLATFORM" == h616 && LIBH3_MMC=0
 test "$LIBH3_MMC" == 1 && LIBH3_MMC_FLAGS="-DLIBH3_MMC -DSD_WRITE_SUPPORT"
 test "$PLATFORM" == h3 && LIBH3_LDFLAGS="-lh3" || LIBH3_LDFLAGS=""
@@ -30,16 +28,11 @@ test "$PLATFORM" == h3 && LIBH3_LDFLAGS="-lh3" || LIBH3_LDFLAGS=""
 test "$GDB" == 1 && GDB_FLAGS="-DGDBSTUB"
 
 # Platform-specific build parameters.
-# lib-h3 (drivers: codec, SD, VE, ...) and lib-arm (H3 startup/cache asm) are
-# H3-only; the H616 build reaches the hardware directly. The ARMv7 hyp-mode
-# gdb stub is not available on H616. lwIP is: it is configured for the
-# cooperative mainloop mode (NO_SYS=1 in lwip/src/include/lwip/lwipopts.h),
-# so the OS abstraction (sys_arch, tcpip thread, netconn, sockets) is
-# compiled out entirely and there is nothing to port - the FreeRTOS
-# sys_arch that ships as lwip/src/include/arch/sys_arch.h is not used by
-# either platform. network.c talks to the H3 EMAC driver from lib-h3 and to
-# emac_h616.c on H616. usb.c + tinyusb are platform-aware (module bases,
-# clocks, PHY, interrupt numbers) - see the H616 SOURCES block below.
+# lib-h3 (drivers: codec, SD, VE, ...) and lib-arm (startup/cache asm) are
+# H3-only; the H616 build drives the hardware directly and has no ARMv7
+# hyp-mode gdb stub. lwIP runs in cooperative mainloop mode (NO_SYS=1), so
+# its OS abstraction is compiled out on both platforms; network.c talks to
+# the lib-h3 EMAC driver on H3 and to emac_h616.c on H616.
 if test "$PLATFORM" == h616; then
   AWBM_CPUFLAGS="-mcpu=cortex-a53 -mfpu=neon-vfpv4"
   AWBM_LOAD_ADDR="0x49000000"
@@ -121,10 +114,8 @@ rule cxx
   command = $CXX -MD -MF \$out.d \$aw_cxxflags \$cxxflags -c \$in -o \$out
 # Applications in examples/ are compiled with "-I $OSDIR" PREPENDED:
 # aw_cflags appends -I $OSDIR only *after* the three lib-h3 include
-# directories, and lib-h3 ships its own incompatible uart.h / rtc.h, so a
-# quoted #include "uart.h" in an application would resolve to lib-h3's copy
-# (the framework's own sources are unaffected, a quoted include is first
-# searched in the directory of the source).
+# directories, and lib-h3 ships incompatible uart.h / rtc.h copies that a
+# quoted #include "uart.h" in an application would otherwise resolve to.
 rule example_cc
   depfile = \$out.d
   command = $CC -MD -MF \$out.d -I $OSDIR \$aw_cflags \$cflags -c \$in -o \$out
@@ -140,34 +131,14 @@ rule bin
 EOT
 
 # ---------------------------------------------------------------------------
-# IMAGE GENERATION ("rule uimg" + "rule sdimg" below) IS H3-ONLY AND IS NOT
-# EMITTED FOR PLATFORM=h616, because that chain is the H3 SD-card BOOT flow,
-# not generic packaging:
-#   - rule sdimg writes $OSDIR/sunxi-spl.bin at byte 8 KiB. That file is the
-#     H3 SPL: build.mk's "install" target feeds the same file to
-#     "sunxi-fel -p spl ... write 0x40000000 <app>.bin exe 0x40000000", and
-#     attic/mmc_contents.txt (hexdump of the H3 card) shows its AArch32
-#     "eGON.BT0" head at 0x2000 with load address 0x6000 = H3 SRAM A1. The
-#     H616 is a 4x Cortex-A53 / arm64 part whose BROM (H616 manual 3.4)
-#     loads an arm64 BOOT0; an H3 SPL carrying H3 DRAM initialization cannot
-#     boot an H616.
-#   - the app .uimg is written at byte 40 KiB, the slot the sunxi SPL uses
-#     for its second stage; on H3 that IS the boot mechanism (the SPL loads
-#     the image there and jumps to the uImage load address 0x40000000).
-#   - mkimage -A arm tags the image as 32-bit ARM while the H616 is an arm64
-#     SoC, and $AWBM_LOAD_ADDR is 0x49000000.
-#   - the H616 boot path of this repository is the opposite one: AArch64
-#     U-Boot, "fatload mmc 0 0x49000000 <app>.bin; fatload mmc 0
-#     0x4ff00000 aarch64_shim.bin; go 0x4ff00000" (see the aarch64_shim.S
-#     header). The application needs the shim (D-cache writeback by set/way,
-#     ICC_SRE_EL3, SCR_EL3, ERET to AArch32 EL1), no SPL consumes a uImage at
-#     40 KiB and the shim is not part of the .sdimg at all.
-#   => an .sdimg generated for PLATFORM=h616 is not bootable on a board and
-#      building it drags mkimage/parted/mkfs.vfat/mcopy into a target that
-#      cannot work, so the H616 build.ninja.common gets neither rule and no
-#      edge can reference one (the edges are guarded identically in the
-#      example emission loop at the end of this script).
-# The H3 output of this script stays byte for byte unchanged.
+# IMAGE GENERATION ("rule uimg" + "rule sdimg") IS H3-ONLY AND IS NOT EMITTED
+# FOR PLATFORM=h616: that chain is the H3 SD-card BOOT flow, not generic
+# packaging. rule sdimg writes $OSDIR/sunxi-spl.bin (the H3 SPL, "eGON.BT0"
+# head at 0x2000) at byte 8 KiB and the app .uimg - the SPL's second stage -
+# at byte 40 KiB, and mkimage -A arm tags the image as 32-bit ARM. The H616
+# is an arm64 part entered from AArch64 U-Boot through aarch64_shim.S, which
+# is not part of an .sdimg, so an H616 .sdimg is not bootable; for H616
+# neither rule is emitted and no edge references one.
 # ---------------------------------------------------------------------------
 if test "$PLATFORM" != h616; then
 cat <<EOT >>build.ninja.common
@@ -197,29 +168,12 @@ EOT
 fi
 
 cat <<EOT >>build.ninja.common
-# THE UPLOAD RULE - kept as DOCUMENTATION ONLY, no edge of the generated
-# build.ninja uses it (see the emission loop at the end of configure.sh).
-# It runs "sudo sunxi-fel" in the console pool: a prompt on stdin, so any
-# unattended build that ever reaches it hangs (and the command retries 5
-# times). "sudo" also makes it non-reproducible. Uploading to a board is
-# therefore a deliberate host command, exactly like build.mk's separate
-# "install" target (build.mk: all = \$(TARGET).bin, install = this loop):
+# THE UPLOAD RULE - DOCUMENTATION ONLY, no edge of the generated build.ninja
+# uses it: it runs "sudo sunxi-fel" in the console pool (a prompt on stdin,
+# 5 retries), so flashing a board is a deliberate host command, exactly like
+# build.mk's separate "install" target:
 #   sudo sunxi-fel -v -p spl $OSDIR/sunxi-spl.bin write $AWBM_LOAD_ADDR \\
 #        $OBJDIR/<name>.bin exe $AWBM_LOAD_ADDR
-# NOTE about the two escapes above: this is an UNQUOTED heredoc, so bash
-# performs parameter expansion, command substitution and line continuation
-# inside its body. The backslash in front of the "\$(" above keeps make's
-# TARGET reference literal: unescaped, that reference is executed as a shell
-# command, configure.sh reports "TARGET: command not found" (at the line of
-# the "cat" that owns the heredoc, not at the reference) and writes
-# "all = .bin" into build.ninja.common. The doubled backslash of the
-# sunxi-fel example above keeps the line break in the comment - a single
-# trailing backslash continues the heredoc line and merges the two comment
-# lines. The three variables of the sunxi-fel example above are escaped in
-# THIS note only, so that the note can name them: \$OSDIR, \$AWBM_LOAD_ADDR
-# and \$OBJDIR. In the example they are deliberately unescaped, i.e. they
-# expand to the values of this script, because the example documents the
-# rule below with the paths this configuration really uses.
 rule upload
   command = for i in 1 2 3 4 5 ; do sudo sunxi-fel -v -p spl $OSDIR/sunxi-spl.bin write $AWBM_LOAD_ADDR \$
             \$in exe $AWBM_LOAD_ADDR && break ; sleep .5 ; done
@@ -262,27 +216,16 @@ fi
 
 # The H616 build contains the framework core, the fatfs glue and the USB
 # host stack:
-#  - network.c + the lwIP file lists are built on both platforms (the same
-#    lists the H3 build uses: COREFILES, CORE4FILES, NETIFFILES, HTTPFILES,
-#    TFTPFILES plus api/err.c). lwIP is configured for the cooperative
-#    mainloop mode (NO_SYS=1), so the OS abstraction layer that the FreeRTOS
-#    header lwip/src/include/arch/sys_arch.h describes is not compiled at
-#    all and there is nothing to port; the only platform piece is the driver
-#    below,
-#  - usb.c + tinyusb are platform-aware now: usb.h picks the module base
-#    addresses per platform (the H616 modules are at 0x05200000, 0x05310000
-#    and 0x05311000, i.e. *not* uniformly spaced), tinyusb's ohci.c reaches
-#    the controller through AWBM_OHCI_BASE_FOR(n), usb.c has an H616
-#    clock/reset/PHY bring-up and the OHCI SPIs come from interrupts.h
-#    (61/63/65). Like on the H3 only OHCI is built: the vendored tinyusb
-#    has no EHCI host driver for this SoC, so high-speed devices do not
-#    enumerate on either platform.
-#  - fatfs/mmc_sunxi.c is platform-aware (H616: SMHC0 at 0x04020000, clock
-#    gates SMHC_BGR_REG/SMHC0_CLK_REG, PI pinmux),
+#  - the lwIP file lists are the ones the H3 build uses; lwIP runs with
+#    NO_SYS=1, so its OS abstraction (sys_arch, tcpip, netconn, sockets) is
+#    not compiled at all,
+#  - usb.c + tinyusb are platform-aware: usb.h picks the module base
+#    addresses (H616: 0x05200000, 0x05310000, 0x05311000 - not uniformly
+#    spaced), tinyusb's ohci.c reaches the controller through
+#    AWBM_OHCI_BASE_FOR(n), and the OHCI SPIs come from interrupts.h,
+#  - fatfs/mmc_sunxi.c is platform-aware (H616: SMHC0 at 0x04020000),
 #  - the fatfs disk_* entry points come from fs.c on both platforms
-#    (drives 0/1 -> mmc_disk_*, the USB drives -> usb_disk_*), so the
-#    mmc-only glue fatfs/diskio_h616.c is not built any more - see the
-#    note in that file,
+#    (drives 0/1 -> mmc_disk_*, the USB drives -> usb_disk_*),
 #  - gdb/tzvecs.S is an ARMv7 hyp-mode vector table (not available on
 #    Cortex-A53 in AArch32).
 if test "$PLATFORM" == h616 && test "$JAILHOUSE" == 0; then
@@ -328,10 +271,9 @@ fi
 #   phony      "examples" = the packaging chain of every example (H3) / the
 #              .bin of every example (H616), opt-in
 #
-# This loop only *collects* the names: the default target has to be the first
-# edge of build.ninja, so it must be known before the file is written, and the
-# edges themselves are appended later. No associative arrays - bash 3.2 (the
-# macOS /bin/bash) has none.
+# This loop only *collects* the names: ninja's default target has to be the
+# first edge of build.ninja, so it must be known before the file is written;
+# the edges themselves are appended later.
 example_names=""
 example_bins=""
 example_phonies=""
@@ -346,9 +288,8 @@ for example_dir in "$OSDIR"/examples/*/; do
   example_phonies="$example_phonies examples/$example_name/$example_name"
 done
 
-# H3: libh3.a / libarm.a used to be the first edges of build.ninja, i.e. the
-# default target; keeping them in "all" preserves that. The H616 build
-# emits no rules for them (it links neither -lh3 nor -larm).
+# H3: libh3.a / libarm.a stay part of the default target "all". The H616
+# build links neither -lh3 nor -larm and emits no rules for them.
 test "$PLATFORM" != h616 && lib_phony_targets=" lib-h3/lib-h3/lib_h3/libh3.a lib-h3/lib-arm/lib_h3/libarm.a"
 
 cat <<EOT >build.ninja
@@ -359,44 +300,33 @@ include build.ninja.common
 rule link_lib
   command = bash -c "rm -f \$out; $AR rc \$out \$in"
 
-# Directory whose contents the sdimg rule copies into the FAT partition; the
-# rule lives in build.ninja.common and ninja aborts a command that
-# references an undefined variable, so it is defined at the top level here
-# (an edge may override it with its own "initfs_dir = ...").
+# Directory whose contents the sdimg rule copies into the FAT partition.
+# Defined at the top level of build.ninja because ninja aborts a command
+# that references an undefined variable; an edge may override it.
 initfs_dir = $OSDIR/initfs
 
 # ninja's DEFAULT TARGET IS THE FIRST EDGE of the build file, so "all" is
-# written here, in front of the libos.a, libh3/libarm and jailhouse edges
-# below. It builds the framework library plus the .bin of every example -
-# objcopy and the cross toolchain only; the packaging chain (mkimage, parted,
+# written first: the framework library plus the .bin of every example -
+# objcopy and the cross toolchain only. The packaging chain (mkimage, parted,
 # mkfs.vfat, mcopy) is reached only through the explicitly named target
-# examples/<name>/<name>, and NO edge of this file uses the upload rule
-# (sudo sunxi-fel, pool = console, a sudo prompt hangs an unattended build),
-# see "THE UPLOAD RULE" in the emission loop at the end of this script.
+# examples/<name>/<name>, and no edge uses the upload rule.
 build all: phony libos.a$lib_phony_targets$example_bins
 
-# Pin the default targets explicitly (ninja >= 1.11 keyword) so that the
-# default build is "all" and nothing else, independently of the order in which
-# the edges below are written. The .sdimg / .uimg packaging chain and the
-# examples/<name>/<name>.upload name are NOT default targets, and no edge of
-# this file uses the upload rule (sudo sunxi-fel) at all.
+# Pin the default target explicitly (ninja >= 1.11 keyword), so the default
+# build is "all" independently of the order of the edges below.
 default all
 
 EOT
 
 # The comments of the heredoc above are shared by both platforms and mention
 # the packaging chain; for H616 that chain does not exist, so add a H616-only
-# note to the generated file (the H3 build.ninja stays byte for byte
-# unchanged).
+# note to the generated file.
 if test "$PLATFORM" == h616; then
 cat >>build.ninja <<EOT
-# H616: the notes above about the packaging chain (.uimg/.sdimg via mkimage,
-# parted, mkfs.vfat, mcopy, and the initfs_dir variable they use) do NOT
-# apply to this configuration - image generation is H3-only and is not
-# generated here (see "IMAGE GENERATION" in configure.sh and the comment at
-# the example edges below). The target names examples/<name>/<name> and
-# "examples" exist and are phonies on the .bin.
-# Booting an H616 application is a host step (aarch64_shim.S header):
+# H616: no .uimg/.sdimg targets in this configuration (image generation is
+# H3-only); the target names examples/<name>/<name> and "examples" are
+# phonies on the .bin. Booting an H616 application is a host step
+# (aarch64_shim.S header):
 #   fatload mmc 0 0x49000000 <name>.bin
 #   fatload mmc 0 0x4ff00000 aarch64_shim.bin
 #   go 0x4ff00000
@@ -404,8 +334,8 @@ cat >>build.ninja <<EOT
 EOT
 fi
 
-# lib-h3 and lib-arm are H3 libraries built out-of-tree; the H616 build
-# neither links them (-lh3 / -larm are empty) so don't add build rules.
+# lib-h3 and lib-arm are H3 libraries built out-of-tree; the H616 build links
+# neither of them (-lh3 / -larm are empty), so no build rules are emitted.
 if test "$PLATFORM" != h616; then
 cat <<EOT >>build.ninja
 rule libh3
@@ -471,38 +401,24 @@ done
 #   build $OBJDIR/examples/<name>/<file>.o: example_cc examples/<name>/<file>.c
 #   build $OBJDIR/<name>.elf:  link <objects> | libos.a
 #   build $OBJDIR/<name>.bin:  bin   $OBJDIR/<name>.elf   <- the only part of "all"
-#   (the three image edges below are H3 ONLY - the H616 configuration emits
-#    no .uimg/.sdimg rule and no such edge, see the "IMAGE GENERATION" guard)
+#   (the three image edges below are H3 ONLY)
 #   build $OBJDIR/<name>.uimg: uimg  $OBJDIR/<name>.bin    <- opt-in
 #   build $OBJDIR/<name>.sdimg: sdimg $OBJDIR/<name>.uimg  <- opt-in
 #   build examples/<name>/<name>: phony $OBJDIR/<name>.sdimg
 #     (H616: the same phony name on the .bin - there is no .sdimg there)
 #   build examples/<name>/<name>.upload: phony $OBJDIR/<name>.bin
-#     (a phony on purpose - see "THE UPLOAD RULE" below)
 #
 # The object path is derived ONCE (the "obj=" line) and used for the compile
-# edge *and* for the link input, so the two can never disagree: an earlier
-# version derived it twice (with an "examples/" component for the link and
-# without it for the compile) and ninja stopped with
-#   ninja: error: '.../build/<name>/<file>.o', needed by
-#   '.../build/<name>.elf', missing and no known rule to make it
+# edge *and* for the link input, so the two can never disagree.
 #
 # libos.a is an ORDER-ONLY input of the link: the application links against
 # it through "-L$OSDIR ... -los" of rule link, so the archive has to be
 # current before the link runs, but it is not an input file of the command
 # line and must therefore not be a plain input.
 #
-# THE UPLOAD RULE: NOT A SINGLE EDGE of the generated build.ninja uses it, so
-# no ninja invocation, no target list and no dependency graph can ever execute
-# "sudo sunxi-fel" (rule upload, pool = console -> a prompt on stdin, and the
-# command retries 5 times; that is what hung the earlier attempts of this
-# task, see AGENT_PROGRESS.txt 15/15). The per-example target
-# examples/<name>/<name>.upload exists so that the documented target name
-# keeps working, but it is a PHONY on the .bin only, i.e. asking for it by
-# name can at most rebuild the .bin. Flashing a board stays a deliberate host
-# command (the exact line is in the comment of rule upload above), mirroring
-# build.mk, where "all" is the .bin and the sunxi-fel loop is the separate
-# "install" target.
+# The "upload" rule is used by no edge at all: examples/<name>/<name>.upload
+# is a phony on the .bin, so the documented target name keeps working without
+# ever running "sudo sunxi-fel" (flashing a board is a host command).
 #
 # THE DEFAULT TARGET "all" (the first edge of build.ninja) ends at the .bin of
 # every example: objcopy and the cross toolchain only. .uimg/.sdimg (mkimage,
@@ -540,15 +456,9 @@ EOT
 else
 cat >>build.ninja <<EOT
 # NO IMAGE GENERATION FOR PLATFORM=h616: the .uimg/.sdimg chain is the H3
-# SD-card boot flow (the H3 sunxi-spl.bin at byte 8 KiB, the app .uimg as the
-# SPL's second stage at byte 40 KiB, mkimage -A arm = 32-bit ARM) and it
-# cannot boot an H616 (arm64 BROM; the framework is entered from AArch64
-# U-Boot through aarch64_shim.S). The matching "rule uimg"/"rule sdimg" are
-# not emitted for H616 at all, see the guard in build.ninja.common.
-# The documented target name examples/<name>/<name> is kept working: it is a
-# phony on the .bin, so "ninja examples" / "ninja examples/<name>/<name>"
-# cannot fail and can at most rerun objcopy. Booting an H616 board is a host
-# step (aarch64_shim.S header):
+# SD-card boot flow (H3 sunxi-spl.bin + the SPL's second stage) and cannot
+# boot an H616. examples/<name>/<name> is a phony on the .bin. Booting an
+# H616 board is a host step (aarch64_shim.S header):
 #   fatload mmc 0 0x49000000 <name>.bin
 #   fatload mmc 0 0x4ff00000 aarch64_shim.bin
 #   go 0x4ff00000
@@ -556,10 +466,8 @@ build examples/$example_name/$example_name: phony $OBJDIR/$example_name.bin
 EOT
 fi
 cat >>build.ninja <<EOT
-# NO EDGE IN THIS FILE USES THE "upload" RULE (sudo sunxi-fel, pool =
-# console, hangs on a sudo prompt). This target keeps the documented name
-# working without ever running it: it is a phony on the .bin, i.e. at most
-# objcopy reruns. Flashing is a host command, see rule upload's comment.
+# NO EDGE USES THE "upload" RULE: this target is a phony on the .bin, and
+# flashing a board is a host command (see rule upload's comment).
 build examples/$example_name/$example_name.upload: phony $OBJDIR/$example_name.bin
 
 EOT
@@ -569,13 +477,9 @@ fi
 
 
 # ---------------------------------------------------------------------------
-# H616: state clearly that this configuration produces no boot image, so that
-# nobody mistakes "ninja examples" for a packaging step (the .uimg/.sdimg
-# chain is the H3 SD-card boot flow - see the "IMAGE GENERATION" guard
-# above). Printed for PLATFORM=h616 only, the H3 configuration output and the
-# H3 build.ninja / build.ninja.common stay byte for byte unchanged.
+# H616: say clearly that this configuration produces no boot image.
 # ---------------------------------------------------------------------------
 if test "$PLATFORM" == h616; then
-  echo "configure.sh: PLATFORM=$PLATFORM - no .uimg/.sdimg targets generated (image generation is H3-only: the H3 sunxi-spl.bin at byte 8 KiB, the application .uimg as the SPL's second stage at byte 40 KiB, mkimage -A arm = 32-bit ARM; the H616 is arm64 and is entered from AArch64 U-Boot). Boot an H616 with (aarch64_shim.S header): fatload mmc 0 $AWBM_LOAD_ADDR <name>.bin; fatload mmc 0 0x4ff00000 aarch64_shim.bin; go 0x4ff00000."
+  echo "configure.sh: PLATFORM=$PLATFORM - no .uimg/.sdimg targets generated (image generation is H3-only). Boot an H616 with (aarch64_shim.S header): fatload mmc 0 $AWBM_LOAD_ADDR <name>.bin; fatload mmc 0 0x4ff00000 aarch64_shim.bin; go 0x4ff00000."
 fi
 

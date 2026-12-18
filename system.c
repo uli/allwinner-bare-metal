@@ -91,12 +91,10 @@ void sys_init_timer(void)
 
 // The working clock of the HSTIMER block is AHB1 (manual 3.3.5.65 note),
 // whose source and dividers are in PSI_AHB1_AHB2_CFG_REG (CCU + 0x510,
-// manual 3.3.5.46). The reset value selects OSC24M/1/1 = 24 MHz, but a
-// boot loader may have moved AHB1 to PLL_PERI0(1X) with dividers, so the
-// rate is computed from the register; a wrong assumption would only change
-// the tick frequency (sys_init_timer() measures the generic-timer rate, so
-// sys_get_usec() stays correct), but the 60Hz the framework assumes would
-// not be 60Hz any more.
+// manual 3.3.5.46). The reset value selects OSC24M/1/1 = 24 MHz, but a boot
+// loader may have moved AHB1 to PLL_PERI0(1X) with dividers, so the rate is
+// computed from the register - only the 60Hz tick depends on it
+// (sys_init_timer() measures the generic-timer rate).
 static uint32_t h616_ahb1_rate(void)
 {
   uint32_t cfg = PSI_AHB1_AHB2_CFG_REG;
@@ -125,8 +123,7 @@ void h616_hs_timer_init(void)
 
   // HS_TMR0_CLK (bits 6:4 of HS_TMR0_CTRL_REG) is the counter prescaler
   // (manual 3.7.6.3): 000=/1, 001=/2, 010=/4, 011=/8, 100=/16; 101..111 are
-  // *not defined* on the H616. (An earlier version used 111 = "/128", which
-  // is the H3 encoding: the HSTIMER prescaler table is different there.)
+  // *not defined* on the H616.
   // Pick the largest documented divider that leaves enough counter range:
   // 24 MHz / 16 = 1.5 MHz -> interval 25000 for exactly 60 Hz.
   static const uint32_t prescale[] = {1, 2, 4, 8, 16};

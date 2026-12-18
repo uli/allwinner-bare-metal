@@ -40,7 +40,8 @@ skip:
 	cmp	r1, r2
 	bgt	1b
 done:
-	// ARM example code doesn't do that, but both Linux and FreeBSD do:
+	// Select cache level 0 in CSSR again: the set/way loop left it at the
+	// last level walked, and CP15 c0 register accesses are level-dependent.
 	mov	r0, #0
 	mcr	p15, 2, r0, c0, c0, 0		// set cache level in CSSR to 0
 	dsb	st

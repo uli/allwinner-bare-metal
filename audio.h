@@ -95,9 +95,7 @@ void audio_queue_samples(void);
 // 0x0010 + n*0x30 of the audio hub (manual 8.1.6).
 #define AHUB_BASE(n)		(AHUB_BASE_BASE + (n) * 0x30)
 // The I2Sn block starts at 0x0200 + n*0x100 and the DAMn block at
-// 0x0a00 + n*0x80 (manual 8.1.6); the previous version of these two macros
-// missed the block offset, i.e. AHUB_I2S_BASE(0) pointed at the AHUB global
-// registers (AHUB_RST/AHUB_GAT).
+// 0x0a00 + n*0x80 (manual 8.1.6).
 #define AHUB_I2S_BASE(n)	(AHUB_BASE_BASE + 0x200 + (n) * 0x100)
 #define AHUB_DAM_BASE(n)	(AHUB_BASE_BASE + 0xa00 + (n) * 0x80)
 
@@ -184,14 +182,13 @@ void audio_queue_samples(void);
 #define AHUB_I2S_SDOUT_SLOT_EN(n)	(n)		// bit map of enabled slots
 
 // Set by audio_hdmi_init() when the HDMI audio stream (audio hub I2S1 ->
-// HDMI_TX audio sampler) is up. On the H616 it selects the *HDMI half* of the
-// two outputs: audio_start() always brings up the analog codec, and
+// HDMI_TX audio sampler) is up. It selects the *HDMI half* of the two
+// outputs: audio_start() always brings up the analog codec, and
 // audio_queue_samples() feeds the codec TX FIFO and - when this flag is set -
 // the audio hub APBIF_TXDIF0 TX FIFO with the same sample, so both the
-// 3.5 mm jack and the HDMI stream play the same tone, like the H3 build, which
-// runs its DMA-fed codec and its I2S2 -> HDMI stream side by side. The
-// interrupt handler services the audio hub FIFO-empty interrupt (SPI 56) in
-// addition to the codec's (SPI 90).
+// 3.5 mm jack and the HDMI stream play the same tone. The interrupt handler
+// services the audio hub FIFO-empty interrupt (SPI 56) in addition to the
+// codec's (SPI 90).
 extern int audio_hdmi_enabled;
 // PLL_AUDIO (24.576 MHz = 512 * 48 kHz) bring-up; shared by the codec and the
 // HDMI/audio hub path (defined in audio_i2s.c).

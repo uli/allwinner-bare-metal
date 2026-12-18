@@ -182,9 +182,8 @@ struct emac_desc {
 //   00 MII, 01 the PHY drives the TX clock (GMII with an external clock),
 //   10 the MAC generates the TX clock, 11 reserved.
 // RGMII needs value 10: the MAC supplies the 125 MHz TX clock (GTX_CLK) that
-// the PHY forwards with the data. Linux's dwmac-sun8i driver does the same
-// for every "phy-mode = rgmii" board, the OrangePi Zero2 included; 01 is
-// only correct for a PHY that drives the TX clock itself.
+// the PHY forwards with the data; 01 is only correct for a PHY that drives
+// the TX clock itself.
 #define EMAC_ETCS_EXTERNAL_CLK (1U << 0)
 #define EMAC_ETCS_INTERNAL_CLK (2U << 0)
 // TX / RX delay chain field widths (manual 3.5.4.2: bits 12:10 and 9:5),
@@ -192,9 +191,7 @@ struct emac_desc {
 #define EMAC_ETXDC_MAX 7
 #define EMAC_ERXDC_MAX 31
 
-// Standard MII register addresses (IEEE 802.3 clause 22, same names and
-// numbers as linux-6.1.55 include/uapi/linux/mii.h, which is what the
-// decoding in emac_h616.c follows).
+// Standard MII register addresses (IEEE 802.3 clause 22).
 // Register 9 is the 1000BASE-T *control* register and 10 the 1000BASE-T
 // *status* register - a Gigabit link's speed and duplex come from register
 // 10, NOT from the auto-negotiation registers. Registers 4..6 carry the
@@ -212,7 +209,7 @@ struct emac_desc {
 #define MII_MSCR 17      // mode control (Realtek: forced-mode speed bits)
 #define MII_SR 17        // status of extended registers (Realtek)
 
-// Basic control (MII_BMCR, == BMCR_* in uapi/linux/mii.h).
+// Basic control (MII_BMCR).
 #define MII_BMCR_RESET BIT(15)
 #define MII_BMCR_LOOPBACK BIT(14)
 #define MII_BMCR_SPEED100 BIT(13)
@@ -222,20 +219,20 @@ struct emac_desc {
 #define MII_BMCR_ANRESTART BIT(9)
 #define MII_BMCR_FULLDUPLEX BIT(8)
 
-// Basic status (MII_BMSR, == BMSR_*).
-#define MII_BMSR_EXTSTATUS BIT(8)  // BMSR_ESTATEN: extended status in r15/r10
-#define MII_BMSR_ANCOMPL BIT(5)    // BMSR_ANEGCOMPLETE
-#define MII_BMSR_LINK BIT(2)       // BMSR_LSTATUS; the bit is LATCHED LOW, so
+// Basic status (MII_BMSR).
+#define MII_BMSR_EXTSTATUS BIT(8)  // extended status in r15/r10
+#define MII_BMSR_ANCOMPL BIT(5)    // auto-negotiation complete
+#define MII_BMSR_LINK BIT(2)       // the bit is LATCHED LOW, so
                                    // a link-down is only visible after the
                                    // first read has cleared it
 
 // Base-page abilities advertised in MII_ANAR and read back from the link
-// partner in MII_ANLPAR (copper, == ADVERTISE_*/LPA_*). The 1000BASE-X
-// (fibre) names share these bit numbers; for copper these are the values.
-#define MII_ANLPAR_10HALF BIT(5)   // LPA_10HALF
-#define MII_ANLPAR_10FULL BIT(6)   // LPA_10FULL
-#define MII_ANLPAR_100HALF BIT(7)  // LPA_100HALF
-#define MII_ANLPAR_100FULL BIT(8)  // LPA_100FULL
+// partner in MII_ANLPAR (copper). The 1000BASE-X (fibre) definitions share
+// these bit numbers; for copper these are the values.
+#define MII_ANLPAR_10HALF BIT(5)
+#define MII_ANLPAR_10FULL BIT(6)
+#define MII_ANLPAR_100HALF BIT(7)
+#define MII_ANLPAR_100FULL BIT(8)
 #define MII_ANLPAR_100BASE4 BIT(9)
 #define MII_ANLPAR_PAUSE_CAP BIT(10)
 #define MII_ANLPAR_PAUSE_ASYM BIT(11)
@@ -248,7 +245,7 @@ struct emac_desc {
 #define MII_ANLPAR_1000_NP_REMSLAVE BIT(4)
 #define MII_ANLPAR_1000_NP_RESCLAVE BIT(5)
 
-// 1000BASE-T status (MII_STAT1000, == LPA_1000* in uapi/linux/mii.h).
+// 1000BASE-T status (MII_STAT1000).
 #define MII_STAT1000_MSFAIL BIT(15)      // master/slave resolution failure
 #define MII_STAT1000_MSRES BIT(14)
 #define MII_STAT1000_LOCAL_RX_OK BIT(13) // local receiver status
@@ -260,22 +257,20 @@ struct emac_desc {
 // (with BMCR bit 13 cleared), bits 2:1 the duplex; not a clause-22 register.
 #define MII_MSCR_1000MBPS BIT(3)
 
-// Realtek's extended-register access (linux-6.1.55 drivers/net/phy/
-// realtek.c, RTL821x_PAGE_SELECT and phy_select_page()): write the page
+// Realtek's extended-register access (RTL821x_PAGE_SELECT): write the page
 // number to this base-page register, then read / write the extended
 // register of that page directly, and write 0 back afterwards to be on
 // page 0 again.
 #define MII_RTL821x_PAGE_SELECT 0x1f
 // RTL8211F / RTL8211FS (PHYID1 0x001c, the OrangePi Zero2's PHY), page
 // 0xd08: extended register 0x11 bit 8 is the TX clock delay cell and
-// extended register 0x15 bit 3 the RX one - the registers and bits of
-// realtek.c's RTL8211F_TX_DELAY (BIT(8)) / RTL8211F_RX_DELAY (BIT(3)).
+// extended register 0x15 bit 3 the RX one.
 #define RTL8211F_DELAY_PAGE 0xd08
 #define RTL8211F_DELAY_TX_REG 0x11
 #define RTL8211F_DELAY_TX_BIT BIT(8)
 #define RTL8211F_DELAY_RX_REG 0x15
 #define RTL8211F_DELAY_RX_BIT BIT(3)
-// RTL8211E and the Allwinner vendor boot code: a single register, page
+// RTL8211E: a single register, page
 // 0xd20 extended register 0x1e, whose bits 11 (RGIGA1) and 10 (RGIGA2)
 // together select the internal delay ("11" = 2 ns on both directions).
 #define RTL8211E_DELAY_PAGE 0xd20
@@ -285,10 +280,9 @@ struct emac_desc {
 
 // -----------------------------------------------------------------------------
 // Driver interface (emac_h616.c). These are the entry points a network stack
-// uses; they match the H3 driver's (lib-h3's <device/emac.h> declares only
-// the first three, network.c declares the rest itself), so a stack only has
-// to switch the header. The driver does its own CCU gating (EPHY_25M_CLK_REG,
-// EMAC_BGR_REG) and PI pin multiplexing in emac_init(), i.e. the H3 sequence
+// uses; they match the H3 driver's, so a stack only has to switch the header.
+// The driver does its own CCU gating (EPHY_25M_CLK_REG, EMAC_BGR_REG) and PI
+// pin multiplexing in emac_init(), i.e. the H3 sequence
 // "BUS_CLK_GATING0/BUS_SOFT_RST0 |= BIT(17)" must not be repeated here -
 // those H3 CCU registers do not exist on the H616.
 // -----------------------------------------------------------------------------

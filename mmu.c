@@ -103,9 +103,8 @@ uint32_t cache_line_size;
 void mmu_flush_dcache(void); // clean + invalidate by set/way (cache.S)
 extern uint32_t _ivt;        // exception vectors (boot.S)
 
-// First-level page table (section mappings). Lives in .bss; H616 has no
-// writable memory at 0x0000c000 (that is the BROM), unlike H3, where the
-// table can be placed in SRAM A1 at 0xc000.
+// First-level page table (section mappings). Lives in .bss: on the H616
+// there is no writable memory at 0x0000c000 - that is the BROM.
 uint32_t pagetable[4096] __attribute__((aligned(16384)));
 
 void mmu_init()
@@ -116,10 +115,9 @@ void mmu_init()
     cache_line_size = 4 << (ctr >> 16 & 0xf);
 
     // Section descriptor bits common to all mappings: domain 3 (DACR marks
-    // domain 3 as client), section type. The descriptor format and the
-    // TEX/C/B encodings are identical to the H3 code above - ARMv7
-    // short-descriptor, TEX remap disabled (SCTLR.TRE = 0), so MAIR is not
-    // used and the memory type is derived directly from TEX[2:0], C, B:
+    // domain 3 as client), section type. With short descriptors and
+    // SCTLR.TRE = 0 the MAIR registers are not used, the memory type comes
+    // from TEX[2:0], C, B:
     //   Strongly-ordered: TEX=000, C=0, B=0   (MMIO)
     //   Normal WB:        TEX2=1,   C=1, B=1  (inner WB, outer NC)
     //   Normal NC:        TEX2=1,   C=0, B=0  (non-cacheable, for DMA)
@@ -156,10 +154,9 @@ void mmu_init()
     mmu_flush_dcache();
 
     // Disable MMU and caches, then set up the new translation regime.
-    // NOTE: each instruction needs an explicit "\n\t" - adjacent string
-    // literals are concatenated *without* a separator, which yields
-    // "mcr ... c10, c0, 0ldr r8, =..." and the assembler rejects it
-    // ("garbage following instruction").
+    // Every asm instruction needs an explicit "\n\t": adjacent string
+    // literals concatenate *without* a separator and the assembler rejects
+    // the result ("garbage following instruction").
     asm volatile(
       "ldr r8, =0x0; mcr p15, 0, r8, c1, c0, 0\n\t"  // SCTLR: M=C=I=0
       :

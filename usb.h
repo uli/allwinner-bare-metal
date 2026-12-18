@@ -18,9 +18,7 @@ extern "C" {
  * H616: the user manual (9.5.3 "USB Host Register List") puts the three host
  *       ports at 0x05200000, 0x05310000 and 0x05311000 - NOT uniformly
  *       spaced (ports 2 and 3 share one 0x10000 block), so the H3 formula
- *       must not be used. mainline's sun50i-h616.dtsi confirms it:
- *       ehci1 = 0x05200000, ohci1 = 0x05200400, and the "pmu1" syscon of the
- *       USB PHY is 0x05200800. The OTG port is 0x05100000 (PHY registers) /
+ *       must not be used. The OTG port is 0x05100000 (PHY registers) /
  *       0x05101000 (MUSB + its EHCI/OHCI); this driver never uses it as a
  *       host, the framework has three host ports on both SoCs.
  *
@@ -129,10 +127,9 @@ void usb_task();
 /*
  * VBUS of a host port is switched by a board-level regulator, usually a
  * GPIO, so the pin is board data, not SoC data. usb.c defines a weak
- * default (H616: PC16, active high - the "usb1-vbus" enable gpio of the
- * OrangePi Zero2 and friends; H3: the Type-A ports are hard-wired on, so
- * the default does nothing there) which applications override with their
- * own definition.
+ * default (H616: PC16, active high - the VBUS regulator of the OrangePi
+ * Zero2; H3: the Type-A ports are hard-wired on, so the default does nothing
+ * there) which applications override with their own definition.
  */
 void usb_vbus_enable(int port);
 

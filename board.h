@@ -27,9 +27,9 @@
 //   in CFLAGS, in a Makefile, or in an IDE. A board file only has to redefine
 //   what differs; anything it leaves out keeps the value from here.
 //
-// BOARD SUMMARY (OrangePi Zero2, all facts from linux-6.1.55:
-// arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero2.dts and
-// sun50i-h616.dtsi, cross-checked against H616_User_Manual_V1.0):
+// BOARD SUMMARY (OrangePi Zero2; source:
+// linux-6.1.55/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero2.dts
+// and sun50i-h616.dtsi):
 //
 //   SoC          Allwinner H616, 4x Cortex-A53, 512 MB DDR3 at 0x40000000
 //                (DRAM size comes from U-Boot's devicetree at run time,
@@ -52,16 +52,14 @@
 //                from this framework, so the mode has to be known
 //   audio        3.5 mm jack on the codec's LINEOUT (the framework drives the
 //                audio hub)
-//   PMIC         AXP305 on the RSB bus (r_rsb). Not driven by this framework:
-//                U-Boot/Linux leaves its regulators on and the framework never
-//                changes a voltage, so nothing needs it. If a board's
-//                per- peripheral supply is behind a PMIC rail that is off at
-//                boot, this framework cannot enable it.
+//   PMIC         AXP305 on the RSB bus (r_rsb); its regulators are left to
+//                the boot loader, this framework never changes a voltage.
+//                A peripheral supply that is off at boot cannot be enabled.
 //   SPI NOR      onboard 16 MB chip on spi0 (not driven)
 //
 // The H3 build never sees any of this: the whole file is inside
 // "#ifdef AWBM_PLATFORM_h616", and the H3 board signals are hard-wired in the
-// H3 code paths (OrangePi PC / NanoPi style), unchanged.
+// H3 code paths.
 
 #ifndef __BOARD_H__
 #define __BOARD_H__
@@ -85,9 +83,7 @@
 #define AWBM_BOARD_UART_INDEX 0  // uart_init()/uart_putc() use UART0
 #endif
 // A UART running from the 24 MHz oscillator needs 24000000/(16*115200) = 13.
-// The H616's UART0 periph clock comes out of the reset default (mux 0 =
-// osc24M, ccu-sun50i-h616.c: uart0's parents are osc24M, osc32k, pll-peri0,
-// msi); the H3's UART0 runs from APB2 = 24 MHz, which needs the same 13.
+// UART0's periph clock is left at its reset default, mux 0 = osc24M.
 #ifndef AWBM_BOARD_UART_BAUD
 #define AWBM_BOARD_UART_BAUD 115200
 #endif
@@ -240,25 +236,21 @@ static inline void led_mmc(int on)
 #define AWBM_BOARD_EMAC_PHY_ADDRESS 1
 #endif
 //
-// RGMII CLOCK DELAYS - the next four settings belong together and have to
-// stay consistent. An RGMII link needs about 2 ns between the clock and the
-// data in both directions, and that delay is added either by the MAC (the
-// H616's tap chains, AWBM_BOARD_EMAC_*_DELAY_TAPS) or by the PHY (its
-// internal delay cells) - never by both, that puts the link out of spec at
-// 1 GBit/s and is the classic "link is up, no RX data" symptom. Linux's dts
-// "phy-mode" property decides who adds it, and emac_h616.c reproduces
-// Linux's choice from AWBM_BOARD_EMAC_PHY_MODE:
+// RGMII CLOCK DELAYS - the next settings belong together and have to stay
+// consistent. An RGMII link needs about 2 ns between the clock and the data
+// in both directions, and that delay is added either by the MAC (the H616's
+// tap chains, AWBM_BOARD_EMAC_*_DELAY_TAPS) or by the PHY's internal delay
+// cells - never by both, that puts the link out of spec at 1 GBit/s (the
+// classic "link is up, no RX data" symptom). The dts "phy-mode" property
+// decides who adds it; AWBM_BOARD_EMAC_PHY_MODE selects the same split:
 //
 //   phy-mode = "rgmii"       MAC adds both, PHY cells off   (the Zero2)
 //   phy-mode = "rgmii-id"    PHY adds both, MAC taps 0 / 0
 //   phy-mode = "rgmii-txid"  PHY adds TX,   MAC adds RX
 //   phy-mode = "rgmii-rxid"  PHY adds RX,   MAC adds TX
 //
-// The Zero2's dts says "phy-mode = rgmii" with allwinner,tx-delay-ps = <700>
-// and allwinner,rx-delay-ps = <3100>, i.e. the MAC adds everything: Linux's
-// realtek.c rtl8211f_config_init() writes 0 to the PHY's TX delay bit and 0
-// to its RX delay bit for "rgmii", and dwmac-sun8i.c programs the MAC from
-// those two *-delay-ps properties. The values below are that combination.
+// The Zero2 has "phy-mode = rgmii" with allwinner,tx-delay-ps = <700> and
+// allwinner,rx-delay-ps = <3100>, i.e. the MAC adds everything.
 // These four are the encoding of "phy-mode", they are not per-board knobs:
 #define AWBM_BOARD_EMAC_PHY_MODE_RGMII 0
 #define AWBM_BOARD_EMAC_PHY_MODE_RGMII_ID 1
@@ -267,11 +259,10 @@ static inline void led_mmc(int on)
 #ifndef AWBM_BOARD_EMAC_PHY_MODE
 #define AWBM_BOARD_EMAC_PHY_MODE AWBM_BOARD_EMAC_PHY_MODE_RGMII
 #endif
-// RGMII delay taps in the MAC, in 100 ps steps. The H616's TX field is 3
-// bits wide (EMAC_EPHY_CLK_REG0 bits 12:10 -> max 7 = 700 ps), the RX field
-// is 5 bits (bits 9:5 -> max 31 = 3100 ps), which is exactly what the dts
-// asks for: dwmac-sun8i.c divides allwinner,*-delay-ps by 100 and writes
-// these two fields. A "rgmii-id" board wants 0 / 0 here.
+// RGMII delay taps in the MAC, in 100 ps steps (the dts *-delay-ps values
+// divided by 100). The TX field is 3 bits wide (EMAC_EPHY_CLK_REG0 bits
+// 12:10 -> max 7 = 700 ps), the RX field is 5 bits (bits 9:5 -> max 31 =
+// 3100 ps). A "rgmii-id" board wants 0 / 0 here.
 #ifndef AWBM_BOARD_EMAC_TX_DELAY_TAPS
 #define AWBM_BOARD_EMAC_TX_DELAY_TAPS 7
 #endif
@@ -287,17 +278,16 @@ static inline void led_mmc(int on)
 // Which extended PHY registers hold the PHY's delay cells. The addressing
 // mechanism is the same (write the page to register 0x1f, then read / write
 // the extended register directly), only page, register and bits differ:
-//   0 = RTL8211F / RTL8211FS, what Linux's realtek.c uses and the Zero2's
-//       PHY (PHYID1 0x001c): page 0xd08, extended register 0x11 bit 8 = TX
-//       delay, extended register 0x15 bit 3 = RX delay
-//   1 = RTL8211E / the vendor boot code: page 0xd20, extended register 0x1e,
-//       bits 11:10 (RGIGA1 / RGIGA2, both set = 2 ns on both directions)
+//   0 = RTL8211F / RTL8211FS, the Zero2's PHY (PHYID1 0x001c): page 0xd08,
+//       extended register 0x11 bit 8 = TX delay, extended register 0x15
+//       bit 3 = RX delay
+//   1 = RTL8211E: page 0xd20, extended register 0x1e, bits 11:10 (RGIGA1 /
+//       RGIGA2, both set = 2 ns on both directions)
 #ifndef AWBM_BOARD_EMAC_PHY_DELAY_REGS
 #define AWBM_BOARD_EMAC_PHY_DELAY_REGS 0
 #endif
 // EMAC_EPHY_CLK_REG0 bits 4 / 3, the RX and TX clock inverters (manual
-// 3.5.4.2). Neither the dts nor dwmac-sun8i.c touches them, so they stay at
-// their reset value 0 unless a board needs the clock edge moved.
+// 3.5.4.2). Reset value 0; set for a board that needs the clock edge moved.
 #ifndef AWBM_BOARD_EMAC_INVERT_TX_CLOCK
 #define AWBM_BOARD_EMAC_INVERT_TX_CLOCK 0
 #endif
@@ -305,8 +295,8 @@ static inline void led_mmc(int on)
 #define AWBM_BOARD_EMAC_INVERT_RX_CLOCK 0
 #endif
 // The Zero2's PHY takes its 25 MHz reference from the SoC (PI16 =
-// EMAC0_EPHY_CLK output), and the CCU derives it from the 24 MHz oscillator
-// - that is why the syscon CLK_SEL bit says "24 MHz". A board with its own
+// EMAC0_EPHY_CLK output), which the CCU derives from the 24 MHz oscillator -
+// that is why the syscon CLK_SEL bit says "24 MHz". A board with its own
 // crystal at the PHY sets both to 0, which also leaves PI16 alone.
 #ifndef AWBM_BOARD_EMAC_SUPPLY_25MHZ
 #define AWBM_BOARD_EMAC_SUPPLY_25MHZ 1
@@ -315,28 +305,22 @@ static inline void led_mmc(int on)
 #define AWBM_BOARD_EMAC_REF_IS_24MHZ 1
 #endif
 // The H616 has an internal 100 MBit PHY behind EMAC1 (syscon bit 15 selects
-// it). The Zero2 does not use it - an Ethernet frame never goes through it
-// on this board - so the driver does not fall back to it. On a board whose
-// PHY is the internal one, set AWBM_BOARD_EMAC_INSTANCE to 1.
+// it); the Zero2 does not use it. On a board whose PHY is the internal one,
+// set AWBM_BOARD_EMAC_INSTANCE to 1.
 #ifndef AWBM_BOARD_EMAC_USE_INTERNAL_PHY
 #define AWBM_BOARD_EMAC_USE_INTERNAL_PHY 0
 #endif
 // EMAC_EPHY_CLK_REG0 bit 27 "XMII_SEL": 0 = the SoC's internal SMI and MII
 // pads, 1 = the external ones (MDC / MDIO on PI14 / PI15 plus the RGMII
-// pads), so the manual reads as if an external PHY board needs 1. The
-// reference kernel says otherwise for this board: dwmac-sun8i.c starts from
-// emac_variant_h6's default_syscon_value 0x50000 and writes the whole
-// 32 bit register, so on a Zero2 running Linux the bit is 0 - and a plain
-// H616 has no internal PHY to switch away from, which makes the bit a no-op
-// there. 0 therefore reproduces Linux; set it to 1 on a board that shows no
-// MDIO activity at all (the driver prints the register value it wrote).
+// pads). Linux leaves it 0 on this board; set it to 1 on a board that shows
+// no MDIO activity at all.
 #ifndef AWBM_BOARD_EMAC_XMII_EXTERNAL
 #define AWBM_BOARD_EMAC_XMII_EXTERNAL 0
 #endif
 // MAC address: no MAC is programmed into this board's SID, so the driver
-// derives a locally administered address from it (emac_h616.c). Force an
-// address here for testing: an even first byte is unicast, the framework
-// stores it big-endian (mac[0] first).
+// derives a locally administered address from it. Force an address here: an
+// even first byte is unicast, the framework stores it big-endian (mac[0]
+// first).
 #ifndef AWBM_BOARD_EMAC_FORCE_MAC0
 #define AWBM_BOARD_EMAC_FORCE_MAC0 (-1)
 #endif
@@ -411,19 +395,15 @@ static inline void led_mmc(int on)
 //    blocks stay unused and the only sink of the pipeline
 //    DE33 -> TCON TOP -> TCON-TV0 -> HDMI TX is the HDMI connector.
 //
-//    The framework has no EDID reader on this board: the connector's DDC
-//    lines are driven by the HDMI controller's own I2C master (the H616's
-//    PIO TWI masters are on PA/PE/PH, the Zero2 wires i2c3 to PH4/PH5 for
-//    the header pins), so an application has to know its mode. The macros
-//    below are the mode that display_init(NULL) selects.
+//    There is no EDID reader: the connector's DDC lines are driven by the
+//    HDMI controller's own I2C master, so an application has to know its
+//    mode. The macros below are the mode that display_init(NULL) selects.
 //
 //    KEEP THESE MACROS TOGETHER: the HDMI PHY's analog settings (bias
-//    current, symbol clock, output swing - the vendor driver's
-//    sun50i_hdmi_phy tables, used in h616_hdmi_init()) depend on the TMDS
-//    clock, and the words the framework writes are the vendor's 148.5 MHz
-//    set, which is CEA-861 1080p60. A board with a panel, or one that wants
-//    another fixed mode, has to adjust the PHY words as well; display.c
-//    prints a warning when the mode's pixel clock is not
+//    current, symbol clock, output swing, programmed in h616_hdmi_init())
+//    depend on the TMDS clock, and the words written are the 148.5 MHz
+//    (CEA-861 1080p60) set. Another fixed mode needs new PHY words;
+//    display.c prints a warning when the mode's pixel clock is not
 //    AWBM_BOARD_DISPLAY_PIXCLK_HZ.
 // ---------------------------------------------------------------------------
 // HDMI-A connector present (and driven):
@@ -435,11 +415,10 @@ static inline void led_mmc(int on)
 #ifndef AWBM_BOARD_HAS_HDMI_AUDIO
 #define AWBM_BOARD_HAS_HDMI_AUDIO 1
 #endif
-// No LCD / DSI / CVBS panel. This is the one setting of the TCON pad mux:
-// LCD0_GCTL bit 0 "IOMAP" selects between the HDMI pads and the LCD pads,
-// and mainline sets it for the TCON1 -> HDMI path in sun4i_tcon1_mode_set()
-// (sun4i_tcon.c), which is what an HDMI-only board wants. A board with a
-// panel on the LCD pads sets this to 1, then the HDMI pads stay unconnected.
+// No LCD / DSI / CVBS panel. This is the setting of the TCON pad mux:
+// LCD0_GCTL bit 0 "IOMAP" selects between the HDMI pads (0) and the LCD
+// pads (1). A board with a panel on the LCD pads sets this to 1, then the
+// HDMI pads stay unconnected.
 #ifndef AWBM_BOARD_HAS_PANEL
 #define AWBM_BOARD_HAS_PANEL 0
 #endif
@@ -456,9 +435,6 @@ static inline void led_mmc(int on)
 // Default video mode: CEA-861 1080p60 = 1920x1080, 74.25 MHz pixel clock
 // doubled to a 148.5 MHz TMDS clock. htotal = 1920+88+44+148 = 2200,
 // vtotal = 1080+4+5+36 = 1125, 148.5e6 / (2200 * 1125) = 60 Hz.
-// The vendor's register trace for the same mode (TCON_TV0_BASIC3/4:
-// HT 2199 / HBP 191 = hsync 44 + hbp 148 - 1, VT 2250 = 2 * 1125 / VBP 40)
-// is reproduced by these numbers.
 #ifndef AWBM_BOARD_DISPLAY_PIXCLK_HZ
 #define AWBM_BOARD_DISPLAY_PIXCLK_HZ 148500000  // TMDS clock, 1080p60
 #endif
@@ -486,10 +462,9 @@ static inline void led_mmc(int on)
 #ifndef AWBM_BOARD_DISPLAY_VBACK_PORCH
 #define AWBM_BOARD_DISPLAY_VBACK_PORCH 36
 #endif
-// CEA-861 1080p60 has active low HSYNC and VSYNC. 1 = active low, which is
-// what the vendor's TCON pad polarity value 0x03000000 and its HDMI frame
-// composer value 0x78 describe (see h616_tcon_tv_init() / h616_hdmi_init(),
-// the two form a pair).
+// CEA-861 1080p60 has active low HSYNC and VSYNC. 1 = active low; the TCON
+// pad polarity and the HDMI frame composer polarity form a pair and are
+// derived from this (h616_tcon_tv_init() / h616_hdmi_init()).
 #ifndef AWBM_BOARD_DISPLAY_SYNCS_ACTIVE_LOW
 #define AWBM_BOARD_DISPLAY_SYNCS_ACTIVE_LOW 1
 #endif
@@ -516,13 +491,8 @@ static inline void led_mmc(int on)
 
 #else  // AWBM_PLATFORM_h616
 
-// The H3 build of this framework predates this file and keeps its board
-// signals in the drivers (PORTL / PORTA pins in startup.c, uart.c, the
-// display and audio bring-up, PF6 for the SD card detect, ...), and
-// "BOARD-SPECIFIC" comments there point at them (OrangePi PC style: LED PL10,
-// reset button PL3, console PA5/PA6, SD on PF1/PF2/PF4, EMAC on PA/PG, USB
-// on PG10, VBUS hard-wired). Nothing is centralised there, so the H3 build
-// stays exactly as it always behaved.
+// The H3 build keeps its board signals in the drivers; the "BOARD-SPECIFIC
+// (H3)" comments in startup.c, uart.c, fs.c, display.c, ... point at them.
 #define AWBM_BOARD_NAME "generic Allwinner H3 board"
 
 #endif  // AWBM_PLATFORM_h616

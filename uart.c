@@ -17,9 +17,8 @@ void uart_init(int n)
     set_pin_mode(PORTA, 4, 2);
     set_pin_mode(PORTA, 5, 2);
 #elif defined(AWBM_PLATFORM_h616)
-    // BOARD-SPECIFIC (board.h): the console pins of the board. On the
-    // OrangePi Zero2 uart0 is on PH0 = TX and PH1 = RX, function select 2,
-    // which is what the dts's "stdout-path = serial0:115200n8" uses.
+    // BOARD-SPECIFIC (board.h): the console pins of the board (uart0 on the
+    // Zero2 is PH0 = TX, PH1 = RX, function select 2).
     set_pin_mode(AWBM_BOARD_UART_TX_PORT, AWBM_BOARD_UART_TX_PIN,
                  AWBM_BOARD_UART_PIN_MUX);
     set_pin_mode(AWBM_BOARD_UART_RX_PORT, AWBM_BOARD_UART_RX_PIN,
@@ -48,9 +47,7 @@ void uart_init(int n)
 
   // Configure baud rate
   // BOARD-SPECIFIC (board.h): the divisor follows the board's console UART
-  // clock and the wanted baud rate. On the H616 the UART0 peripheral clock
-  // is the 24 MHz oscillator (its clock mux is left at the reset default),
-  // on the H3 it is APB2, also 24 MHz.
+  // clock and the wanted baud rate; on both platforms that clock is 24 MHz.
 #ifdef AWBM_PLATFORM_h616
   const uint32_t divisor = AWBM_BOARD_UART_DIVISOR;
 #else

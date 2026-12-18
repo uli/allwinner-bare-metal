@@ -1,8 +1,6 @@
-// Common headers for both platform variants below. They must be outside the
-// platform guards: ccu.h is platform-aware (it provides DMA_BGR_REG only for
-// H616 and BUS_CLK_GATING0 / BUS_SOFT_RST0 only for H3), util.h - via ccu.h -
-// provides BIT(), and udelay() / mmu_flush_dcache() come from system.h /
-// mmu.h.
+// ccu.h is platform-aware (it provides DMA_BGR_REG for the H616 and
+// BUS_CLK_GATING0 / BUS_SOFT_RST0 for the H3), so it is included outside the
+// platform guards below.
 #include <stdint.h>
 
 #include "ccu.h"
@@ -83,9 +81,8 @@ void dma_init(void)
 {
   // MBUS (DRAM interconnect) clocks. MBUS_MAT_CLK_GATING_REG (CCU + 0x804)
   // resets to zero, i.e. the MBUS clock of every master is masked, so the
-  // DMA engine can not reach the DRAM until its gate (bit 0) is opened;
-  // mainline Linux' DMA driver does the same (it enables the "mbus" clock,
-  // CLK_MBUS_DMA = 0x804 bit 0, in sun6i_dma_probe()). The MBUS clock
+  // DMA engine can not reach the DRAM until its gate (bit 0, CLK_MBUS_DMA)
+  // is opened. The MBUS clock
   // itself (0x540) comes up enabled and out of reset (reset value
   // 0xC000_0000), but a boot loader may have touched it, so make sure the
   // gate is on and the reset is de-asserted. Leave the source/M field

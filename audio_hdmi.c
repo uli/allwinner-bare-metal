@@ -160,10 +160,8 @@ void audio_hdmi_init(void)
 #endif
 #endif	// AWBM_PLATFORM_h3
 #ifdef AWBM_PLATFORM_h616
-	// The DesignWare HDMI TX on the H616 is the same IP (the register
-	// layout and the vendor sequence above apply unchanged); only the
-	// audio *source* differs: on H3 the I2S2 block feeds it, here the
-	// audio hub's I2S1 does.
+	// Only the audio *source* differs from the H3 setup: the audio hub's
+	// I2S1 feeds the HDMI transmitter, not an I2S2 block.
 	h616_ahub_i2s_init();
 
 	// Stop the audio clock while the sampler is configured
@@ -176,10 +174,10 @@ void audio_hdmi_init(void)
 	// CTS: CTS3 = 0 leaves CTS_MANUAL = 0, so the hardware measures the
 	// CTS clock (the TMDS character clock, 148.5 MHz here) against the
 	// audio clock; with N = 6144 that yields CTS = 148500, the CEA-861
-	// value for 48 kHz at 148.5 MHz. Programming it by hand (as the
-	// mainline driver does) would need HDMI_AUD_CTS1 = 0x74,
-	// HDMI_AUD_CTS2 = 0x44, HDMI_AUD_CTS3 = 0x22 (CTS[19:16] = 2,
-	// N_SHIFT = 1 for 64FS) plus CTS_MANUAL (0x10) in CTS3.
+	// value for 48 kHz at 148.5 MHz. Programming it by hand would need
+	// HDMI_AUD_CTS1 = 0x74, HDMI_AUD_CTS2 = 0x44, HDMI_AUD_CTS3 = 0x22
+	// (CTS[19:16] = 2, N_SHIFT = 1 for 64FS) plus CTS_MANUAL (0x10) in
+	// CTS3.
 	HDMI_FC_AUDSCONF = 0xF0;
 	HDMI_FC_AUDSV = 0xEE;
 	HDMI_FC_AUDSU = 0x00;
@@ -190,7 +188,7 @@ void audio_hdmi_init(void)
 	HDMI_FC_AUDSCHNLS4 = 0x86;
 	HDMI_FC_AUDSCHNLS5 = 0x31;
 	HDMI_FC_AUDSCHNLS6 = 0x75;
-	HDMI_FC_AUDSCHNLS7 = 0x01;	// yes, twice (vendor driver)
+	HDMI_FC_AUDSCHNLS7 = 0x01;	// written twice on purpose
 	HDMI_FC_AUDSCHNLS7 = 0x02;
 	HDMI_FC_AUDSCHNLS8 = 0x02;
 
@@ -214,8 +212,7 @@ void audio_hdmi_init(void)
 	udelay(200);
 	// Enable the I2S inputs of the sampler and pulse its self-clearing
 	// software reset. Which of the four inputs is fed by the audio hub is
-	// not documented (the H3 vendor driver enables all of them, together
-	// with I2S_SELECT), so do the same here.
+	// not documented, so all four are enabled together with I2S_SELECT.
 	HDMI_AUD_CONF0 = HDMI_AUD_CONF0_I2S_SELECT | HDMI_AUD_CONF0_I2S_EN0 |
 			 HDMI_AUD_CONF0_I2S_EN1 | HDMI_AUD_CONF0_I2S_EN2 |
 			 HDMI_AUD_CONF0_I2S_EN3 | HDMI_AUD_CONF0_SW_RESET;

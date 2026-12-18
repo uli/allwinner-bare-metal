@@ -31,9 +31,7 @@ void audio_queue_samples(void)
 	}
 	// TXEI clears itself when the FIFO is full again
 #elif defined(AWBM_PLATFORM_h616)
-	// Both outputs at once, which is what the H3 build above does (its
-	// DMA-fed codec and its I2S2 -> HDMI stream run side by side): ONE
-	// loop feeds the analog codec TX FIFO and the audio hub
+	// ONE loop feeds the analog codec TX FIFO and the audio hub
 	// APBIF_TXDIF0 TX FIFO (I2S1 -> HDMI transmitter) with the *same*
 	// sample pair, so the analog and the HDMI output are sample-locked.
 	// Two separate loops would consume a different number of samples from
@@ -114,11 +112,6 @@ void audio_pll_init(void)
 //           TX FIFO is fed by the CPU from the FIFO-empty interrupt
 //           (SPI 90 "AudioCodec_DAC"), so no DMA channel is needed and the
 //           audio hub stays out of the path (AC_DAC_DPC.HUB_EN = 0).
-//           That also removes the Jailhouse-era hack of this file, which
-//           scanned the DMA channel descriptors to *pause* the DMA transfers
-//           of the running Linux cell that served the AHUB and the codec
-//           FIFOs; on bare metal the DMA controller is ours and nothing has
-//           to be hijacked.
 static void audio_codec_init(void)
 {
 	// (1) PLL_AUDIO: see audio_pll_init().
@@ -277,20 +270,17 @@ void audio_i2s2_off(void)
 }
 
 #else	// AWBM_PLATFORM_h3
-// NO I2S2 BLOCK FOR THE H616, on purpose (this used to be a
-// "#warning unimplemented", i.e. a build-time diagnostic on every H616
-// compile; the information is kept here, in the same place):
+// The H616 has no I2S2 block, so the H3 I2S2 code above is not ported:
 //  - audio_i2s2_init()/on()/off() program the H3 I2S2 block through the H3
 //    CCU registers (I2S_PCM2_CLK, BUS_CLK_GATING2, BUS_SOFT_RST3) and the H3
 //    I2S2 register set; the H616 has no I2S2 at the H3 offsets and its CCU
-//    uses the BGR gating scheme, so there is nothing to port line by line,
+//    uses the BGR gating scheme,
 //  - the H616 HDMI audio stream does not use an I2S controller wired to the
 //    HDMI transmitter at all: audio_hdmi.c's h616_ahub_i2s_init() programs
 //    the audio hub's I2S1 (APBIF_TXDIF0 -> I2S1 -> HDMI_TX, manual 8.1.4.2,
 //    8.1.4.3, 8.1.7.18..26) and audio_start() below starts it through
 //    audio_ahub_start(),
-//  - I2S *capture* is not implemented for either platform (see the "NOT
-//    IMPLEMENTED" list in AGENT_PROGRESS.txt 13).
+//  - I2S *capture* is not implemented for either platform.
 #endif	// AWBM_PLATFORM_h3
 
 void audio_start(int buf_len)
@@ -309,12 +299,10 @@ void audio_start(int buf_len)
   // FIFO-empty interrupt, so there is no buffer to configure.
   (void)buf_len;
 
-  // Both outputs, like the H3 build above, which starts the analog codec
-  // (h3_codec_*) *and* the HDMI sampler (audio_i2s2_*): the analog codec is
-  // brought up here, and audio_queue_samples() feeds the codec TX FIFO and
-  // the audio hub TX FIFO (I2S1 -> HDMI) with the same sample, so a sample
-  // is audible on the 3.5 mm jack and on the HDMI stream at the same time.
-  // An earlier version picked *one* of the two paths (codec xor HDMI).
+  // Both outputs: the analog codec is brought up here, and
+  // audio_queue_samples() feeds the codec TX FIFO and the audio hub TX FIFO
+  // (I2S1 -> HDMI) with the same sample, so a sample is audible on the
+  // 3.5 mm jack and on the HDMI stream at the same time.
   //
   // AC_DAC_DPC.HUB_EN stays 0, i.e. the DAC is fed from its own TX FIFO and
   // not from the audio hub - the two paths are independent and share only

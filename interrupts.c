@@ -41,12 +41,10 @@ extern void codec_fiq_handler(void);
 // H616 (Cortex-A53): the GIC-400 legacy CPU interface at 0x03022000 is not
 // reachable from AArch32 EL1; the GICv2 system registers (CP15) have to be
 // used instead. The distributor at 0x03021000 is normal MMIO.
-// Also, the GIC keeps a "running priority" from the moment the interrupt is
+// The GIC keeps a "running priority" from the moment the interrupt is
 // acknowledged by reading ICC_IAR1 until the priority drop / deactivation
 // performed by writing ICC_EOIR1 (ICC_CTLR.EOImode = 0 does both), so the
-// handler must do the IAR/EOI handshake (the H3 variant below never does
-// this, which works only because the H3 device drivers silence their
-// interrupts at the source).
+// handler must do the IAR/EOI handshake.
 
 static inline uint32_t gic_read_iar(void)
 {
@@ -65,11 +63,9 @@ static inline void gic_write_eoir(uint32_t vector)
 
 // External interrupt hook: called with the port base address of the port
 // that has a pending pin interrupt (the Pn_INT_STA bits are already
-// acknowledged). The framework has no per-pin dispatch yet, so this default
-// implementation is deliberately empty - an application overrides it with a
-// strong definition of its own, and that one is the user of port_addr. The
-// (void) keeps -Wunused-parameter quiet in the framework build (it discards
-// nothing: the body has no statement that could use the argument).
+// acknowledged). There is no per-pin dispatch, so this default
+// implementation is empty; an application overrides it with a strong
+// definition, and that one is the user of port_addr.
 void __attribute__((weak)) hook_gpio_irq(uint32_t port_addr)
 {
   (void)port_addr;
@@ -109,11 +105,11 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
 			      AHUB_APBIF_TXIRQ_STS_EI;
     if (audio_hdmi_enabled)
       audio_queue_samples();
-    // Both outputs run together (see audio_start(), audio_i2s.c): this
-    // handler keeps the HDMI stream's audio hub FIFO full, the codec case
-    // above (SPI 90) keeps the analog DAC FIFO full, and each refill writes
-    // the samples hook_audio_get_sample() produces to *both* FIFOs, so the
-    // analog and the HDMI output stay sample-locked.
+    // Both outputs run together (audio_start(), audio_i2s.c): this handler
+    // keeps the HDMI stream's audio hub FIFO full, the codec case above
+    // (SPI 90) the analog DAC FIFO, and every refill writes the samples
+    // hook_audio_get_sample() produces to *both* FIFOs, so the two outputs
+    // stay sample-locked.
     break;
 
   case LCD0_IRQ:
@@ -226,12 +222,11 @@ void irq_enable(uint32_t irq)
 #ifdef AWBM_PLATFORM_h616
   // The GIC-400 reset value of GICD_CTLR is 0x38 (ARE_S = ARE_NS = 1).
   // ARE_NS (bit 5) selects the mode in which Group 1 (Non-secure) interrupts
-  // are forwarded to the CPU interface. The bare "ctlr = BIT(1)" of the H3
-  // variant is a read-write access that clears it, switching the distributor into
-  // GICv1-compatible mode (every interrupt becomes a Secure Group 0
-  // interrupt) and no interrupt is ever delivered to this Non-secure EL1
-  // again. install_ivt() sets the same value; do it here as well so that
-  // irq_enable() does not undo it.
+  // are forwarded to the CPU interface: clearing it switches the distributor
+  // into GICv1-compatible mode (every interrupt becomes a Secure Group 0
+  // interrupt), and no interrupt is ever delivered to this Non-secure EL1
+  // again. install_ivt() sets the same value, so irq_enable() must not undo
+  // it.
   gicd->ctlr = BIT(5) | BIT(2) | BIT(1);
 #else
 #ifdef GDBSTUB
@@ -383,7 +378,7 @@ void __attribute__((no_sanitize("all"))) install_ivt()
   //                      every interrupt is a *Secure Group 0* interrupt
   //                      that a Non-secure EL1 using the Group-1 CPU
   //                      interface can never see. A plain "ctlr = BIT(1)"
-  //                      (as irq_enable() used to do) destroys it.
+  //                      destroys it.
   gicd->ctlr = BIT(5) | BIT(2) | BIT(1);
 
   // CPU interface (group 1) through the system registers.
@@ -394,12 +389,8 @@ void __attribute__((no_sanitize("all"))) install_ivt()
                               // bits, no subpriority split
   GIC_WRITE_ICC_C12(7, 1);    // ICC_IGRPEN1: enable the group-1 CPU
                               // interface - THIS is what makes interrupts
-                              // arrive at all. The H3/Jailhouse code enables
-                              // the memory-mapped GICC_CTLR instead; writing
-                              // 0 here (as an earlier version of this file
-                              // did, the write was mislabeled as ICC_CTLR)
-                              // disables the interface, and nothing ever
-                              // fired.
+                              // arrive at all, the memory-mapped GICC_CTLR
+                              // is not what a Non-secure 64-bit EL1 uses.
   GIC_WRITE_ICC_PMR(0xff);    // ICC_PMR: signal every interrupt with a
                               // priority < 0xff (the framework uses 1-2, the
                               // distributor default set above is 0x80)

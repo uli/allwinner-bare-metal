@@ -68,8 +68,8 @@
 #define SUNXI_SD_BASE(n)	(SUNXI_SD_BASE_BASE + 0x1000 * (n))
 
 // Which SMHC instance the board's SD slot is wired to. BOARD-SPECIFIC
-// (board.h): the OrangePi Zero2 has it on mmc0 = SMHC0 (dts "&mmc0", pins
-// PF0..PF5, clock SMHC0_CLK_REG at CCU+0x830, gate SMHC_BGR_REG bit0/bit16).
+// (board.h): the OrangePi Zero2 has it on mmc0 = SMHC0 (pins PF0..PF5, clock
+// SMHC0_CLK_REG at CCU+0x830, gate SMHC_BGR_REG bit0/bit16).
 // Everything below - the register macros (called with the controller
 // number), SDMMC_CLK_REG = SMHC0_CLK_REG and the gate writes in init_port()
 // - is SMHC0, so a board whose slot is mmc1/mmc2 has to adapt the pins
@@ -145,23 +145,18 @@
 #define CCU_MMC_CLK_DIV_N(n)		((n) << 8)
 #define CCU_MMC_CLK_DIV_M(n)		((n) << 0)
 // The newer SoCs put N at bits 9:8 and M at bits 3:0, and the mmc clock has a
-// *fixed* post-divider of 2 that software cannot change: the kernel describes
-// this clock as SUNXI_CCU_MP_WITH_MUX_GATE_POSTDIV(mmc0_clk, ..., 0x830,
-// M 0:4, P 8:2, mux 24:2, gate 31, fixed_post_div = 2) (ccu-sun50i-h616.c),
-// and ccu_mp.c computes  rate = parent / 2^P / M / fixed_post_div.
+// *fixed* post-divider of 2 that software cannot change:
+//   rate = parent / 2^P / M / 2	(P = bits 9:8, M = bits 3:0, mux 25:24,
+//					 gate 31)
 // OSC24M / 2^1 / 15 / 2 = 400 kHz, the SD identification-mode limit
 #define SDMMC_CLK_INIT		0x8000010e
 #endif
 
 // The "turn the card clock off, reprogram source + dividers, turn it back
-// on" helper. H3-ONLY on purpose: its single call site is the
-// "#ifdef AWBM_PLATFORM_h3" block of init_port() below (the H3 has always
-// run the card at 24 MHz, initialization included), while the H616 branch
-// drives the SMHC card clock through sd_set_clock() underneath, which keeps
+// on" helper. H3-ONLY: its single call site is in init_port() below, and the
+// H616 branch drives the SMHC card clock through sd_set_clock(), which keeps
 // the clock source under software control and applies the divider with the
-// "update clock" command. Compiling this helper for the H616 therefore
-// leaves it unreferenced (-Wunused-function) and puts dead code in the
-// image; the H3 build sees exactly what it always saw.
+// "update clock" command.
 #ifdef AWBM_PLATFORM_h3
 static void sd_change_clock(DWORD div)
 {
@@ -207,9 +202,7 @@ static void sd_change_clock(DWORD div)
 //            bit16 = CCLK_ENB turns the card clock on)
 // Writing the "change clock" command (bit 21 of SMHC_CMD) is what makes the
 // controller apply the new divider; the clock is off while the source is
-// changed (this mirrors what sd_change_clock() above - compiled for the H3
-// only, see the guard there - does, with the clock source left under
-// software control).
+// changed.
 static void sd_set_clock(DWORD clkreg, DWORD div)
 {
 	debug("%s clkreg %08X div %d\n", __FUNCTION__, clkreg, div);
@@ -238,14 +231,12 @@ static void sd_set_clock(DWORD clkreg, DWORD div)
 
 #ifdef AWBM_PLATFORM_h616
 // BOARD-SPECIFIC (board.h): the card-detect switch of the SD slot. On the
-// OrangePi Zero2 it is PF6, active low ("cd-gpios = <&pio 5 6
-// GPIO_ACTIVE_LOW>" in the dts), i.e. a low level means "card inserted".
-// Two things make this pin special on the H616: the Port F muxes come up as
-// 7 ("IO Disable", PF_CFG0 reset 0x07777777), so an unconfigured pin is not
-// readable at all, and the board has no external pull resistor, so the
-// internal pull-up has to be enabled. fs.c's sd_cd_pin_init() does the same
-// for its hot-plug polling; it is repeated here to keep this driver
-// self-contained (the writes are idempotent).
+// OrangePi Zero2 it is PF6, active low, i.e. a low level means "card
+// inserted". Two things make this pin special on the H616: the Port F muxes
+// come up as 7 ("IO Disable", PF_CFG0 reset 0x07777777), so an unconfigured
+// pin is not readable at all, and the board has no external pull resistor, so
+// the internal pull-up has to be enabled. The writes below are idempotent
+// (fs.c's sd_cd_pin_init() does the same for its hot-plug polling).
 static void sd_cd_pin_setup (void)
 {
 #if AWBM_BOARD_SDMMC_CD_ENABLED
@@ -258,7 +249,7 @@ static void sd_cd_pin_setup (void)
 
 // 1 = a card is in the slot. A slot without a detect switch
 // (AWBM_BOARD_SDMMC_CD_ENABLED = 0, e.g. a soldered-down eMMC) always says
-// yes, which is the old behaviour of this driver.
+// yes.
 static int sd_card_present (void)
 {
 #if AWBM_BOARD_SDMMC_CD_ENABLED
@@ -288,17 +279,16 @@ void init_port(void) {
 #ifdef AWBM_PLATFORM_h616
 	// SMHC_BGR_REG (CCU + 0x84c): bit0 = SMHC0_GATING (the AHB clock
 	// passes to the register file), bit16 = SMHC0_RST (1 = de-assert).
-	// U-Boot has already used the SD card, so both are set - do it again,
-	// the writes are idempotent, and touching the SMHC registers with the
-	// gate closed would stall the bus.
+	// The boot loader has already used the SD card, so both are set - do
+	// it again, the writes are idempotent, and touching the SMHC registers
+	// with the gate closed would stall the bus.
 	SMHC_BGR_REG |= BIT(0);
 	SMHC_BGR_REG |= BIT(16);
 	udelay(10);
 #endif
 #ifdef AWBM_PLATFORM_h616
 	// BOARD-SPECIFIC (board.h): the SD slot's pins. PF0..PF5 function 2 =
-	// SDC0_D1, D0, CLK, CMD, D3, D2 (the kernel's pinctrl-sun50i-h616.c,
-	// and the Zero2's "&mmc0" pinctrl-0); the 1-bit bus this driver runs
+	// SDC0_D1, D0, CLK, CMD, D3, D2; the 1-bit bus this driver runs
 	// only needs PF1 = D0, all six are muxed so that a 4-bit bus only
 	// needs the ACMD6 / sample-delay work (see SD_CLK_FAST).
 	for (int i = AWBM_BOARD_SDMMC_FIRST_PIN; i <= AWBM_BOARD_SDMMC_LAST_PIN; ++i) {
@@ -328,9 +318,8 @@ void init_port(void) {
 	SDMMC_CLK_REG = SDMMC_CLK_INIT;
 #ifdef AWBM_PLATFORM_h3
 	// sd_change_clock() reprograms the source to OSC24M with both
-	// dividers 1 and applies div = 0, i.e. the H3 has always run the card
-	// at 24 MHz, initialization included. That is how this driver has
-	// always behaved, so it is kept.
+	// dividers 1 and applies div = 0, i.e. the card runs at 24 MHz,
+	// initialization included.
 	sd_change_clock(0);
 #endif
 #ifdef AWBM_PLATFORM_h616

@@ -33,9 +33,8 @@
 // 0x49000000.
 #define AWBM_BASE_ADDR		0x49000000
 
-// H616 SRAM A1 (32K, 0x00020000-0x00027fff) is used for the initial stack.
-// H616 has no writable memory at 0x0000c000 (that is the BROM), so the H3
-// addresses cannot be used.
+// Initial stack in SRAM A1 (32K, 0x00020000-0x00027fff); 0x00000000-0x0000ffff
+// is the read-only BROM, so there is no writable memory at the low addresses.
 #define AWBM_STACK_ADDR		0x00027f00
 
 #define AWBM_DRAM_START		0x40000000

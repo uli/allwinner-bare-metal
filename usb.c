@@ -48,11 +48,10 @@ bool usb3_tuh_hidh_interface_set_report(uint8_t dev_addr, uint8_t data);
 void usb1_tusb_task(void);
 void usb2_tusb_task(void);
 void usb3_tusb_task(void);
-// The clock, reset and PHY bring-up differs completely between the two
-// SoCs: the H3 has one bus gating register plus a SYSCON USBPHY_CFG, the
-// H616 has one clock register per port in the CCU. Only the bring-up is
-// split; the tinyusb / diskio init, the interrupt plumbing, the class
-// callbacks and the mass storage dispatch below are shared.
+// Clock, reset and PHY bring-up is SoC-specific: the H3 has one bus gating
+// register plus a SYSCON USBPHY_CFG, the H616 one clock register per port in
+// the CCU. Everything below - tinyusb / diskio init, the interrupt plumbing,
+// the class callbacks and the mass storage dispatch - is shared.
 #ifdef AWBM_PLATFORM_h3
 
 // BUS_CLK gating bits
@@ -110,7 +109,7 @@ static void h3_usb_bringup(void) {
 
 // Base addresses of the three host port modules. They are *not* uniformly
 // spaced on the H616 (0x05200000, 0x05310000, 0x05311000), so the H3
-// arithmetic "USB0_BASE + n * 0x1000" is replaced by this table.
+// arithmetic "USB0_BASE + n * 0x1000" does not work here.
 static const uint32_t h616_port_base[3] = { USB1_BASE, USB2_BASE, USB3_BASE };
 
 // Bring-up of one host port (port = 1..3); the H616 equivalent of the H3
@@ -121,19 +120,19 @@ static const uint32_t h616_port_base[3] = { USB1_BASE, USB2_BASE, USB3_BASE };
 //    the AHB, so this has to happen before any module register is touched.
 //    The EHCI block is opened although no EHCI driver is built (high-speed
 //    devices do not enumerate on either platform): the module's gates are
-//    interdependent - mainline's sun50i-h616.dtsi gives the *ehci* nodes
-//    CLK_BUS_OHCIn as a clock they need - and the PHY / HCI control window
-//    at module +0x800 sits outside both the EHCI (0x000) and OHCI (0x400)
-//    register files. The H3 sequence likewise opens all six gates.
+//    interdependent (the EHCI block needs the OHCI bus clock) and the PHY /
+//    HCI control window at module +0x800 sits outside both the EHCI (0x000)
+//    and OHCI (0x400) register files. The H3 sequence likewise opens all
+//    six gates.
 //  - in USBn_CLK_REG: enable the PHY clock (bit 29, osc24M), de-assert the
 //    PHY reset (bit 30) and enable the 12 MHz OHCI function clock
 //    (bit 31, parent osc12M = OSC24M/2; the OHCI frame counter runs off
-//    it), and force OHCI_12M_SRC_SEL (bits 25:24) to 0 as mainline's
-//    ccu-sun50i-h616.c does at probe ("12M divided from 48M").
+//    it), and force OHCI_12M_SRC_SEL (bits 25:24) to 0 (= 12 MHz divided
+//    from the 48 MHz PHY clock).
 //  - power the PHY: bit 3 SIDDQ of the PHY control register (module
 //    +0x810) resets to 1. Clearing the whole register on *every* port also
-//    covers mainline's "needs_phy2_siddq" quirk, in which the other ports
-//    need PHY2's SIDDQ cleared as well.
+//    covers the case that the other ports need PHY2's SIDDQ cleared as
+//    well.
 //  - configure the AHB master (INCR8, INCR4, INCRX align) and select the
 //    UTMI (non-ULPI) PHY interface in the HCI interface register
 //    (module +0x800), exactly as the H3 code does.
@@ -226,12 +225,11 @@ void usb_init() {
  * VBUS of a host port is switched by a board regulator, so the pin is board
  * data. This is the weak default and it comes from board.h: on the OrangePi
  * Zero2 the only port wired to a USB-A socket is port 1, whose regulator is
- * enabled by PC16 ("reg_usb1_vbus: regulator@0 { ... }, gpio = <&pio 2 16
- * GPIO_ACTIVE_HIGH>, enable-active-high" in its dts); ports 2 and 3 expose
- * D+/D- on the expansion header and have no VBUS switch. A board whose VBUS
- * is active low sets AWBM_BOARD_USB_VBUS_ACTIVE_LOW, a board without a
- * switch sets AWBM_BOARD_USB_VBUS_ENABLED to 0, and an application can
- * override this weak function entirely.
+ * enabled by PC16 (active high); ports 2 and 3 expose D+/D- on the expansion
+ * header and have no VBUS switch. A board whose VBUS is active low sets
+ * AWBM_BOARD_USB_VBUS_ACTIVE_LOW, a board without a switch sets
+ * AWBM_BOARD_USB_VBUS_ENABLED to 0, and an application can override this
+ * weak function entirely.
  */
 void __attribute__((weak)) usb_vbus_enable(int port)
 {
@@ -667,10 +665,7 @@ DRESULT usb3_disk_read ( BYTE pdrv, BYTE *buff, DWORD sector, UINT count );
  * "count" counts fatfs sectors, which are 512 bytes here (FF_MIN_SS ==
  * FF_MAX_SS == 512 in fatfs/ffconf.h), and the MSC backend transfers
  * 512-byte blocks. mmu_flush_dcache_range() is the MVA-to-PoC maintenance
- * mmu.c provides (its cache line size comes from CTR_EL0), the same call
- * display.c uses for the framebuffers.
- * Only the H616 build does this. The H3 build is kept exactly as it always
- * behaved - the structure is identical there (AGENT_PROGRESS.txt 4.4).
+ * mmu.c provides (its cache line size comes from CTR_EL0).
  */
 #ifdef AWBM_PLATFORM_h616
 #define USB_STORAGE_FLUSH_READ(buff, count) \

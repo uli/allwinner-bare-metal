@@ -20,9 +20,8 @@ extern "C" {
 // audio.h / display.h.
 #ifdef AWBM_PLATFORM_h616
   #define UART0_IRQ    32
-  // EMAC0: the manual's table entry 46 is the dts' GIC_SPI 14 + 32
-  // (sun50i-h616.dtsi: emac0 interrupts = <GIC_SPI 14>, emac1 <GIC_SPI 15>
-  // -> 47). It is documentation here: emac_h616.c is a polled driver and
+  // EMAC0: manual table entry 46 (= GIC SPI 14 + 32); emac1 is entry 47
+  // (SPI 15). It is documentation here: emac_h616.c is a polled driver and
   // enables no EMAC interrupt, so a stack that wants interrupts has to
   // irq_enable(EMAC0_IRQ) and acknowledge it in interrupt() itself.
   #define EMAC0_IRQ    46
@@ -41,11 +40,11 @@ extern "C" {
   #define AUDIO_CODEC_DAC_IRQ 90
   #define HDMI_TX0_IRQ 95
   #define DE_IRQ       120
-  // USB 2.0 host ports (manual 3.8.1: 60..65 = the dts GIC_SPI number + 32).
+  // USB 2.0 host ports (manual 3.8.1: 60..65).
   // The OHCI numbers are the ones usb.c enables and that the dispatch in
   // interrupts.c handles. The EHCI numbers are listed for completeness only:
-  // the vendored tinyusb has no EHCI host driver for this SoC, so a
-  // high-speed device does not enumerate on any platform (unchanged).
+  // tinyusb has no EHCI host driver for this SoC, so a high-speed device
+  // does not enumerate.
   #define USB1_EHCI_IRQ 60
   #define USB1_OHCI_IRQ 61
   #define USB2_EHCI_IRQ 62

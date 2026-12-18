@@ -1,6 +1,5 @@
-// Include guard: this header is reached from several places (the drivers,
-// the board header, the applications), and without it the struct definitions
-// below are a hard error on the second inclusion.
+// Include guard (this header is used by the drivers, the board header and
+// the applications).
 #ifndef __PORTS_H__
 #define __PORTS_H__
 
@@ -46,14 +45,9 @@ struct port_irq_registers {
 //   H3:   PA=0 PB=1 PC=2 PD=3 PE=4 PF=5 PG=6 PH=7 PI=8 PJ=9 PK=10 PL=11
 //         (PL is in the R_PIO block at 0x01F02C00)
 //   H616: PC=2 PF=5 PG=6 PH=7 PI=8 (no PA/PB/PD/PE/PJ/PK), PL is in the
-//         R_PIO block at 0x07022000.  Verified in H616_User_Manual_V1.0:
-//         PC_CFG0 = 0x0048 = 2*0x24, PF_CFG0 = 0x00B4 = 5*0x24,
-//         PG_CFG0 = 0x00D8 = 6*0x24, PH_CFG0 = 0x00FC = 7*0x24,
-//         PI_CFG0 = 0x0120 = 8*0x24 and PI_EINT_CFG0 = 0x0300 =
-//         0x200 + 8*0x20.  The prose in the manual's PIO register list
-//         says "n = 2,5,6,7,9", which contradicts the offsets listed in
-//         that same table; the offsets are authoritative (they match
-//         mainline Linux's sun50i-616 pinctrl driver).
+//         R_PIO block at 0x07022000. The pin interrupt registers use the
+//         same indices: PC_EINT_CFG0 = 0x0240 = 0x200 + 2*0x20,
+//         PI_EINT_CFG0 = 0x0300 = 0x200 + 8*0x20.
 #ifdef AWBM_PLATFORM_h3
 #define PORTA             PIO_BASE + 0 * 0x24
 #define PORTD             PIO_BASE + 3 * 0x24

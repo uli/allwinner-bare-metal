@@ -106,10 +106,7 @@ extern "C" {
 #define DMA_BGR_REG		MEM(CCU_BASE + 0x70c)
 
 // MBUS (the main DRAM interconnect) clock control; its registers live in the
-// CCU register file (mainline Linux has a "mbus@3001000" node in
-// arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi that covers 0x03001000 +
-// 0x800, and the clock gates below in drivers/clk/sunxi-ng/
-// ccu-sun50i-h616.c).
+// CCU register file.
 //   MBUS_CFG_REG (manual 3.3.5.50, reset value 0xC000_0000): bit31
 //     CLK_GATING (1 = clock on), bit30 MBUS_RST (1 = de-asserted),
 //     bits25:24 CLK_SRC_SEL (0 = OSC24M, 1 = PLL_PERI0(2X), 2 = PLL_DDR0,
@@ -118,9 +115,8 @@ extern "C" {
 //     clock of *every* master is masked!): bit10 G2D, bit5 NAND0, bit3 TS0,
 //     bit2 CE, bit1 VE, bit0 DMA (1 = "pass"). A master whose bit is 0
 //     cannot access the DRAM through the MBUS: e.g. a DMA transfer started
-//     with bit0 = 0 is started but never completes. Linux' DMA driver
-//     (drivers/dma/sun6i-dma.c) therefore enables CLK_MBUS_DMA, which is
-//     exactly this gate at 0x804 bit0 ("mbus-dma").
+//     with bit0 = 0 is started but never completes. CLK_MBUS_DMA
+//     ("mbus-dma") is exactly this gate at 0x804 bit0.
 #define MBUS_CFG_REG			MEM(CCU_BASE + 0x540)
 #define MBUS_MAT_CLK_GATING_REG		MEM(CCU_BASE + 0x804)
 
@@ -165,16 +161,14 @@ extern "C" {
 //   25:24 CLK_SRC_SEL  00 OSC24M, 01 RTC_32K, 10 RC16M, 11 PLL_PERI0(1X)
 //    9:8  FACTOR_N     00 1, 01 2, 10 4, 11 8
 //    1:0  FACTOR_M     M = value + 1
-// Boot loader / kernel setups differ here (24 MHz at reset, PLL_PERI0(1X)
-// with dividers in many U-Boot / Linux configurations), so the users of the
-// AHB1 clock have to read this register instead of hardcoding 24 MHz.
+// Boot loader setups differ here (24 MHz at reset, PLL_PERI0(1X) with
+// dividers in many), so the users of the AHB1 clock have to read this register
+// instead of hardcoding 24 MHz.
 #define PSI_AHB1_AHB2_CFG_REG	MEM(CCU_BASE + 0x510)
 
 // Gate register belonging to the AHB1/AHB2 clock: 0x514, which
-// H616_User_Manual_V1.0 does not document; mainline Linux
-// (drivers/clk/sunxi-ng/ccu-sun50i-616.c,
-// SUN50I_616_PSI_AHB1_AHB2_GATING_REG) uses it with bit 0 = AHB1 and
-// bit 5 = PIO ("1 = pass"). The PIO / UART / TWI / SPI / EMAC register
+// H616_User_Manual_V1.0 does not document; bit 0 = AHB1 and bit 5 = PIO
+// ("1 = pass"). The PIO / UART / TWI / SPI / EMAC register
 // files hang off AHB1, and a gated Allwinner block can stall the bus, so
 // gpio_init() turns the gates on - enabling a clock is harmless.
 #define PSI_AHB1_AHB2_GATING_REG MEM(CCU_BASE + 0x514)
@@ -212,7 +206,7 @@ extern "C" {
 //   PLL_VIDEO0_CTRL_REG / PLL_DE_CTRL_REG (manual 5.1.2.6 / 5.1.2.8):
 //     bit31 EN, bit29 LOCK_EN, bit28 LOCK, bit27 OUT_EN, 15:8 N (N+1),
 //     4:0 M1 (M1+1), PLL_DE additionally M0 (M0+1) in 19:16;
-//     f(4X) = 24 MHz * (N+1) / M1 / M0, f(1X) = f(4X) / 4. The vendor
+//     f(4X) = 24 MHz * (N+1) / M1 / M0, f(1X) = f(4X) / 4. The documented
 //     enable sequence is 0 -> EN -> EN|LOCK_EN -> EN|LOCK_EN|OUT_EN with a
 //     short delay (0x80006202 = 1188/297 MHz, 0x80001800 = 624 MHz).
 //   DE_CLK_REG: bit31 GATE, bit24 SRC (0 = PLL_DE, 1 = PLL_PERI0(2X)),
@@ -237,14 +231,13 @@ extern "C" {
 #define DE_CLK_REG		MEM(CCU_BASE + 0x600)
 #define DE_BGR_REG		MEM(CCU_BASE + 0x60c)
 
-// USB host controller clocks and resets (manual 3.3.5, and mainline's
-// ccu-sun50i-h616.c). Unlike the H3, every host port has its own clock
-// register and the PHY reset is part of it:
+// USB host controller clocks and resets (manual 3.3.5). Unlike the H3, every
+// host port has its own clock register and the PHY reset is part of it:
 //   USBn_CLK_REG (n = 0..3; n = 0 is the OTG port): bit31 SCLK_GATING_OHCIn
 //     (12 MHz OHCI function clock, parent osc12M = OSC24M/2), bit30
 //     USBPHYn_RST (1 = de-assert), bit29 SCLK_GATING_USBPHY (osc24M),
-//     bits 25:24 OHCI_12M_SRC_SEL - mainline forces these to 0 at probe
-//     ("12M divided from 48M"), so do the same here.
+//     bits 25:24 OHCI_12M_SRC_SEL (0 = 12 MHz divided from the 48 MHz PHY
+//     clock).
 //   USB_BGR_REG: gates bit0..3 USBOHCI0..3, bit4..7 USBEHCI0..3, bit8 OTG;
 //     resets bit16..19 USBOHCI0..3, bit20..23 USBEHCI0..3, bit24 OTG.
 // The gate has to be opened and the reset de-asserted before any register
