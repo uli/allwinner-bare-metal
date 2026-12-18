@@ -274,28 +274,39 @@ early_putc:
 // early_puts - r0 = pointer to a NUL-terminated string.
 early_puts:
 	mov	r4, r0
+	mov	r6, lr			// the caller's return address, out of
+					// reach of the bl below
 1:	ldrb	r0, [r4], #1
 	cmp	r0, #0
-	bxeq	lr
+	bxeq	r6			// return on the saved copy, not on lr
 	bl	early_putc
 	b	1b
 
 // early_puthex - r0 = value, printed as 8 upper-case hex digits.
 early_puthex:
 	mov	r4, r0
-	mov	r12, #28
+	mov	r6, #8			// digit countdown
+	mov	r7, lr			// the caller's return address, out of
+					// reach of the bl below: "bx lr" at the
+					// end of this routine returns to the
+					// instruction behind the bl *inside*
+					// the loop, exactly like the early_puts
+					// bug above. r6 and r7 are used nowhere
+					// else in this file, and r5 - which the
+					// secondary-core paths park the core ID
+					// in across the printers - is preserved.
 1:	ldr	r3, =early_hexchars	// reloaded every round: early_putc
 					// clobbers r3 (and r1, r2), so a table
 					// pointer kept across the bl below would
 					// turn digits 2..8 into garbage
-	mov	r0, r4, lsr r12
+	mov	r0, r4, lsr #28		// top nibble of what is left of the value
 	and	r0, r0, #0xf
 	ldrb	r0, [r3, r0]
 	bl	early_putc
-	sub	r12, r12, #4
-	cmp	r12, #0
-	bge	1b
-	bx	lr
+	mov	r4, r4, lsl #4		// next digit into the top nibble
+	subs	r6, r6, #1
+	bne	1b
+	bx	r7			// return on the saved copy, not on lr
 
 early_hexchars:
 	.ascii	"0123456789ABCDEF"
