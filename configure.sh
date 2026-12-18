@@ -34,7 +34,11 @@ test "$GDB" == 1 && GDB_FLAGS="-DGDBSTUB"
 # the lib-h3 EMAC driver on H3 and to emac_h616.c on H616.
 if test "$PLATFORM" == h616; then
   AWBM_CPUFLAGS="-mcpu=cortex-a53 -mfpu=neon-vfpv4"
-  AWBM_LOAD_ADDR="0x49000000"
+  # Application base = the DRAM base, the same on both platforms (h616 used
+  # 0x49000000, a hole kept free for Jailhouse, which is not supported).
+  # Must match AWBM_BASE_ADDR in fixed_addr.h, the ". =" of the linker
+  # script and AWBM_BOARD_LOAD_ADDR in the board header.
+  AWBM_LOAD_ADDR="0x40000000"
   LIBH3_LDFLAGS=""
   LIBARM_LDFLAGS=""
   GDB=0

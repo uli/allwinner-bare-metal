@@ -1,10 +1,11 @@
-/* H616 bare metal: the app is loaded by u-boot (AArch64) and entered at
- * 0x49000000 through the aarch64_shim.S trampoline. The uncached/DMA pool
- * sits right behind the image and is mapped Non-cacheable by mmu.c.
+/* H616 bare metal: the app is loaded to the DRAM base 0x40000000 (by the
+ * SD-card SPL, or by u-boot (AArch64) and entered through the
+ * aarch64_shim.S trampoline). The uncached/DMA pool sits behind the image
+ * and is mapped Non-cacheable by mmu.c. Same layout as H3's linker.ld.
  */
 SECTIONS
 {
-  . = 0x49000000;
+  . = 0x40000000;
   _hend = . ;
   .text : {
     *boot.o(.text)
@@ -47,7 +48,7 @@ SECTIONS
   . = . + 0x800; _exc_abt_sp = . ;
   . = . + 0x800; _exc_und_sp = . ;
   . = . + 0x800; _exc_fiq_sp = . ;
-  .uncached 0x4a000000 : {
+  .uncached 0x41000000 : {
     _bstart2 = . ;
     *(UNCACHED);
     _bend2 = . ;

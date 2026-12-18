@@ -28,10 +28,10 @@
 // the DRAM_MAX cap instead of the installed size - a silent over-report,
 // and the heap would then run off the end of DRAM.
 //
-// mmu_init() maps the whole DRAM window 1:1 (0x40000000..0x49ffffff
-// write-back, 0x4a000000..0x4affffff Non-cacheable for the .uncached/DMA
-// region, 0x4b000000..0xbfffffff write-back), so the heap, which
-// startup() sets to 0x4b000000 .. the probe result, is always inside the
+// mmu_init() maps the whole DRAM window 1:1 (0x40000000..0x40ffffff
+// write-back, 0x41000000..0x41ffffff Non-cacheable for the .uncached/DMA
+// region, 0x42000000..0xbfffffff write-back), so the heap, which
+// startup() sets to 0x42000000 .. the probe result, is always inside the
 // mapping: the DRAM_MAX cap below is what bounds it, never the page tables.
 #define DRAM_MAX   0x80000000
 #else
@@ -185,11 +185,11 @@ void mmu_init()
                            // GPIO, GIC, IOMMU, SMHC, EMAC, UART, TWI, SPI,
                            // USB, HDMI, TCON_TV, TVE, RTC, PRCM, R_PIO,
                            // CPU_SUBSYS, C0_CPUX
-      else if (n >= 0x400 && n < 0x4a0)
-        type = wb;         // DRAM up to and including the app at 0x49000000
-      else if (n >= 0x4a0 && n < 0x4b0)
+      else if (n >= 0x400 && n < 0x410)
+        type = wb;         // start of DRAM, the app itself (AWBM_BASE_ADDR)
+      else if (n >= 0x410 && n < 0x420)
         type = nc;         // .uncached / DMA buffers (AWBM_UNCACHED_ADDR)
-      else if (n >= 0x4b0 && n < 0xc00)
+      else if (n >= 0x420 && n < 0xc00)
         type = wb;         // heap and the rest of DRAM
       else
         type = device;     // everything else: strictly non-cached

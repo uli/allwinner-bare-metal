@@ -631,7 +631,9 @@
 // 7. Where the application is loaded, and the SD-card boot layout
 //    Not compiled into the code (the linker script fixes it); this is the
 //    matching documentation for the "loadaddr" you use in U-Boot and it must
-//    agree with AWBM_LOAD_ADDR in linker_h616.ld.
+//    agree with AWBM_BASE_ADDR in fixed_addr.h, the ". =" of linker_h616.ld
+//    and AWBM_LOAD_ADDR in configure.sh. The load address is the DRAM base,
+//    the H3 value: the old 0x49000000 only stayed out of Jailhouse's range.
 //    An H616 application can be started in two ways:
 //      - from an AArch64 U-Boot: fatload + "go", with aarch64_shim.S at
 //        AWBM_BOARD_SHIM_ADDR converting U-Boot's EL2/AArch64 state into the
@@ -650,7 +652,7 @@
 #define AWBM_BOARD_DRAM_SIZE_MIN 0x20000000  // 512 MB parts on the Zero2
 #endif
 #ifndef AWBM_BOARD_LOAD_ADDR
-#define AWBM_BOARD_LOAD_ADDR 0x49000000
+#define AWBM_BOARD_LOAD_ADDR 0x40000000
 #endif
 #ifndef AWBM_BOARD_SHIM_ADDR
 #define AWBM_BOARD_SHIM_ADDR 0x4ff00000

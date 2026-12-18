@@ -321,7 +321,7 @@ init_sp_irq:
 // Secondary-core stack pointers, one word per core (index = core ID).
 //
 // Deliberately placed in the uncached region: linker_h616.ld puts the
-// "UNCACHED" section at 0x4a000000 and mmu.c maps that range
+// "UNCACHED" section at 0x41000000 and mmu.c maps that range
 // Normal-Non-cacheable. A released core reads its stack pointer in
 // start_secondary() *before* mmu_init(), i.e. with the MMU and the D-cache
 // disabled, so that load goes straight to DRAM. A cached location (.text, as

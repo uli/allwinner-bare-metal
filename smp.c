@@ -184,7 +184,7 @@ static void h616_cpu_start_legacy(int cpuid)
   C0_RST_CTRL &= ~BIT(cpuid);   // assert core reset
   udelay(10);
   C0_CTRL_REG0 &= ~BIT(24 + cpuid);   // release the core into AArch32 (EL3)
-  RVBARADDR_H(cpuid) = 0;       // app runs at 0x49000000, bits [39:32] = 0
+  RVBARADDR_H(cpuid) = 0;       // app runs at 0x40000000, bits [39:32] = 0
   RVBARADDR_L(cpuid) = (uint32_t)&_smp_trampoline_a32;
   asm volatile("dsb");
   udelay(10);
@@ -211,7 +211,7 @@ static void h616_cpu_start_cpusubsys(int cpuid)
   C0_CPU_CTRL(cpuid) &= ~BIT(0);      // assert the core reset
   R_CPUCFG_PWR(cpuid) &= ~BIT(0);     // assert the power-on reset
   CPUS_CPU_CTRL(cpuid) &= ~BIT(0);    // 0 = release the core in AArch32
-  CPUS_RVBAR_H(cpuid) = 0;            // app runs at 0x49000000, bits [39:32] = 0
+  CPUS_RVBAR_H(cpuid) = 0;            // app runs at 0x40000000, bits [39:32] = 0
   CPUS_RVBAR_L(cpuid) = (uint32_t)&_smp_trampoline_a32;
   asm volatile("dsb");
   udelay(10);

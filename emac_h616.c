@@ -174,7 +174,7 @@
 
 // The DMA engine reads and writes all of this, so it has to live in the
 // non-cacheable area (the linker places the "UNCACHED" section at
-// 0x4a000000, which mmu.c maps non-cacheable).
+// 0x41000000, which mmu.c maps non-cacheable).
 uint32_t emac_base = EMAC0_BASE;
 
 static volatile struct emac_desc

@@ -41,9 +41,10 @@ any boot loader of this framework, and 600 MHz at 820 mV is the operating
 point the board's own devicetree documents for the H313.
 
 The card written that way carries the SPL at byte 8 KiB, the application
-(mkimage header, load address 0x49000000) at byte 40 KiB and a FAT32 partition
-from 4 MiB. The console is the board's UART at 115200 (see board.h); the SPL
-prints each step of the boot there. A U-Boot that boots the same application
+(mkimage header, load address 0x40000000, the DRAM base) at byte 40 KiB and a
+FAT32 partition from 4 MiB. The console is the board's UART at 115200 (see
+board.h); the SPL prints each step of the boot there. A U-Boot that boots the
+same application
 in AArch64 and hands it over through aarch64_shim.S still works and is
 documented by configure.sh's final notice. AGENT_PROGRESS.txt documents the
 port in detail.

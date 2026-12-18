@@ -25,8 +25,8 @@
  *   ninja examples                             # package every example
  *   ninja examples/test/test                   # build/test/test.sdimg
  *   ninja examples/test/test.sdimg             # SD-card image in build/
- *   sudo sunxi-fel -v -p spl sunxi-spl.bin write 0x49000000 \
- *        build/test.bin exe 0x49000000         # load & run on a board
+ *   sudo sunxi-fel -v -p spl sunxi-spl.bin write 0x40000000 \
+ *        build/test.bin exe 0x40000000         # load & run on a board
  *
  * The default target ("all", pinned with ninja's "default" keyword) stops at
  * test.bin (objcopy); the packaging chain (.uimg/.sdimg, which needs

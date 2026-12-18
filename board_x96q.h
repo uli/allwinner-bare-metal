@@ -444,10 +444,10 @@
 
 // ---------------------------------------------------------------------------
 // 7. Where the application is loaded
-//    DRAM is at 0x40000000 on this SoC family as well. The load and the shim
-//    address are the framework-wide addresses (linker_h616.ld's AWBM_LOAD_ADDR
-//    has to agree with AWBM_BOARD_LOAD_ADDR; the shim is what an AArch64
-//    boot loader runs before the AArch32 framework, 3.2).
+//    DRAM is at 0x40000000 on this SoC family as well, and the load address
+//    is that DRAM base (the framework-wide one: the ". =" of linker_h616.ld,
+//    AWBM_BASE_ADDR in fixed_addr.h and configure.sh's AWBM_LOAD_ADDR have to
+//    agree with AWBM_BOARD_LOAD_ADDR; the shim address likewise, 3.2).
 //    AWBM_BOARD_DRAM_SIZE_MIN deliberately stays at the 512 MB of the
 //    reference board: an X96Q is built with 1 GB DDR3, the H313 is sold with
 //    up to 4 GB, the sibling dts of the family has LPDDR3, and h616_spl.c
@@ -462,7 +462,7 @@
 #define AWBM_BOARD_DRAM_SIZE_MIN 0x20000000
 #endif
 #ifndef AWBM_BOARD_LOAD_ADDR
-#define AWBM_BOARD_LOAD_ADDR 0x49000000
+#define AWBM_BOARD_LOAD_ADDR 0x40000000
 #endif
 #ifndef AWBM_BOARD_SHIM_ADDR
 #define AWBM_BOARD_SHIM_ADDR 0x4ff00000
