@@ -10,11 +10,12 @@
 //                       head over into h616_spl_head.S.
 //   h616_spl_head.S     stack, console UART, bl spl_main
 //   spl_main()          clocks -> DRAM -> SD card -> load the application ->
-//                       spl_enter_el1_svc(), i.e. ERET to EL1 (AArch32, SVC
-//                       mode, MMU and caches off), which is exactly the state
-//                       the application's boot.S _reset expects. The
-//                       aarch64_shim.S hand-off of the U-Boot path does the
-//                       same from AArch64.
+//                       spl_enter_el3(), i.e. jump to it at the AArch32 EL3
+//                       the BROM left the core in, MMU and caches off. The
+//                       application's boot.S _reset then does the EL3 ->
+//                       Non-secure EL1 hand-off, the same one the USB FEL load
+//                       and the aarch64_shim.S hand-off of the U-Boot path end
+//                       in.
 //
 // The BROM performs no DRAM bring-up, so DRAM init is this file's job
 // (h616_dram.c). Constraints of the whole stage: see h616_spl.h.
@@ -427,7 +428,7 @@ static void load_and_start(uint32_t dram_size) {
 
   spl_puts("[ SPL ] entry 0x");
   spl_puthex(entry);
-  spl_puts(", leaving EL3 for AArch32 EL1 (SVC)\r\n");
+  spl_puts(", starting it at AArch32 EL3\r\n");
 
 #if AWBM_SPL_RAISES_APP_CPU_FREQ
   // The clock the application starts on: raised here, at the very end, so the
@@ -443,7 +444,7 @@ static void load_and_start(uint32_t dram_size) {
   spl_wdt_feed();
 #endif
 
-  spl_enter_el1_svc(entry);
+  spl_enter_el3(entry);
 }
 
 // ---------------------------------------------------------------------------

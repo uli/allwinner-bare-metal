@@ -151,7 +151,8 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
 // effect the interrupts must already sit in group 1 - GICD_IGROUPRn is
 // Secure-only (DDI 0471B 3.2.1) and IHI0048B 3.4 makes the GIC ignore a
 // Non-secure write to the state of a group-0 interrupt - so the grouping is
-// done by the SPL at EL3 (spl_enter_el1_svc()).
+// done at EL3: boot.S's el3_handover_to_el1, which every H616 entry goes
+// through, and the EL3 path of aarch64_shim.S.
 //
 // No CP15 "ICC_*" access anywhere in this file: those registers are not
 // implemented on this SoC, and every "mrc/mcr p15, ..., c12, c12, n" is an
@@ -167,7 +168,7 @@ void __attribute__((no_sanitize("all"))) install_ivt()
   // Disable everything (U-Boot leaves its own sources enabled: EMAC, MMC,
   // ...); GICD_ICENABLER is W1C. The GICD_IGROUPR write selects group 1 on
   // the H3 and is ignored on this SoC (Secure-only register, RAZ/WI for a
-  // Non-secure access), where the SPL hands the grouping over.
+  // Non-secure access), where the EL3 hand-off hands the grouping over.
   for (int i = 0; i < 32; ++i) {
     gicd->icenabler[i]  = 0xffffffff;
     gicd->igroupr[i]    = 0xffffffff;
@@ -200,8 +201,9 @@ void __attribute__((no_sanitize("all"))) install_ivt()
   // This takes effect only if the EL3 hand-off of this core put bit 7 into
   // GICC_PMR: IHI0048B 4.4.2 MaskRegWrite() ignores a Non-secure write while
   // bit 7 is 0, and the reset value 0 "masks all interrupts from being
-  // signaled" (IHI0048B 3.3.2). The priming write is in spl_enter_el1_svc(),
-  // _smp_trampoline_a32() and the EL3 path of aarch64_shim.S.
+  // signaled" (IHI0048B 3.3.2). The priming write is in boot.S's
+  // el3_handover_to_el1, which every H616 core performs on its way to EL1,
+  // and in the EL3 path of aarch64_shim.S.
   gicc->pmr  = 0xff;  // signal every interrupt: the distributor default set
                       // above is 0x80, the drivers use 1 (FIQ) and 2 (IRQ)
   // GICC_CTLR.EOImode and GICC_BPR are left at their Non-secure reset values

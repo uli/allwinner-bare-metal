@@ -2,12 +2,16 @@
 //
 // H3: entered in Supervisor mode by the SPL, MMU and caches off.
 //
-// H616: entered in Supervisor mode (EL1) by the loader: either the SD-boot
-// SPL of this repository, which leaves AArch32 EL3 with an ERET
-// (h616_spl_head.S's spl_enter_el1_svc()), or the AArch64 -> AArch32 shim
-// (aarch64_shim.S) after U-Boot. In the U-Boot case the MMU, the caches and
-// the generic timer are still running with U-Boot's AArch64 setup, so they
-// have to be taken down and rebuilt (see mmu_init()).
+// H616: every loader enters here at AArch32 EL3, in Supervisor mode (0x13 is
+// the mode field the AArch32 EL3 of the Allwinner boot stages runs in): the
+// SD-boot SPL of this repository (h616_spl_head.S, spl_enter_el3()), the USB
+// FEL load of the README, whose BROM jumps straight here, and the AArch64 ->
+// AArch32 shim (aarch64_shim.S) after U-Boot, which does its AArch64 clean-up
+// and lands in AArch32 EL3. MMU and caches are off; in the U-Boot case the
+// generic timer is still the one U-Boot ran, so it is rebuilt (mmu_init()).
+//
+// Because every entry is at EL3, _reset does the EL3 -> Non-secure EL1
+// hand-off (el3_handover_to_el1) unconditionally. No loader does it any more.
 //
 // EARLY CONSOLE (AWBM_BOARD_EARLY_DEBUG in board.h, 1 by default): _reset and
 // start_secondary print progress markers by polling the console UART that the
@@ -46,11 +50,74 @@
 	#define MSG_CP15_DONE .Lmsg_cp15_done
 #endif
 
+// el3_handover_to_el1 <target> - leave AArch32 EL3 for good and enter
+// <target> at Non-secure EL1, the state the framework is built for. Every
+// H616 entry is taken at EL3: _reset is entered there by the SD-boot SPL, by
+// the USB FEL load of the README (the BROM jumps into _reset with no SPL in
+// between) and by the AArch64 shim of the U-Boot path, and a released
+// secondary core starts there (_smp_trampoline_a32).
+//
+// Running on at EL3 is not an option: the VBAR writes there are VBAR_EL3, so
+// VBAR_EL1 stays 0 = the read-only BROM, and with SCR at its reset value 0 the
+// IRQ that install_ivt() unmasks is taken to IRQ mode, i.e. to EL1 and to the
+// BROM (DDI 0406 B1.8, Table B1-15). The register writes below are the ones a
+// Non-secure EL1 application cannot do for itself: NSACR is EL3-only and keeps
+// the CPACR fields RAZ/WI at EL1; GICD_IGROUPRn is Secure-only (DDI 0471B
+// 3.2.1) and resets to group 0, whose state the GIC then refuses to let a
+// Non-secure write change (IHI0048B 3.4); GICC_PMR resets to 0, which masks
+// every interrupt (IHI0048B 3.3.2), and stays write-protected for Non-secure
+// accesses until bit 7 is set (IHI0048B 4.4.2 MaskRegWrite).
+//
+// Constraints: SP is 0, so no stack and no literal pool (movw/movt, adr); the
+// SCR/SPSR writes and the eret exist only at EL3; eret returns to R14 of the
+// mode it runs in, the exception-return link of an AArch32 EL3 mode
+// (DDI 0487 G1.15.1.1). Clobbers r1-r4 and r14, keeps r0 (the secondary path
+// passes its core ID to the target in r0).
+	.macro	el3_handover_to_el1 target
+	mrc	p15, 0, r1, c1, c1, 2	// NSACR
+	orr	r1, r1, #0x00000c00	// cp10 | cp11: let EL1 enable the FPU
+	mcr	p15, 0, r1, c1, c1, 2
+	movw	r1, #0x1080		// 0x03021080 = GICD_IGROUPR0
+	movt	r1, #0x0302
+	mov	r3, #0xffffffff		// every interrupt to group 1 = Non-secure
+	mov	r4, #32			// the GIC-400 decodes 0x080-0x0bc
+1:	str	r3, [r1], #4
+	subs	r4, r4, #1
+	bne	1b
+	movw	r1, #0x2000		// 0x03022000 = GICC_CTLR, banked per core
+	movt	r1, #0x0302
+	mov	r2, #3			// GICC_CTLR = EnableGrp0 | EnableGrp1
+	str	r2, [r1]
+	mov	r2, #0xff
+	str	r2, [r1, #4]		// GICC_PMR, bit 7 opens the register to EL1
+	mov	r1, #0x41		// SCR = NS | RES1(6), RW = 0 -> AArch32 EL1
+	mcr	p15, 0, r1, c1, c1, 0
+	mov	r1, #0x1d3		// SPSR = EL1h Supervisor, IRQ and FIQ masked
+	msr	spsr_cxsf, r1		// the current-mode SPSR, the state the eret restores
+	adr	r14, \target		// R14 of this EL3 mode, the address the eret returns to
+	isb				// let the EL3 register writes take effect
+	eret
+	.endm
+
 
 .global _reset
 _reset:
-	early_msg .Lmsg_reset_entry
 cpsid if
+#ifdef AWBM_PLATFORM_h616
+	// Every H616 loader leaves the core at AArch32 EL3, so this hand-off is
+	// unconditional. The eret and the SCR/SPSR writes below are EL3-only,
+	// so a loader that enters at EL1 instead would take an Undefined
+	// Instruction with VBAR_EL1 = 0 = the BROM.
+#if AWBM_BOARD_EARLY_DEBUG
+	// ADR, like the trampoline below: the handover has no stack and no
+	// literal pool, so the marker reaches its string PC-relative.
+	adr	r0, .Lmsg_el3_handover
+	bl	early_puts		// clobbers r0-r4, r12 and r14, all dead
+#endif
+	el3_handover_to_el1 .Lreset_at_el1	// never returns
+.Lreset_at_el1:
+#endif
+	early_msg .Lmsg_reset_entry
 
 // Switch to System Mode (same as User, but with privileged access)
 cps #0x1f
@@ -272,7 +339,7 @@ early_hexchars:
 
 	.align	2
 .Lmsg_reset_entry:
-	.asciz	"\r\n[sunxi-boot] AArch32 _reset, entered by the loader (SPL, U-Boot + shim)\r\n"
+	.asciz	"\r\n[sunxi-boot] AArch32 _reset at EL1, entered by the loader (SPL, FEL, U-Boot + shim)\r\n"
 #ifndef AWBM_PLATFORM_h616
 	// The H3 wording of the CP15 marker. Guarded: the H616 build selects
 	// .Lmsg_cp15_done_h616 through the MSG_CP15_DONE macro and would carry
@@ -300,6 +367,13 @@ early_hexchars:
 	.asciz	"[sunxi-boot] ID_PFR1[31:28] GIC CPU support = 0x"
 .Lmsg_giccpu_tail:
 	.asciz	" (0 = core GIC CPU interface disabled, GIC-400 -> MMIO only)\r\n"
+	//
+	// 3. The marker of _reset's EL3 hand-off. Reached by ADR, whose
+	//    ARM-state label offset has to be word aligned, so the string
+	//    starts on a word boundary.
+	.align 2
+.Lmsg_el3_handover:
+	.asciz	"[sunxi-boot] at AArch32 EL3, ERET to Non-secure EL1 (SVC)\r\n"
 #endif
 .Lmsg_stacks_done:
 	.asciz	"[sunxi-boot] SVC/ABT/UND/FIQ stacks set\r\n"
@@ -393,10 +467,11 @@ start_secondary:
 	// disabled and VBAR = 0 (the read-only BROM). The setup below clobbers
 	// r0, hence the core ID is kept in r5.
 	//
-	// The CP10/CP11 write works only because _smp_trampoline_a32() has
-	// granted this core's Non-secure EL1 access to the FPU through NSACR at
-	// EL3: with NSACR.cp10 = 0 the CPACR fields are RAZ/WI and the "VMSR
-	// FPEXC,r0" below is an Undefined Instruction.
+	// The CP10/CP11 write works only because the EL3 hand-off of
+	// _smp_trampoline_a32 (el3_handover_to_el1) granted this core's
+	// Non-secure EL1 access to the FPU through NSACR: with NSACR.cp10 = 0 the
+	// CPACR fields are RAZ/WI and the "VMSR FPEXC,r0" below is an Undefined
+	// Instruction.
 	MRC p15,0,r0,c1,c0,2
 	ORR r0,r0,#0x00f00000
 	MCR p15,0,r0,c1,c0,2
@@ -466,9 +541,9 @@ start_secondary:
 // AArch64/AArch32 bit instead, with the same result, so this entry code needs
 // no die-revision case.
 //
-// Being in AArch32 already, the EL3 -> EL1 hand-off is the plain AArch32 one
-// the SPL uses (h616_spl_head.S, spl_enter_el1_svc), so no AArch64
-// instruction is needed anywhere in this file.
+// Being in AArch32 already, the hand-off is the el3_handover_to_el1 macro
+// above - the one macro every entry of this file uses, the primary core
+// included. No AArch64 instruction is needed anywhere in this file.
 //
 // RVBARADDRn_L implements bits [31:5] only - the reset vector is 32-byte
 // aligned (ARM DDI 0464F Cortex-A53 TRM, "Reset Vector Base Address
@@ -492,63 +567,13 @@ _smp_trampoline_a32:
 	and	r0, r0, #3		// core ID
 	bl	early_puthex
 #endif
-	// NSACR (c1, c1, 2) = cp10 (bit 10) | cp11 (bit 11): enable Non-secure
-	// access to the FPU
-	mrc	p15, 0, r1, c1, c1, 2	// NSACR
-	orr	r1, r1, #0x00000c00	// cp10 | cp11
-	mcr	p15, 0, r1, c1, c1, 2	// writable at EL3 only
-
-	// Prime this core's GIC CPU interface (0x03022000 = GICC_BASE of
-	// interrupts.h, banked per core) while the access is still Secure:
-	// GICC_CTLR = EnableGrp0 (bit0) | EnableGrp1 (bit1), GICC_PMR = 0xff.
-	// GICC_PMR resets to 0 (DDI 0471B "CPU interface register overview")
-	// and IHI0048B 4.4.2 MaskRegWrite() ignores a Non-secure write while
-	// bit 7 is 0, so a core that is not primed here never sees an
-	// interrupt (IHI0048B 3.3.2: "A value of zero, the register reset
-	// value, masks all interrupts from being signaled").
-	// No GIC CP15 access: the "ICC_*" rows are disabled by GICCDISABLE
-	// (a GIC-400 is attached), see _reset.
-	ldr	r1, .Lgicc_base
-	mov	r2, #3
-	str	r2, [r1]			// GICC_CTLR
-	mov	r2, #0xff
-	str	r2, [r1, #4]			// GICC_PMR
-	// SCR (S3_0_C1_C1_0) = NS (bit 0, the framework is the Non-secure
-	// world) | RES1 (bit 6); RW (bit 10) = 0 -> AArch32 at EL1, HCE (bit
-	// 8) = 0 -> no AArch32 HYP mode, SCD (bit 7) = 0 -> SMC instructions
-	// are not disabled.
-	mov	r0, #0x41
-	mcr	p15, 0, r0, c1, c1, 0
-	// SPSR = 0x1d3: return to AArch32 (M[4]) at EL1h Supervisor mode (0x13)
-	// with IRQ and FIQ masked - the state _reset starts in.
-	mov	r0, #0x1d3
-	// Written with the MSR: in AArch32 the SPSR is not a CP15 register
-	// (DDI 0487 G8.2.128 "Accessing SPSR" lists only the MRS and MSR
-	// encodings), and in Monitor mode - AArch32 EL3 - the current-mode SPSR
-	// is SPSR_mon (DDI 0487 G8.2.133), which is the register the eret below
-	// restores PSTATE from.
-	msr	spsr_cxsf, r0
-	// The AArch32 secondary entry point, read PC-relatively from the word
-	// below.
-	ldr	r0, .Lsmp_sec_entry
-	// The address the eret returns to goes into R14, the link register of
-	// Monitor mode: an AArch32 ELR exists only as ELR_hyp, and an ERET
-	// taken in a mode other than Hyp returns to LR (DDI 0487 F5.1.52 /
-	// G1.15.1.1). R14 is free here, the core has no caller.
-	mov	r14, r0		// R14_mon = the address the eret returns to
-	// start_secondary expects the core ID in r0 (the AArch32 argument
-	// register), so MPIDR[1:0] is read again here (the LDR above used
-	// r0).
+	// The hand-over below leaves r0 alone, and start_secondary expects the
+	// core ID there (the AArch32 argument register), so MPIDR[1:0] is read
+	// here.
 	mrc	p15, 0, r0, c0, c0, 5	// MPIDR
 	and	r0, r0, #3
-	isb				// let the EL3 register writes take effect
-	eret
-	.align 2
-.Lsmp_sec_entry:
-	.word	start_secondary
-.Lgicc_base:
-	.word	0x03022000	// GICC_BASE (interrupts.h), one CPU interface
-				// per core
+	el3_handover_to_el1 start_secondary
+
 #endif	// AWBM_PLATFORM_h616
 
 .globl smp_get_core_id

@@ -101,15 +101,14 @@ void* spl_memset(void* dest, uint8_t value, uint32_t size);
 // disk_status(); the SPL provides it in h616_spl_sys.c, where it is declared,
 // because its prototype needs fatfs's BYTE/DSTATUS types.
 
-// ---- Exception level handoff (h616_spl_head.S) ----
+// ---- Hand the application over (h616_spl_head.S) ----
 
-// Leave EL3 for good and enter the application: SCR.NS=1/RW=0 (AArch32 EL1)
-// and SPSR = SVC|I|F, then ERET with the entry address in R14 (R14_mon).
-// No interrupt-controller setup here: the H616's GIC-400 (GICv2) is plain
-// MMIO, and the core's CP15 ICC_* registers are tied off by GICCDISABLE, so
-// writing one (ICC_SRE_EL3 for example) is an Undefined Instruction at EL3.
+// Start the application at the AArch32 EL3 the BROM left the core in. The
+// EL3 -> Non-secure EL1 hand-off, the Secure-only NSACR and GIC priming
+// included, is the application's own: boot.S's el3_handover_to_el1 macro, the
+// one every H616 entry (this SPL, the USB FEL load, the U-Boot shim) uses.
 // Never returns.
-void spl_enter_el1_svc(uint32_t entry)
+void spl_enter_el3(uint32_t entry)
   __attribute__((noreturn));
 
 #endif // AWBM_PLATFORM_h616

@@ -116,7 +116,7 @@ _start:
   isb
 
   bl spl_main
-  // spl_main() and spl_enter_el1_svc() never return; if the stack, the link
+  // spl_main() and spl_enter_el3() never return; if the stack, the link
   // or the load went wrong, this is the visible end of the boot.
 1: b 1b
   .ltorg
@@ -209,92 +209,27 @@ spl_exc_park:
   .ltorg
 
 // ---------------------------------------------------------------------------
-// void spl_enter_el1_svc(uint32_t entry) - the hand-off of the whole SPL:
-// leave EL3 for good and enter the application at AArch32 EL1 in Supervisor
-// mode, MMU and caches off, which is the state the application's boot.S
-// _reset is written for. aarch64_shim.S performs the equivalent hand-off from
-// AArch64 on the U-Boot path; the AArch32 hand-off here writes SCR and SPSR
-// through their AArch32 encodings and puts the entry address into R14
-// (R14_mon), which is what an ERET taken in Monitor mode returns to.
+// void spl_enter_el3(uint32_t entry) - start the application where the BROM
+// left the core: AArch32 EL3, Supervisor mode (0x13, the mode field the
+// AArch32 EL3 of the Allwinner boot stages runs in), MMU and caches off.
 //
-// The core's CP15 "ICC_*" system registers belong to a GICv3/GICv4 CPU
-// interface, which a GIC-400 board disables (GICCDISABLE), so they must not be
-// touched. The GIC-400's memory-mapped CPU interface of *this* core has to be
-// primed here, at the last Secure access, because GICC_PMR resets to 0 (DDI
-// 0471B "CPU interface register overview") and IHI0048B 4.4.2 MaskRegWrite()
-// ignores a Non-secure write to it while bit 7 is 0 - and IHI0048B 3.3.2: "A
-// value of zero, the register reset value, masks all interrupts from being
-// signaled to the associated processor". The Distributor's interrupt grouping
-// is handed over here for the same reason: GICD_IGROUPRn is Secure-only (DDI
-// 0471B 3.2.1) and resets to group 0, and IHI0048B 3.4 makes every Non-secure
-// write to a group 0 interrupt's state (enable, priority, target, type) be
-// ignored, so an application at Non-secure EL1 can never enable an interrupt
-// it has to own. Without these Secure writes the application at Non-secure
-// EL1 never receives an interrupt.
+// The EL3 -> Non-secure EL1 hand-off is the application's own, boot.S's
+// el3_handover_to_el1 macro, and that has to be unconditional: the USB FEL
+// load of the README jumps from the BROM into _reset with no SPL running, and
+// 0x13 is also the mode of the EL1 hand-off target, so a mode test cannot tell
+// the two entries apart. The NSACR cp10/cp11, GICD_IGROUPR and GICC_PMR
+// writes that a Non-secure application cannot do for itself are inside that
+// macro, so the SPL has nothing to program for the hand-off.
+//
+// SP stays the SRAM A1 stack of _start and R14 the SPL's; boot.S loads its own
+// before it uses them.
 // ---------------------------------------------------------------------------
   .align 2
-  .global spl_enter_el1_svc
-  .type spl_enter_el1_svc, %function
-spl_enter_el1_svc:
-  // allow enabling the FPU in non-secure mode
-  mrc p15, 0, r1, c1, c1, 2 // NSACR
-  orr r1, r1, #0x00000c00   // cp10 | cp11
-  mcr p15, 0, r1, c1, c1, 2
-  isb
-
-  // GICD_IGROUPR0..31 = group 1 (Non-secure) for every interrupt, at
-  // 0x03021080 (GICD_IGROUPR0 of interrupts.h). The GIC-400 implements the
-  // Security Extensions, and the framework is a Non-secure application: only
-  // this Secure write can move the interrupts out of the reset group 0, see
-  // the comment above and u-boot/arch/arm/lib/gic_64.S gic_init_secure_el3,
-  // which programs the same registers at EL3.
-  ldr r1, =0x03021080
-  mov r3, #0xffffffff
-  mov r4, #32               // the GIC-400 decodes 0x080-0x0bc
-1:
-  str r3, [r1], #4
-  subs r4, r4, #1
-  bne 1b
-  isb
-
-  // GICC_CTLR = EnableGrp0 (bit0) | EnableGrp1 (bit1), GICC_PMR = 0xff, at
-  // 0x03022000, GIC_BASE + 0x2000 of interrupts.h. The 0x80 bit of the PMR is
-  // what makes the application's own PMR write take effect (see above).
-  ldr r1, =0x03022000
-  mov r2, #3
-  str r2, [r1]              // GICC_CTLR
-  mov r2, #0xff
-  str r2, [r1, #4]          // GICC_PMR
-  isb
-
-  // SCR = NS (bit0, the framework is the Non-secure world) | RES1 (bit6);
-  // RW (bit10) stays 0, so the lower exception level runs AArch32, and
-  // HCE (bit8) / SCD (bit7) stay 0: no Hyp mode, SMC instructions not
-  // disabled - the configuration the framework is built for (the H3 has no
-  // EL3 at all).
-  mov r1, #0x41
-  mcr p15, 0, r1, c1, c1, 0 // SCR_EL3
-  isb
-
-  mov r1, #0x1d3 // SPSR: EL1h (mode SVC, M[4] set), IRQ and FIQ masked
-  // The SPSR the eret restores PSTATE from. In AArch32 the SPSR is a core
-  // register, not a CP15 one (DDI 0487 G8.2.128 "Accessing SPSR" lists only
-  // the MRS and MSR encodings), and in Monitor mode - AArch32 EL3 - the
-  // current-mode SPSR is SPSR_mon (DDI 0487 G8.2.133), which is what the
-  // plain MSR writes.
-  msr spsr_cxsf, r1
-  // The address the eret returns to: AArch32 EL3 has no ELR register - the
-  // only ELR of the AArch32 index is ELR_hyp (S3_2_C13_C0_1) - and "the
-  // register holding the preferred exception return address is: ELR_hyp in
-  // Hyp mode; LR, when executing in a mode other than Hyp, User, or System"
-  // (DDI 0487 G1.15.1.1, F5.1.52). The entry address therefore goes to
-  // R14_mon. This function never returns, so the link address of the bl from
-  // spl_main may be overwritten.
-  mov r14, r0 // entry -> R14_mon, the register the eret returns to
-  isb
-  eret
-  .ltorg        // the =0x03022000 literal of the GICC access above
-  .size spl_enter_el1_svc, . - spl_enter_el1_svc
+  .global spl_enter_el3
+  .type spl_enter_el3, %function
+spl_enter_el3:
+  bx r0                 // entry, ARM state, at AArch32 EL3
+  .size spl_enter_el3, . - spl_enter_el3
 
 // void spl_return_to_fel(void) - hand the board back to the BROM, the way out
 // of an SPL that sunxi-fel loaded over USB and that cannot find an SD card.
