@@ -337,9 +337,11 @@ void __attribute__((no_sanitize("all"))) install_ivt()
   // GICv2.1: the CPU interface system registers generate an Undefined
   // Instruction exception until ICC_SRE.SRE is set (boot.S does this, do it
   // again here so that install_ivt() is self-contained). The master switch
-  // ICC_SRE_EL3.{SRE,DFB,Enable} is programmed by aarch64_shim.S (primary
-  // core) and by _smp_trampoline_a64 (secondary cores); without the Enable
-  // bit there, the write below reads back as 0 and no interrupt will ever be
+  // ICC_SRE_EL3.{SRE,DFB,Enable} is programmed by whoever leaves EL3:
+  // aarch64_shim.S (primary core, U-Boot path), spl_enter_el1_svc() in
+  // h616_spl_head.S (primary core, SD-boot path) and _smp_trampoline_a32 in
+  // boot.S (secondary cores, entered in AArch32 EL3); without the Enable bit
+  // there, the write below reads back as 0 and no interrupt will ever be
   // delivered.
   uint32_t sre;
   asm volatile("mrc p15, 0, %0, c12, c12, 5" : "=r"(sre)); // ICC_SRE
@@ -351,7 +353,8 @@ void __attribute__((no_sanitize("all"))) install_ivt()
     // inaccessible and no interrupt will ever be delivered. Nothing can be
     // reported here: install_ivt() runs before uart_init(), and touching the
     // UART registers with its clock gate still closed is not safe on H616.
-    // aarch64_shim.S / _smp_trampoline_a64 have to set ICC_SRE_EL3.
+    // The EL3 code (aarch64_shim.S, spl_enter_el1_svc, _smp_trampoline_a32)
+    // has to set ICC_SRE_EL3.
   }
 
   volatile struct gicd_reg *gicd = (volatile struct gicd_reg *)GICD_BASE;

@@ -2,10 +2,12 @@
 //
 // H3: entered in Supervisor mode by the SPL, MMU and caches off.
 //
-// H616: entered in Supervisor mode (EL1) by the AArch64 -> AArch32 shim
-// (aarch64_shim.S) after U-Boot; the MMU, the caches, and the generic timer
-// are still running with U-Boot's AArch64 setup, so they have to be taken
-// down and rebuilt (see mmu_init()).
+// H616: entered in Supervisor mode (EL1) by the loader: either the SD-boot
+// SPL of this repository, which leaves AArch32 EL3 with an ERET
+// (h616_spl_head.S's spl_enter_el1_svc()), or the AArch64 -> AArch32 shim
+// (aarch64_shim.S) after U-Boot. In the U-Boot case the MMU, the caches and
+// the generic timer are still running with U-Boot's AArch64 setup, so they
+// have to be taken down and rebuilt (see mmu_init()).
 //
 // EARLY CONSOLE (AWBM_BOARD_EARLY_DEBUG in board.h, 1 by default): _reset and
 // start_secondary print progress markers on the console UART, so the boot can
@@ -256,6 +258,12 @@ h616_hexchars:
 	.asciz	"\r\n[sunxi-boot] secondary core "
 .Lmsg_secondary_tail:
 	.asciz	" (AArch32 EL1) -> _smp_startup_secondary\r\n"
+	// Marker of the secondary-core EL3 entry point at the end of this
+	// file. It is reached by ADR (no literal pool can be flushed inside
+	// that code), so it stays in .text, within +-4096 bytes of it.
+	.align	2
+.Lmsg_trampoline_a32:
+	.asciz	"\r\n[sunxi-boot] secondary core reset in AArch32 EL3, id "
 	.ltorg
 #endif	// AWBM_BOARD_EARLY_DEBUG
 #endif	// AWBM_PLATFORM_h616
@@ -324,8 +332,8 @@ _smp_secondary_sp: .word 0
 // the end).
 #ifdef AWBM_PLATFORM_h616
 // smp.c refers to this symbol: it is the AArch32 entry point that a released
-// core reaches - the ERET target of the AArch64 trampoline below (smp.c
-// releases the cores with C0_CTRL_REG0.AA64NAA32 = 1, i.e. in AArch64 EL3).
+// core reaches - the ERET target of the AArch32 EL3 entry code below (smp.c
+// releases the cores with C0_CTRL_REG0.AA64NAA32 = 0, i.e. in AArch32 EL3).
 .globl start_secondary
 #endif
 start_secondary:
@@ -354,7 +362,7 @@ start_secondary:
 	ISB
 
 	// GICv2.1 CPU interface system registers (see the primary-core entry
-	// above); ICC_SRE_EL3.{SRE,Enable} is set by the trampoline below.
+	// above); ICC_SRE_EL3.{SRE,Enable} is set by the EL3 entry code below.
 	MRC p15, 0, r0, c12, c12, 5    // ICC_SRE
 	ORR r0, r0, #3                 // SRE | DFB
 	MCR p15, 0, r0, c12, c12, 5
@@ -379,7 +387,7 @@ start_secondary:
 	// starts with them at 0. The memory behind them is shared between the
 	// cores - acceptable for a debug aid (two cores aborting at the same
 	// time would interleave their frames). Return to Supervisor mode
-	// (0x13), the mode the AArch64 trampoline entered this core in.
+	// (0x13), the mode the EL3 entry code below returns to (SPSR_EL3).
 	ldr r0, =_exc_abt_sp
 	cps #0x17
 	mov sp, r0
@@ -406,70 +414,94 @@ start_secondary:
 	.ltorg			// literal pool for this fragment of .text
 #endif
 
-// H616: AArch64 trampoline for released secondary cores.
+#ifdef AWBM_PLATFORM_h616
+// H616: entry point of a secondary core that smp.c has just released.
 //
-// The H616 boots in AArch64 (u-boot is 64-bit), so a core released via
-// C0_RST_CTRL (RVBAR) comes out of reset in AArch64 EL3. This trampoline
-// switches the core to AArch32 SVC mode (EL1) and jumps to the AArch32
-// secondary entry point (start_secondary above).
+// smp.c programs C0_CPUX_CFG RVBARADDRn_L (0x40 + n*8) and releases the
+// core from reset with C0_CTRL_REG0.AA64NAA32 = 0, which is both the reset
+// default (CTRL_REG0 resets to 0x80000000) and what the framework wants, so
+// the core comes out of reset in AArch32 (Monitor mode = EL3) and starts
+// executing here. Manual 3.2.5.2: bits[27:24] "AA64Naa32 ... 0: AArch32,
+// 1: AArch64, sampled only during reset of the processor"; ARM DDI0487M:
+// RMR_EL3.AA64 selects the boot state and "execution starts at the
+// IMPLEMENTATION DEFINED reset vector address of the specified Execution
+// state", and the AArch32 Reset pseudocode takes that vector for a core with
+// EL3 (MVBAR if MVBAR[0] is set, otherwise the SoC-provided vector) - here
+// the RVBARADDR register. u-boot's arch/arm/mach-sunxi/rmr_switch.S states
+// the same from practice: "All 64-bit capable Allwinner SoCs reset in
+// AArch32 (and continue to execute the Boot ROM in this state)".
 //
-// The AArch32 assembler cannot emit AArch64 instructions, so they are
-// hand-encoded from the ARMv8 encodings:
-// The address of this trampoline is written to the Cortex-A53
-// RVBARADDRn_L registers, which implement bits [31:5] only (ARM DDI 0464F
-// Cortex-A53 TRM, "Reset Vector Base Address Register": the reset vector is
-// 32-byte aligned). ".align 4" (16 bytes) is not enough - the value stored
-// in RVBAR would then be the trampoline address with bit 5 lost, i.e. the
-// core would start in the middle of the trampoline.
+// Being in AArch32 already, the EL3 -> EL1 hand-off is the plain AArch32 one
+// the SPL uses (h616_spl_head.S, spl_enter_el1_svc), so no AArch64
+// instruction is needed anywhere in this file. An AArch64 entry point is
+// what an AArch64 EL3 firmware asks for by setting AA64NAA32 = 1 (Trusted
+// Firmware-A's PSCI CPU_ON does exactly that) - a software choice, not a
+// property of the H616.
+//
+// The address of this entry is written to RVBARADDRn_L, which implements
+// bits [31:5] only (ARM DDI 0464F Cortex-A53 TRM, "Reset Vector Base Address
+// Register": the reset vector is 32-byte aligned). ".align 4" (16 bytes) is
+// not enough - the value in RVBAR would then be this address with bit 5
+// lost, i.e. the core would start in the middle of the entry code.
 	.align 5
-	.globl _smp_trampoline_a64
-_smp_trampoline_a64:
-	// ICC_SRE_EL3 (S3_6_C12_C12_5): SRE (bit 0) = 1 -> the GICv2 CPU
-	// interface system registers are enabled, DFB (bit 1) = 1 -> no FIQ
-	// bypass, Enable (bit 4) = 1 -> the SRE fields of the lower exception
-	// levels (ICC_SRE_EL2 / ICC_SRE_EL1) are accessible and effective.
-	// Without this every "mrc/mcr p15, 0, ..., c12, c12, n" (ICC_IAR1,
-	// ICC_EOIR1, ICC_PMR, ICC_IGRPEN1) of the AArch32 side would be an
-	// Undefined Instruction exception.
-	.word 0xd2800260	// movz x0, #0x13	(SRE | DFB | Enable)
-	.word 0xd51ecca0	// msr icc_sre_el3, x0
-	.word 0xd5033fdf	// isb
-	// SCR_EL3 (DDI0487 D24.2.168): NS (bit 0) = 1, RES1 (bit 6) = 1,
-	// RW (bit 10) = 0 -> AArch32 at EL1, HCE (bit 8) = 0 -> no AArch32
-	// HYP mode, SMD (bit 7) = 0 -> AArch32 exception return allowed.
-	.word 0xd2800820	// movz x0, #0x41
-	// MSR (register) encoding (C6.2.289): 1101010100 L(0) 1 o0(1) op1 CRn CRm op2 Rt
-	// SCR_EL3  = S3_6_C1_C1_0, SPSR_EL3 = S3_6_C4_C0_0, ELR_EL3 = S3_6_C4_C0_1
-	.word 0xd51e1100	// msr scr_el3, x0
-	.word 0xd2803a61	// movz x1, #0x1d3	// SPSR: AArch32 SVC, A/I/F masked
-	.word 0xd51e4001	// msr spsr_el3, x1
-	// ERET target: ADR (PC-relative), *not* MOVZ/MOVK with
-	// (start_secondary >> 16).
-	//
-	// The MOVZ/MOVK encoding was broken: an expression that shifts a
-	// symbol cannot be expressed as a link-time relocation (which can
-	// only compute "S + A"), so the assembler resolves it by substituting
-	// the offset of the symbol *within its section* - the only
-	// symbol-dependent quantity a shift can be applied to at assembly
-	// time. MOVZ/MOVK therefore loaded the section-relative offset of
-	// start_secondary (a few KB), not its link address 0x49000000 +
-	// offset, and every released secondary core took an exception at the
-	// AArch64 EL3 vector table right after the ERET.
-	//
-	// ADR's immediate is the pure same-section difference
-	// "target - address_of_the_ADR", which the assembler evaluates
-	// exactly. Encoding (DDI0487 C6.2.7 ADR, sf = 0, op = 0):
-	//   0 1 0 1 0 0 0 immlo(2) 1 0 0 0 0 0 immhi(19) Rd(5)
-	//   = 0x10000000 | ((imm & 3) << 29) | (((imm >> 2) & 0x7ffff) << 5) | Rd
-	// range +-1 MB. start_secondary lies a few hundred bytes *before*
-	// this trampoline, so the offset is negative; taking the two's
-	// complement fields as shown handles that. Both the label and this
-	// instruction are 4-byte aligned, so immlo is always 0.
-	.set sc_off, start_secondary - .
-	.word 0x10000000 | ((sc_off & 3) << 29) | (((sc_off >> 2) & 0x7ffff) << 5) | 0
-	.word 0xd51e4020	// msr elr_el3, x0
-	.word 0xd5033fdf	// isb
-	.word 0xd69f03e0	// eret
+	.globl _smp_trampoline_a32
+_smp_trampoline_a32:
+	// No stack: a core that has just come out of reset has SP = 0, so
+	// nothing here may push, and the console printers below are stack-
+	// free leaf routines with bounded waits.
+#if defined(AWBM_PLATFORM_h616) && AWBM_BOARD_EARLY_DEBUG
+	// Marker, printed at EL3 right after the reset: this is the
+	// assumption the release sequence in smp.c makes, and on hardware it
+	// separates "core never released" from "released, reached EL3, then
+	// took an exception". ADR, not the h616_msg macro's
+	// "ldr r0, =label": the literal pool of such a load cannot be
+	// flushed inside the executable code below (12), and ADR's +-4096
+	// byte range reaches the string block above.
+	adr	r0, .Lmsg_trampoline_a32
+	bl	h616_early_puts
+	mrc	p15, 0, r0, c0, c0, 5	// MPIDR
+	and	r0, r0, #3		// core ID
+	bl	h616_early_puthex
+#endif
+	// ICC_SRE_EL3 (S3_6_C12_C12_5) = SRE (bit 0) | DFB (bit 1) | Enable
+	// (bit 4) = 0x13. SRE enables the AArch32 view of the GICv2 CPU
+	// interface system registers, Enable makes the SRE fields of the
+	// lower exception levels (ICC_SRE_EL2 / ICC_SRE_EL1) accessible and
+	// effective. Without them every "mrc/mcr p15, 0, ..., c12, c12, n"
+	// (ICC_IAR1, ICC_EOIR1, ICC_PMR, ICC_IGRPEN1) of the AArch32 side is
+	// an Undefined Instruction exception.
+	mov	r0, #0x13
+	mcr	p15, 6, r0, c12, c12, 5
+	isb
+	// SCR_EL3 (S3_0_C1_C1_0) = NS (bit 0, the framework is the Non-secure
+	// world) | RES1 (bit 6); RW (bit 10) = 0 -> AArch32 at EL1, HCE (bit
+	// 8) = 0 -> no AArch32 HYP mode, SMD (bit 7) = 0 -> an ERET to
+	// AArch32 is allowed.
+	mov	r0, #0x41
+	mcr	p15, 0, r0, c1, c1, 0
+	// SPSR_EL3 (S3_6_C4_C2_0) = 0x1d3: return to AArch32 (M[4]) at EL1h
+	// Supervisor mode (0x13) with IRQ and FIQ masked - the state _reset
+	// starts in.
+	mov	r0, #0x1d3
+	mcr	p15, 6, r0, c4, c2, 0
+	// ELR_EL3 (S3_6_C13_C0_1) = the AArch32 secondary entry point. A
+	// PC-relative LDR of the word below, so no shift of a symbol is
+	// involved: that is the relocation a ".word (label >> 16)" of the
+	// AArch64 form could not express, which made it resolve to a section
+	// offset (12).
+	ldr	r0, .Lsmp_sec_entry
+	mcr	p15, 6, r0, c13, c0, 1
+	// start_secondary expects the core ID in r0 (the AArch32 argument
+	// register), so MPIDR[1:0] is read again here (the marker above
+	// clobbered r0).
+	mrc	p15, 0, r0, c0, c0, 5	// MPIDR
+	and	r0, r0, #3
+	isb				// let the EL3 register writes take effect
+	eret
+	.align 2
+.Lsmp_sec_entry:
+	.word	start_secondary
+#endif	// AWBM_PLATFORM_h616
 
 .globl smp_get_core_id
 smp_get_core_id:

@@ -12,12 +12,27 @@
 
 #ifdef AWBM_PLATFORM_h616
 
-// H616: cluster 0 configuration module (C0_CPUX_CFG, 0x09010000).
-// Cores are started by setting their reset vector base address (RVBAR) and
-// de-asserting the per-core reset bit in C0_RST_CTRL. Since the H616 boots
-// in AArch64 (u-boot is 64-bit), a released core comes out of reset in
-// AArch64 EL3, so RVBAR points to a tiny AArch64 trampoline that switches
-// the core to AArch32 SVC mode and jumps to the AArch32 secondary entry.
+// H616: cluster 0 configuration module (C0_CPUX_CFG, 0x09010000, manual
+// 3.2.5). A core is started by programming the Execution state it is
+// released into (C0_CTRL_REG0.AA64NAA32) and its reset vector base address
+// (RVBARADDRn), and by de-asserting its reset bit in C0_RST_CTRL
+// afterwards: all of them are sampled only during the reset of the
+// processor. The framework releases its cores in AArch32 (AA64NAA32 = 0),
+// because the application is AArch32; the AArch64 release (AA64NAA32 = 1)
+// is what an AArch64 EL3 firmware asks for (u-boot/trusted-firmware-a's
+// plat/allwinner/common/sunxi_cpu_ops.c sets that bit in its PSCI CPU_ON).
+// That bit is a software choice, not a hardware requirement: u-boot's
+// arch/arm/mach-sunxi/rmr_switch.S records that "All 64-bit capable
+// Allwinner SoCs reset in AArch32 (and continue to execute the Boot ROM in
+// this state)", and the reset default of CTRL_REG0 (0x80000000) has
+// AA64NAA32 clear.
+//
+// The offsets match TF-A's plat/allwinner/common/sunxi_cpucfg_ncat.h
+// (CPUCFG +0x10 CLS_CTRL_REG0 with AA64nAA32_OFFSET 24, RVBAR_LO/H
+// +0x40/+0x44). TF-A also knows a variant for H616 silicon rev 2, whose
+// release registers live in CPU_SUBSYS_CFG 0x08100000 (control +0x20, bit0
+// = start in AArch64, RVBAR +0x40/+0x44): a board with that silicon needs
+// those offsets.
 
 #define C0_CPUX_BASE     0x09010000
 #define C0_RST_CTRL      MEM(C0_CPUX_BASE + 0x00)  // bits 3:0 = core reset (1 = de-assert)
@@ -25,8 +40,8 @@
 #define RVBARADDR_L(n)   MEM(C0_CPUX_BASE + 0x40 + (n) * 8)
 #define RVBARADDR_H(n)   MEM(C0_CPUX_BASE + 0x44 + (n) * 8)
 
-extern uint32_t _smp_trampoline_a64; // boot.S, AArch64 code
-extern void start_secondary(void);   // boot.S, AArch32 secondary entry
+extern uint32_t _smp_trampoline_a32; // boot.S, entered in AArch32 EL3
+extern void start_secondary(void);   // boot.S, AArch32 secondary entry (EL1)
 
 #else
 
@@ -70,27 +85,36 @@ void smp_start_secondary_core(int cpuid, secondary_task_t task, void *stack, uin
                                 // include the SP for some reason, so it's pretty useless
       "smc #0\n" : : "r"(cpuid), "r"(0x00000014) : "r0", "r1", "r2", "r3");
 #elif defined(AWBM_PLATFORM_h616)
-  // Reset vector and AA64NAA32 are sampled *while the core is in reset*, so
-  // the core is put in reset first, the registers are programmed, and the
-  // reset is released afterwards. (H616 manual 3.2.5.1 / 3.2.5.2, the
-  // C0_CPUX_CFG module at 0x09010000: C0_RST_CTRL bits[3:0] CORE_RESET,
-  // 0 = assert, 1 = de-assert; C0_CTRL_REG0 bits[27:24] AA64NAA32
-  // "sampled only during reset of the processor", 0 = AArch32,
-  // 1 = AArch64.)
+  // The reset vector and AA64NAA32 are sampled *while the core is in reset*,
+  // so the core is put in reset first, the registers are programmed, and the
+  // reset is released afterwards (manual 3.2.5.1 / 3.2.5.2: C0_RST_CTRL
+  // bits[3:0] CORE_RESET, 0 = assert, 1 = de-assert; C0_CTRL_REG0 bits[27:24]
+  // AA64NAA32, "sampled only during reset of the processor", 0 = AArch32,
+  // 1 = AArch64; RVBARADDRn_L/H at 0x40 + n*8 is the reset vector of both
+  // states - the manual documents no separate AArch32 vector register, and
+  // u-boot programs this very register before triggering the reset with
+  // RMR_EL3.RR (arch/arm/mach-sunxi/rmr_switch.S)).
   //
-  // AA64NAA32 = 1 is what the framework needs: the H616 runs a 64-bit
-  // U-Boot, the core then comes out of reset in AArch64 EL3 at RVBARADDRn,
-  // and _smp_trampoline_a64 (boot.S) switches it to AArch32 SVC mode (EL1),
-  // enables ICC_SRE_EL3 (the GICv2 CP15 CPU interface of the lower ELs) and
-  // jumps to start_secondary. With AA64NAA32 = 0 the core would come out in
-  // AArch32 Monitor mode (EL3) at the AArch32 reset vector and the
-  // AArch32/EL1 assumptions of start_secondary() (SVC mode, EL1 view of the
-  // GIC system registers) would not hold.
+  // AA64NAA32 = 0: the core comes out of reset in AArch32 Monitor mode
+  // (EL3) at RVBARADDRn, where _smp_trampoline_a32 (boot.S) performs the
+  // EL3 -> AArch32 EL1 (SVC) hand-off, the same sequence the SD-boot SPL
+  // uses (h616_spl_head.S, spl_enter_el1_svc), and jumps to
+  // start_secondary. The bit is *cleared* rather than left alone: it is the
+  // reset default of CTRL_REG0 (0x80000000), but a first stage that had
+  // already released this core in AArch64 (an AArch64 SPL, an EL3 firmware's
+  // CPU_ON) would have set it - and it is sampled only now, at this release.
+  //
+  // AA64NAA32 = 1 would need 64-bit entry code: ARM DDI0487M's RMR_EL3.AA64
+  // (the architectural view of this bit) says the PE starts at the
+  // "IMPLEMENTATION DEFINED reset vector address of the specified Execution
+  // state", and the AArch32 Reset pseudocode takes that same vector when the
+  // core boots in AArch32 with EL3 implemented, so one RVBARADDRn serves
+  // both states.
   C0_RST_CTRL &= ~BIT(cpuid);   // assert core reset
   udelay(10);
-  C0_CTRL_REG0 |= BIT(24 + cpuid);
+  C0_CTRL_REG0 &= ~BIT(24 + cpuid);   // release the core into AArch32 (EL3)
   RVBARADDR_H(cpuid) = 0;       // app runs at 0x49000000, bits [39:32] = 0
-  RVBARADDR_L(cpuid) = (uint32_t)&_smp_trampoline_a64;
+  RVBARADDR_L(cpuid) = (uint32_t)&_smp_trampoline_a32;
   asm volatile("dsb");
   udelay(10);
   C0_RST_CTRL |= BIT(cpuid);    // de-assert core reset
