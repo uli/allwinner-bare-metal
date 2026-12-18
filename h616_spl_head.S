@@ -204,12 +204,15 @@ spl_exc_park:
 // through their AArch32 encodings and puts the entry address into R14
 // (R14_mon), which is what an ERET taken in Monitor mode returns to.
 //
-// No GIC programming happens on the way out of EL3, and none is needed: the
-// H616 interrupt controller is a GIC-400, i.e. a GICv2 implementation whose
-// Distributor (0x03021000) and CPU interface (0x03022000) are plain MMIO,
-// which is what the application drives (interrupts.c, install_ivt()). The
-// core's CP15 "ICC_*" system registers belong to a GICv3/GICv4 CPU interface,
-// which a GIC-400 board disables (GICCDISABLE), so they must not be touched.
+// The core's CP15 "ICC_*" system registers belong to a GICv3/GICv4 CPU
+// interface, which a GIC-400 board disables (GICCDISABLE), so they must not be
+// touched. The GIC-400's memory-mapped CPU interface of *this* core has to be
+// primed here, at the last Secure access, because GICC_PMR resets to 0 (DDI
+// 0471B "CPU interface register overview") and IHI0048B 4.4.2 MaskRegWrite()
+// ignores a Non-secure write to it while bit 7 is 0 - and IHI0048B 3.3.2: "A
+// value of zero, the register reset value, masks all interrupts from being
+// signaled to the associated processor". Without that Secure write the
+// application at Non-secure EL1 never receives an interrupt.
 // ---------------------------------------------------------------------------
   .align 2
   .global spl_enter_el1_svc
@@ -219,6 +222,16 @@ spl_enter_el1_svc:
   mrc p15, 0, r1, c1, c1, 2 // NSACR
   orr r1, r1, #0x00000c00   // cp10 | cp11
   mcr p15, 0, r1, c1, c1, 2
+  isb
+
+  // GICC_CTLR = EnableGrp0 (bit0) | EnableGrp1 (bit1), GICC_PMR = 0xff, at
+  // 0x03022000, GIC_BASE + 0x2000 of interrupts.h. The 0x80 bit of the PMR is
+  // what makes the application's own PMR write take effect (see above).
+  ldr r1, =0x03022000
+  mov r2, #3
+  str r2, [r1]              // GICC_CTLR
+  mov r2, #0xff
+  str r2, [r1, #4]          // GICC_PMR
   isb
 
   // SCR = NS (bit0, the framework is the Non-secure world) | RES1 (bit6);
@@ -247,6 +260,7 @@ spl_enter_el1_svc:
   mov r14, r0 // entry -> R14_mon, the register the eret returns to
   isb
   eret
+  .ltorg        // the =0x03022000 literal of the GICC access above
   .size spl_enter_el1_svc, . - spl_enter_el1_svc
 
 #endif // AWBM_PLATFORM_h616

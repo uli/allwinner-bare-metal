@@ -197,20 +197,18 @@ static void h616_display_clocks_init(void)
 }
 
 // TCON TOP (0x06510000) sits between the DE33 mixer and the TCONs; see the
-// comment at the TCON_TOP_* macros in display.h. It has to be configured
-// before the TCON is started:
-//   - PORT_SEL selects the TCON that mixer 0 drives; on the H6 family the
-//     TCON indices are 0/1 = TCON_LCD0/1 and 2/3 = TCON_TV0/1, so the
-//     H616's TCON_TV0 (0x06515000) is index 2.
-//   - GATE_SRC bit 20 is the clock gate of the TCON_TV0 path; the TCON's
-//     channel 1 has no clock until it is set.
-//   - GATE_SRC bits 29:28 select the TCON that drives the HDMI input, which
-//     is the field "index - 1" of the TCON, i.e. 1 for TCON_TV0. With the
-//     reset value 0 the transmitter is fed from the dead TCON_TV1.
+// comment at the TCON_TOP_* macros in display.h. The reference kernel clears
+// both registers first, then sets only the fields it needs; the reset values
+// are reportedly non-zero on H6, which is why the raw write is done here too.
+// PORT_SEL routes mixer 0 to TCON_TV0 (index 2), GATE_SRC opens that path's
+// clock gate and feeds the HDMI transmitter from TCON_TV0.
 static void h616_tcon_top_init(void)
 {
-  TCON_TOP_PORT_SEL = TCON_TOP_PORT_DE0_TV0;
-  TCON_TOP_GATE_SRC = TCON_TOP_TCON_TV0_GATE | TCON_TOP_HDMI_SRC(TCON_TOP_HDMI_SRC_TV0);
+  TCON_TOP_PORT_SEL = 0;
+  TCON_TOP_GATE_SRC = 0;
+  TCON_TOP_PORT_SEL = TCON_TOP_PORT_DE0_TV0 & TCON_TOP_PORT_DE0_MSK;
+  TCON_TOP_GATE_SRC = TCON_TOP_TCON_TV0_GATE
+                    | TCON_TOP_HDMI_SRC(TCON_TOP_HDMI_SRC_TV0);
 }
 
 // Return the FACTOR_M field (bits 3:0) that divides PLL_VIDEO0(1X) by
@@ -265,19 +263,27 @@ static void h616_tcon_tv_init(void)
   LCD0_TCON1_SRC_CTL = 0;         // data source: the DE
   // TV_EN (bit 31) + START_DELAY = 30.
   LCD0_TCON1_CTL     = BIT(31) | (30 << 4);
-  LCD0_TCON1_BASIC0  = DE_SIZE(x, y);
-  LCD0_TCON1_BASIC1  = DE_SIZE(x, y);
-  LCD0_TCON1_BASIC2  = DE_SIZE(x, y);
+  // BASIC0/1/2: source / upscale / output size, X in bits 27:16 (TCON_SIZE,
+  // not the DE's DE_SIZE). A swapped pair desynchronises the DE33 and the
+  // TCON, whose TX FIFO then runs dry.
+  LCD0_TCON1_BASIC0  = TCON_SIZE(x, y);
+  LCD0_TCON1_BASIC1  = TCON_SIZE(x, y);
+  LCD0_TCON1_BASIC2  = TCON_SIZE(x, y);
+  // HT/HBP, VT (doubled)/VBP, HSPW/VSPW, all "field + 1" (manual 7.1.6.11..13).
   LCD0_TCON1_BASIC3  = ((htotal - 1) << 16) | (hsync + hbp - 1);
   LCD0_TCON1_BASIC4  = ((2 * vtotal) << 16) | (vsync + vbp - 1);
   LCD0_TCON1_BASIC5  = ((hsync - 1) << 16) | (vsync - 1);
 
-  // Bits 25/24 invert HSYNC/VSYNC: a bit is set for a mode that asks for an
-  // *active low* sync, so 1080p60 (negative syncs) sets both. The HDMI frame
-  // composer is then told that the syncs arrive active high (h616_hdmi_init()
-  // writes 0x78): the two polarity settings form one pair, change them together.
-  LCD0_TCON1_IO_POL = ((default_timing.flags & DISPLAY_FLAGS_HSYNC_LOW) ? LCD0_IO_POL_HSYNC_POS : 0)
-                    | ((default_timing.flags & DISPLAY_FLAGS_VSYNC_LOW) ? LCD0_IO_POL_VSYNC_POS : 0);
+  // IO_POL (manual 7.1.6.5; linux's names for bits 25/24 are HSYNC_POSITIVE /
+  // VSYNC_POSITIVE) inverts the TCON's active-low syncs. The TCON -> HDMI-TX
+  // link runs active-high syncs, and the frame composer is told the same in
+  // h616_hdmi_init(); that pair is the 0x06515000 trace's 0x03000000 together
+  // with FC INVIDCONF 0x78. The mode's HSYNC_LOW/VSYNC_LOW flags describe the
+  // TMDS link the sink sees, which the transmitter regenerates from its own
+  // fc_in* timings, so they must not reach this register: with a half-inverted
+  // pair the transmitter samples the pixel stream in the blanking interval
+  // (TV_FIFO_UNDERFLOW) and puts the control codes in the wrong intervals.
+  LCD0_TCON1_IO_POL = LCD0_IO_POL_HSYNC_POS | LCD0_IO_POL_VSYNC_POS;
   // Output enable for the pads (0 = not tri-stated).
   LCD0_TCON1_IO_TRI = 0;
   udelay(10);
@@ -390,6 +396,14 @@ static int h616_hdmi_init(void)
   HDMI_BGR_REG       = 0x30001;
   udelay(50);
 
+  // The HDCP block sits inside the video path of the transmitter and has its
+  // own gates and reset (CCU 0xc40 / 0xc4c, manual 3.3.5.116 / 3.3.5.117):
+  // clock it from PLL_PERI0(1X) / 1 and de-assert its reset, as the hdmi node
+  // of sun50i-h616.dtsi does for CLK_HDCP / CLK_BUS_HDCP / RST_BUS_HDCP.
+  HDMI_HDCP_CLK_REG  = BIT(31);
+  HDMI_HDCP_BGR_REG  = BIT(16) | BIT(0);
+  udelay(10);
+
   // Take the PHY out of power-down (the "REXT" calibration resistors): linux
   // sun50i_hdmi_phy_init_h6() writes REXT_EN (bit 31) and 3 << 22.
   MEM(HDMI_PHY_BASE + 4) = 0x80000000;
@@ -397,17 +411,18 @@ static int h616_hdmi_init(void)
   udelay(2000);
 
   // HDMI frame composer timing, derived from default_timing (dw_hdmi.c
-  // hdmi_av_composer(), "step B.1", which runs before the PHY). Its polarity
-  // bits describe the signals as the HDMI controller *receives* them: the
-  // TCON inverts active-low syncs (see h616_tcon_tv_init()), so a mode with
-  // negative syncs arrives active high here.
+  // hdmi_av_composer(), "step B.1", which runs before the PHY).
+  // The VS/HS/DE polarity bits describe the signals as the controller receives
+  // them from the TCON, which drives them active high (h616_tcon_tv_init()).
+  // The two registers are one pair: the composer's internal h/v counters track
+  // the edges it is told about, so an inverted bit makes it request pixels
+  // during blanking (TV_FIFO_UNDERFLOW) and sends the sink control codes in the
+  // wrong intervals. 0x78 is what the H616 trace of the working stack ends at.
   uint8_t invidconf = HDMI_FC_INVIDCONF_DVI_MODEZ_HDMI_MODE
                     | HDMI_FC_INVIDCONF_IN_I_P_PROGRESSIVE
-                    | HDMI_FC_INVIDCONF_DE_IN_POLARITY_ACTIVE_HIGH;
-  if (!(default_timing.flags & DISPLAY_FLAGS_VSYNC_HIGH))
-    invidconf |= HDMI_FC_INVIDCONF_VSYNC_IN_POLARITY_ACTIVE_HIGH;
-  if (!(default_timing.flags & DISPLAY_FLAGS_HSYNC_HIGH))
-    invidconf |= HDMI_FC_INVIDCONF_HSYNC_IN_POLARITY_ACTIVE_HIGH;
+                    | HDMI_FC_INVIDCONF_DE_IN_POLARITY_ACTIVE_HIGH
+                    | HDMI_FC_INVIDCONF_VSYNC_IN_POLARITY_ACTIVE_HIGH
+                    | HDMI_FC_INVIDCONF_HSYNC_IN_POLARITY_ACTIVE_HIGH;
 
   HDMI_FC_INVIDCONF   = invidconf;
   HDMI_FC_INHACTV0    = x & 0xff;
@@ -436,8 +451,17 @@ static int h616_hdmi_init(void)
   HDMI_FC_CH1PREAM    = 0x16;
   HDMI_FC_CH2PREAM    = 0x21;
   HDMI_MC_FLOWCTRL    = HDMI_MC_FLOWCTRL_FEED_THROUGH_OFF_CSC_BYPASS;
-  HDMI_MC_CLKDIS      = 0;  // no domain may stay gated: the TMDS clock must
-                            // not be stopped for the link to work
+  // dw_hdmi.c keeps a shadow of this register at 0x7f (all domains gated)
+  // and dw_hdmi_enable_video_path() releases only the pixel, TMDS and - for
+  // the audio that audio_hdmi_init() sets up right after display_init() -
+  // AUD domains. Bit 6 is the documented HDCP bypass (databook 6.12.1: "When
+  // active (1b), simultaneously bypasses HDCP"), the CSC is bypassed by
+  // mc_flowctrl above, CEC is unused and the pixel repetition block is not in
+  // the path, so those four clocks stay gated.
+  HDMI_MC_CLKDIS      = HDMI_MC_CLKDIS_HDCPCLK_DISABLE
+                      | HDMI_MC_CLKDIS_CECCLK_DISABLE
+                      | HDMI_MC_CLKDIS_CSCCLK_DISABLE
+                      | HDMI_MC_CLKDIS_PREPCLK_DISABLE;
 
   // The PHY words h616_hdmi_phy_setup() writes are only valid for the TMDS
   // character rate of the board's default mode (148.5 MHz covers 720p120 and
@@ -457,6 +481,24 @@ static int h616_hdmi_init(void)
   if (!h616_hdmi_phy_setup() && !h616_hdmi_phy_setup())
     printf("warning: HDMI PHY did not lock, PHY_STAT0 0x%x\n",
            (unsigned)HDMI_PHY_STAT0);
+
+  // Reset values that kill the picture with a locked link, fixed as
+  // dw_hdmi.c hdmi_tx_hdcp_config() does: A_HDCPCFG1 bit1 = 0 encrypts the
+  // stream with no HDCP handshake, A_VIDPOLCFG bit4 = 0 inverts the TCON's
+  // active-high DE. A_HDCPCFG1 bit0 is an active-low, self-clearing HDCP
+  // reset and stays set; ph2upshftenc (bit2) stays 0, the value dw_hdmi.c
+  // leaves on this SoC.
+  HDMI_A_HDCPCFG0  = HDMI_A_HDCPCFG0_BYPENCRYPTION_ENABLE
+                   | HDMI_A_HDCPCFG0_RXDETECT_DISABLE;
+  HDMI_A_HDCPCFG1  = HDMI_A_HDCPCFG1_ENCRYPTIONDISABLE_DISABLE
+                   | HDMI_A_HDCPCFG1_SWRESET_MASK;
+  HDMI_A_VIDPOLCFG = HDMI_A_VIDPOLCFG_DATAENPOL_ACTIVE_HIGH;
+
+  // dw_hdmi_clear_overflow(): a one-cycle TMDS software reset and a fresh
+  // write of an FC timing register, the workaround whose comment names
+  // "Allwinner SoCs (v1.32a)"; mc_swrstzreq bit1 requires that FC write.
+  HDMI_MC_SWRSTZ    = (uint8_t)~HDMI_MC_SWRSTZ_TMDSSWRST_REQ;
+  HDMI_FC_INVIDCONF = invidconf;
 
   udelay(1000);
 
@@ -514,41 +556,38 @@ static void h616_de33_mixer_init(void)
   DE33_BLD_PREMUL = 0;   // no premultiplied source
   DE33_BLD_OUTCTL = 0;   // progressive (bit 1 = interlaced)
 
-  // 5) Layer of channel 0, geometry 1:1 (the DE33 vi_scaler is not
-  // implemented, display_set_mode() enforces fb size == mode size). ATTR:
-  // enable, XRGB8888 (format 4), RGB mode; the alpha fields stay at "per
-  // pixel", and the FCC unit is set fully opaque, as the DE33 takes its
-  // global alpha from there.
+  // 5) Layer of channel 0 (the VI channel), geometry 1:1: the DE33 vi_scaler
+  // is not implemented here and display_set_mode() enforces fb size == mode
+  // size. A 1:1 RGB layer bypasses the scaler, and the VI channel's global
+  // alpha lives in the FCC unit, not in the ATTR alpha field.
   DE33_FCC_GLOBAL_ALPHA = DE33_FCC_SET_GLOBAL_ALPHA(0xff);
   DE33_CSC_CTRL(0)      = 0;   // no color space conversion, the fb is RGB
 
-  DE33_LAYER_ATTR(0)    = DE33_LAYER_ATTR_FMT(DE33_LAYER_FMT_XRGB8888)
-                        | DE33_LAYER_ATTR_RGB;
-  DE33_LAYER_SIZE(0)    = DE_SIZE(dsp.x, dsp.y);   // source size
-  DE33_LAYER_OVL_SIZE(0) = DE_SIZE(dsp.x, dsp.y);  // "overlay" size, same
-  DE33_LAYER_COOR(0)    = 0;                       // no source offset
-  DE33_LAYER_PITCH0(0)  = dsp.fb_width * 4;        // bytes per line
-  DE33_LAYER_L0ADDR(0)  = (uint32_t)(framebuffer1 + dsp.fb_width * dsp.ovy + dsp.ovx);
+  DE33_LAYER_ATTR(0)     = DE33_LAYER_ATTR_FMT(DE33_LAYER_FMT_XRGB8888)
+                         | DE33_LAYER_ATTR_RGB;
+  DE33_LAYER_SIZE(0)     = DE_SIZE(dsp.x, dsp.y);   // source size
+  DE33_LAYER_OVL_SIZE(0) = DE_SIZE(dsp.x, dsp.y);   // "overlay" size, same
+  DE33_LAYER_COOR(0)     = 0;                        // no source offset
+  DE33_LAYER_PITCH0(0)   = dsp.fb_width * 4;         // bytes per line
+  DE33_LAYER_L0ADDR(0)   = (uint32_t)(framebuffer1 + dsp.fb_width * dsp.ovy + dsp.ovx);
+  DE33_LAYER_HDS_Y(0)    = 0;   // no coarse scaling
+  DE33_LAYER_HDS_UV(0)   = 0;
+  DE33_LAYER_VDS_Y(0)    = 0;
+  DE33_LAYER_VDS_UV(0)   = 0;
+  DE33_VS_CTRL(0)        = 0;   // vi_scaler disabled
 
-  // 6) Channel 0 (Allwinner DE3.0/3.3 spec): PIPELINE_MODE bits 2:0 = 0 is the
-  // plain "layer -> blender" path (no scaler), and HOSIZE/VOSIZE are "output
-  // size / size" pairs, equal here because the channel is not scaled.
-  DE33_CH_SIZE(0)     = DE_SIZE(dsp.x, dsp.y);
-  DE33_CH_COOR(0)     = 0;
-  DE33_CH_HOSIZE(0)   = DE_SIZE(dsp.x, dsp.x);
-  DE33_CH_VOSIZE(0)   = DE_SIZE(dsp.y, dsp.y);
-
-  // 7) Blender geometry: COORD is the destination position, INSIZE the size
+  // 6) Blender geometry: COORD is the destination position, INSIZE the size
   // the pipeline delivers, OUTSIZE the mixer output size.
   DE33_BLD_COORD(0)  = 0;
   DE33_BLD_INSIZE(0) = DE_SIZE(DISPLAY_PHYS_RES_X, DISPLAY_PHYS_RES_Y);
   DE33_BLD_OUTSIZE   = DE_SIZE(DISPLAY_PHYS_RES_X, DISPLAY_PHYS_RES_Y);
 
-  // 8) Route channel 0 to pipeline 0, enable layer, pipeline and channel.
+  // 7) Route channel 0 to pipeline 0 and enable layer and pipeline. Nothing
+  // else switches a DE33 channel on, and no channel register is written:
+  // linux's DE33 driver leaves PIPELINE_MODE at its reset value.
   DE33_BLD_ROUTE = (DE33_BLD_ROUTE & ~DE33_BLD_ROUTE_MSK(0))
                  | (0 << DE33_BLD_ROUTE_SHIFT(0));
   DE33_LAYER_ATTR(0) |= DE33_LAYER_ATTR_EN;
-  DE33_CH_PIPELINE_MODE(0) = DE33_CH_ENABLE;
   DE33_BLD_PIPE_CTL |= DE33_BLD_PIPE_CTL_EN(0);
 
   // 9) Latch all double-buffered registers of the mixer (the global double
@@ -686,6 +725,34 @@ void display_set_mode(int x, int y, int ovx, int ovy)
   if (display_is_digital) {
 #ifdef AWBM_PLATFORM_h616
     h616_de33_mixer_init();
+    // The console is the only remote view of the pipeline, and a black
+    // connector gives no feedback at all: the scan line has to advance (TCON
+    // pixel clock alive), a set FIFO bit means the DE does not feed the TCON.
+    {
+      unsigned line1 = (unsigned)(LCD0_DEBUG_REG & LCD0_DEBUG_CURRENT_LINE);
+      udelay(20000);
+      unsigned line2 = (unsigned)(LCD0_DEBUG_REG & LCD0_DEBUG_CURRENT_LINE);
+      printf("Display status: TCON line %u -> %u, GINT0 0x%x, FIFO underflow %d\n",
+             line1, line2, (unsigned)LCD0_GINT0,
+             (int)((LCD0_DEBUG_REG & LCD0_DEBUG_FIFO_UNDERFLOW) != 0));
+      printf("Display status: mixer0 STS 0x%lx, PHY STAT0 0x%x, MC LOCKONCLOCK 0x%x\n",
+             (unsigned long)DE_MIXER0_GLB_STS, (unsigned)HDMI_PHY_STAT0,
+             (unsigned)HDMI_MC_LOCKONCLOCK);
+      // The polarity pair (TCON IO_POL / FC INVIDCONF) and the clock dividers
+      // are what produced "FIFO underflow 1" with a black connector.
+      printf("Display pair: TCON IO_POL 0x%x CTL 0x%x GCTL 0x%x SRC_CTL 0x%x, "
+             "FC INVIDCONF 0x%x A_VIDPOLCFG 0x%x, TCON0_CLK 0x%x HDMI0_CLK 0x%x\n",
+             (unsigned)LCD0_TCON1_IO_POL, (unsigned)LCD0_TCON1_CTL,
+             (unsigned)LCD0_GCTL, (unsigned)LCD0_TCON1_SRC_CTL,
+             (unsigned)HDMI_FC_INVIDCONF, (unsigned)HDMI_A_VIDPOLCFG,
+             (unsigned)TCON_TV0_CLK_REG, (unsigned)HDMI0_CLK_REG);
+      printf("Display path: TCON_TOP sel 0x%x gate 0x%x, bld CTL 0x%x route 0x%x, "
+             "layer ATTR 0x%x addr 0x%x pitch %u, mixer SIZE 0x%x\n",
+             (unsigned)TCON_TOP_PORT_SEL, (unsigned)TCON_TOP_GATE_SRC,
+             (unsigned)DE33_BLD_PIPE_CTL, (unsigned)DE33_BLD_ROUTE,
+             (unsigned)DE33_LAYER_ATTR(0), (unsigned)DE33_LAYER_L0ADDR(0),
+             (unsigned)DE33_LAYER_PITCH0(0), (unsigned)DE_MIXER0_GLB_SIZE);
+    }
 #else
     de2_init();
 #endif
@@ -706,8 +773,15 @@ void display_swap_buffers()
   mmu_flush_dcache_range((void *)display_visible_buffer, dsp.fb_bytes, MMU_DCACHE_CLEAN);
 
   if (display_is_digital) {
+#ifdef AWBM_PLATFORM_h616
+    // The DE33 VI layer's frame buffer address is a channel register, the
+    // DE2 OVL_V window above does not exist in the DE33 engine window.
+    DE33_LAYER_L0ADDR(0) =
+      (uint32_t)(display_active_buffer + dsp.fb_width * dsp.ovy + dsp.ovx);
+#else
     DE_MIXER0_OVL_V_TOP_LADD0(0) =
       (uint32_t)(display_active_buffer + dsp.fb_width * dsp.ovy + dsp.ovx);
+#endif
   } else {
     // XXX: refactor
     tve_set_visible_buffer(display_active_buffer + dsp.fb_width * dsp.ovy + dsp.ovx);

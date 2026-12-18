@@ -133,11 +133,30 @@ extern int display_is_pal;
   #define LCD0_GCTL_ENABLE          BIT(31)
   #define LCD0_GCTL_PAD_SEL         BIT(1)
   #define LCD0_GCTL_IOMAP_TCON1     BIT(0)
-  // GINT0: channel 1's vblank enable is BIT(31 - channel) and its flag
-  // BIT(15 - channel) (write 1 to clear); GINT1 bits 11:0 = the line number.
-  #define LCD0_GINT0_VB_INT_EN  BIT(30)
+  // TV_BASIC0/1/2 (manual 7.1.6.8..10): bits 27:16 XI/LS_XO/TV_XO "source
+  // width is X+1", bits 11:0 YI/LS_YO/TV_YO "source height is Y+1". This is
+  // the mirror image of the DE's size registers (DE_SIZE = linux's
+  // SUN8I_MIXER_SIZE, H in the high half); linux's SUN4I_TCON1_BASIC0_X/_Y
+  // and this repository's working H3 h3_lcd.c LCDC_X/LCDC_Y use the same
+  // X-high layout as here. Feeding the DE order to the TCON makes it expect
+  // 1080 pixels per line while the DE33 sends 1920 -> TV_FIFO_UNDERFLOW.
+  #define TCON_SIZE(x, y)           (((((x) - 1) & 0xfff) << 16) | (((y) - 1) & 0xfff))
+  // TV_DEBUG_REG (manual 7.1.6.15): bit 30 latches a TX FIFO underflow, bits
+  // 11:0 count the scan line, so the pair shows whether the TCON generates
+  // timing at all and whether it underruns the DE's data.
+  #define LCD0_DEBUG_REG            MEM(LCD0_BASE + 0x0FC)
+  #define LCD0_DEBUG_FIFO_UNDERFLOW BIT(30)
+  #define LCD0_DEBUG_CURRENT_LINE   0xfff
+  // GINT0 (manual 7.1.6.2): bit30 TV_VB_INT_EN, bit14 TV_VB_INT_FLAG (write 0
+  // to clear), bit28/bit12 the line interrupt and its flag, GINT1 bits 11:0 the
+  // line number. Bit31 is documented as "/" here, and it is the one the working
+  // stack enables: linux names GINT0 BIT(31 - pipe) VBLANK_ENABLE(pipe) and the
+  // 0x06515000 trace of Allwinner's driver writes 0xc8005000, i.e. bit31 and
+  // bit30. With bit30 alone the flag bit14 latches (console "GINT0 0x40005000")
+  // and no vblank interrupt is ever signaled.
+  #define LCD0_GINT0_VB_INT_EN  (BIT(31) | BIT(30))
   #define LCD0_GINT0_VB_FLAG    BIT(14)
-  // The channel-1 vblank is this SoC's tick source (display_init() arms it).
+  // The vblank is this SoC's tick source (display_init() arms it).
   #define LCD0_TICK_INT_EN      LCD0_GINT0_VB_INT_EN
 
 // TCON TOP (0x06510000), the block between the DE33 mixer and the TCONs. It
@@ -148,7 +167,10 @@ extern int display_is_pal;
   #define TCON_TOP_GATE_SRC         MEM(TCON_TOP_BASE + 0x020)
   // PORT_SEL bits 1:0 = the TCON that mixer 0 drives (bits 5:4: mixer 1). The
   // H6 family's indices: 0 = TCON_LCD0, 1 = TCON_LCD1, 2 = TCON_TV0,
-  // 3 = TCON_TV1; an HDMI-capable TCON has to be index 2 or 3.
+  // 3 = TCON_TV1; an HDMI-capable TCON has to be index 2 or 3. The H616
+  // manual has no TCON TOP section at all, this layout is the one the
+  // reference kernel's H616 machine uses (tcon_top compatible
+  // "allwinner,sun50i-h6-tcon-top" + drivers/gpu/drm/sun4i/sun8i_tcon_top.c).
   #define TCON_TOP_PORT_DE0_MSK     (0x3 << 0)
   #define TCON_TOP_PORT_DE0_TV0     2
   #define TCON_TOP_PORT_DE1_MSK     (0x3 << 4)
@@ -178,6 +200,10 @@ extern int display_is_pal;
   #define LCD0_IRQ 118
   #define LCD1_IRQ 119
 #elif defined(AWBM_PLATFORM_h616)
+  // The H616's HDMI stream runs through TCON_TV0 (0x06515000), whose interrupt
+  // is GIC_SPI 66 (linux sun50i-h616.dtsi: lcd-controller@6515000). irq_enable()
+  // numbers an interrupt by its GIC index (SPI + 32; the H3's 118 = SPI 86),
+  // so this is 98 - the H616 manual's interrupt-table row for TCON_TV0.
   #define LCD0_IRQ 98
   #define LCD1_IRQ 99
 #endif
@@ -362,14 +388,15 @@ extern int display_is_pal;
 // Channels. Mixer 0 has 4 of them (1 "VI" + 3 "UI") in 0x20000-byte slots of
 // the engine window; its slot map is {0, 6, 7, 8}, so channel_base =
 // map[channel] * 0x20000 + 0x1000. Inside a slot: +0x1000 layer registers,
-// +0x1100 channel/pipeline registers, +0x3000 vi_scaler; the CSC of a channel
-// sits 0x200 below its layer registers.
+// +0x1100 channel/pipeline registers, +0x4000 vi_scaler; the CSC of a channel
+// sits 0x200 below the channel base.
 #define DE33_CH_MAP(n)                ((n) == 0 ? 0 : (n) + 5) // {0,6,7,8}
 #define DE33_CH_BLOCK(n)              (DE_MIXER0 + DE33_CH_MAP(n) * 0x20000)
 #define DE33_LAYER_BASE(n)            (DE33_CH_BLOCK(n) + 0x1000)
 #define DE33_CH_BASE(n)               (DE33_CH_BLOCK(n) + 0x1100)
 #define DE33_CSC_BASE(n)              (DE33_LAYER_BASE(n) - 0x200)
-#define DE33_VS_BASE(n)               (DE33_CH_BLOCK(n) + 0x3000)
+#define DE33_VS_BASE(n)               (DE33_LAYER_BASE(n) + 0x3000)
+#define DE33_VS_CTRL(n)               MEM(DE33_VS_BASE(n) + 0x000)  // bit 0 EN
 
 // Channel (pipeline) registers.
 #define DE33_CH_PIPELINE_MODE(n)      MEM(DE33_CH_BASE(n) + 0x000)
@@ -400,6 +427,12 @@ extern int display_is_pal;
 #define DE33_LAYER_L1ADDR(n)          MEM(DE33_LAYER_BASE(n) + 0x01C)
 #define DE33_LAYER_L2ADDR(n)          MEM(DE33_LAYER_BASE(n) + 0x020)
 #define DE33_LAYER_OVL_SIZE(n)        MEM(DE33_LAYER_BASE(n) + 0x0E8)
+  // Coarse-scaling dividers (bits 31:16 N, 15:0 M), 0 = no coarse scaling.
+#define DE33_LAYER_HDS_Y(n)           MEM(DE33_LAYER_BASE(n) + 0x0F0)
+#define DE33_LAYER_HDS_UV(n)          MEM(DE33_LAYER_BASE(n) + 0x0F4)
+#define DE33_LAYER_VDS_Y(n)           MEM(DE33_LAYER_BASE(n) + 0x0F8)
+#define DE33_LAYER_VDS_UV(n)          MEM(DE33_LAYER_BASE(n) + 0x0FC)
+
   // ATTR alpha mode: "pixel" while the layer is fully opaque; UI channels use
   // "layer", the VI channel "combined" (its global alpha is the FCC register
   // below).

@@ -300,6 +300,12 @@ extern "C" {
 //   HDMI_CEC_CLK_REG: bit31 GATE, bit30 PLL_PERI0(600M) GATE, 25:24 SRC,
 //     9:8 FACTOR_N, 3:0 FACTOR_M.
 //   HDMI_BGR_REG: bit17 SUB_RST, bit16 MAIN_RST, bit0 GATING.
+//   HDMI_HDCP_CLK_REG (manual 3.3.5.116): bit31 GATE, 25:24 SRC
+//     (00 = PLL_PERI0(1X), 01 = PLL_PERI1(1X)), 3:0 M (M = value + 1).
+//   HDMI_HDCP_BGR_REG (manual 3.3.5.117): bit16 RST (1 = de-assert),
+//     bit0 GATE. The HDMI TX has an HDCP block in its video path; its
+//     clocks and reset are separate from HDMI_BGR_REG (the hdmi node of
+//     sun50i-h616.dtsi lists CLK_HDCP/CLK_BUS_HDCP and RST_BUS_HDCP).
 //   DISPLAY_IF_TOP_BGR_REG ("display_top"): bit16 RST, bit0 GATE. Gates the
 //     HDMI_TX / TCON_TV / DE interface logic; must be enabled before any of
 //     them is accessed.
@@ -323,6 +329,9 @@ extern "C" {
 #define HDMI0_SLOW_CLK_REG	MEM(CCU_BASE + 0xb04)
 #define HDMI_CEC_CLK_REG	MEM(CCU_BASE + 0xb10)
 #define HDMI_BGR_REG		MEM(CCU_BASE + 0xb1c)
+
+#define HDMI_HDCP_CLK_REG	MEM(CCU_BASE + 0xc40)
+#define HDMI_HDCP_BGR_REG	MEM(CCU_BASE + 0xc4c)
 
 #define DISPLAY_IF_TOP_BGR_REG	MEM(CCU_BASE + 0xb5c)
 

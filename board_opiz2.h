@@ -310,8 +310,9 @@
 #define AWBM_BOARD_DISPLAY_VFRONT_PORCH 4
 #define AWBM_BOARD_DISPLAY_VSYNC 5
 #define AWBM_BOARD_DISPLAY_VBACK_PORCH 36
-// CEA-861 1080p60 drives HSYNC and VSYNC active low. The TCON pad polarity and
-// the HDMI frame composer polarity form a pair derived from this knob.
+// CEA-861 1080p60 drives HSYNC and VSYNC active low. This only describes the
+// mode: on the H616 the TCON -> HDMI-TX link runs active-high syncs (see
+// display.c), the transmitter regenerates what the sink sees.
 #define AWBM_BOARD_DISPLAY_SYNCS_ACTIVE_LOW 1
 
 // ---------------------------------------------------------------------------

@@ -85,7 +85,9 @@ MCR p15, 0, r0, c14, c1, 0
 // interface at 0x03022000 (H616 manual 2.2.6.4 / 3.8;
 // linux-6.1.55/arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi:
 // compatible = "arm,gic-400"), and install_ivt() drives it through those
-// registers, like the H3 path of interrupts.c does.
+// registers, like the H3 path of interrupts.c does. One exception: the
+// per-core GICC_PMR has to be primed by a Secure write, see
+// _smp_trampoline_a32() below and 13.1.
 // The core's CP15 "ICC_*" rows are not the interface of that controller:
 // they are the GICv3/GICv4 CPU interface of the Cortex-A53 (DDI 0500J ch. 9),
 // and GICCDISABLE is driven HIGH for a "legacy interrupt controller such as
@@ -482,15 +484,21 @@ _smp_trampoline_a32:
 	orr	r1, r1, #0x00000c00	// cp10 | cp11
 	mcr	p15, 0, r1, c1, c1, 2	// writable at EL3 only
 
-	// No GIC access at this EL3 hand-off either: the H616's interrupt
-	// controller is a GIC-400 (GICv2) with a memory-mapped Distributor at
-	// 0x03021000 and CPU interface at 0x03022000, which the application
-	// drives through MMIO (interrupts.c, install_ivt()), and the core's
-	// CP15 "ICC_*" rows are disabled by GICCDISABLE (DDI 0500J Table A-4 /
-	// ch. 9), so every "mrc/mcr p15, ..., c12, c12, n" is an Undefined
-	// Instruction at EL3 as well as at EL1. Leaving EL3 needs no
-	// interrupt-controller state, only SCR, SPSR and the return address
-	// below.
+	// Prime this core's GIC CPU interface (0x03022000 = GICC_BASE of
+	// interrupts.h, banked per core) while the access is still Secure:
+	// GICC_CTLR = EnableGrp0 (bit0) | EnableGrp1 (bit1), GICC_PMR = 0xff.
+	// GICC_PMR resets to 0 (DDI 0471B "CPU interface register overview")
+	// and IHI0048B 4.4.2 MaskRegWrite() ignores a Non-secure write while
+	// bit 7 is 0, so a core that is not primed here never sees an
+	// interrupt (IHI0048B 3.3.2: "A value of zero, the register reset
+	// value, masks all interrupts from being signaled").
+	// No GIC CP15 access: the "ICC_*" rows are disabled by GICCDISABLE
+	// (a GIC-400 is attached), see _reset.
+	ldr	r1, .Lgicc_base
+	mov	r2, #3
+	str	r2, [r1]			// GICC_CTLR
+	mov	r2, #0xff
+	str	r2, [r1, #4]			// GICC_PMR
 	// SCR (S3_0_C1_C1_0) = NS (bit 0, the framework is the Non-secure
 	// world) | RES1 (bit 6); RW (bit 10) = 0 -> AArch32 at EL1, HCE (bit
 	// 8) = 0 -> no AArch32 HYP mode, SCD (bit 7) = 0 -> SMC instructions
@@ -524,6 +532,9 @@ _smp_trampoline_a32:
 	.align 2
 .Lsmp_sec_entry:
 	.word	start_secondary
+.Lgicc_base:
+	.word	0x03022000	// GICC_BASE (interrupts.h), one CPU interface
+				// per core
 #endif	// AWBM_PLATFORM_h616
 
 .globl smp_get_core_id

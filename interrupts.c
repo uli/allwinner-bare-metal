@@ -295,10 +295,16 @@ void __attribute__((no_sanitize("all"))) install_ivt()
   // (u-boot/arch/arm/lib/gic_64.S, GICD_ENABLE in linux-6.1.55).
   gicd->ctlr = BIT(1) | BIT(0);
 
-  // CPU interface, MMIO as on H3: bit 1 EnableGrp1NS enables the group this
-  // framework uses, bit 0 is the Secure group's enable (RAZ/WI here).
+  // CPU interface, MMIO as on H3. In the Non-secure copy of GICC_CTLR
+  // (IHI0048B 4.4.1, Figure 4-23) bit 0 is EnableGrp1, the enable of the group
+  // this framework uses; bits 4:1 are reserved in that view.
   volatile struct gicc_reg *gicc = (volatile struct gicc_reg *)GICC_BASE;
   gicc->ctlr = BIT(1) | BIT(0);
+  // This takes effect only if the EL3 hand-off of this core put bit 7 into
+  // GICC_PMR: IHI0048B 4.4.2 MaskRegWrite() ignores a Non-secure write while
+  // bit 7 is 0, and the reset value 0 "masks all interrupts from being
+  // signaled" (IHI0048B 3.3.2). The priming write is in spl_enter_el1_svc(),
+  // _smp_trampoline_a32() and the EL3 path of aarch64_shim.S.
   gicc->pmr  = 0xff;  // signal every interrupt: the distributor default set
                       // above is 0x80, the drivers use 1 (FIQ) and 2 (IRQ)
   // GICC_CTLR.EOImode and GICC_BPR are left at their Non-secure reset values
