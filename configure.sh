@@ -584,11 +584,14 @@ fi
 
 
 # ---------------------------------------------------------------------------
-# H616: which board this configuration describes, and the two ways to boot an
-# application of this configuration.
+# One terse line naming the board of this configuration: the fact a user can
+# act on (a BOARD= typo is visible here; the BOARD= syntax is documented at
+# its use site above and in the README). The SD-card build and flash
+# commands, the card layout and the U-Boot fatload commands used to be
+# printed here as well; they are documentation, they live in the README, and
+# configure.sh prints nothing else.
 # ---------------------------------------------------------------------------
 if test "$PLATFORM" == h616; then
-  echo "configure.sh: PLATFORM=$PLATFORM board: $BOARD_SELECTED - BOARD=<short name | file | path> selects one of the board_*.h files of this tree (board.h's built-in OrangePi Zero2 block is replaced by it; board_x96q.h is the example of a complete board description)."
-  echo "configure.sh: PLATFORM=$PLATFORM - the SD-card boot stage is part of \"all\" ($OBJDIR/h616_spl.bin: the eGON head, clocks, DRAM, SD card, EL3 -> EL1 hand-off). Write a complete card with: ninja examples/<name>/<name> ; dd if=$OBJDIR/<name>.sdimg of=/dev/sdX bs=1M  - the SPL sits at byte 8 KiB, the .uimg the SPL loads at byte 40 KiB. The U-Boot path of aarch64_shim.S is unaffected: fatload mmc 0 $AWBM_LOAD_ADDR <name>.bin; fatload mmc 0 0x4ff00000 aarch64_shim.bin; go 0x4ff00000."
+  echo "configure.sh: PLATFORM=$PLATFORM board: $BOARD_SELECTED"
 fi
 
