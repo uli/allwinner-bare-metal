@@ -72,7 +72,22 @@
 #ifndef AWBM_BOARD_NAME
 #define AWBM_BOARD_NAME "OrangePi Zero2 (Allwinner H616)"
 #endif
+// ports.h is included for C only: it pulls in <stdint.h>, which is not
+// assembly safe, and boot.S includes this header to read the console knobs.
+// Assembly translation of this header (boot.S includes it for the console
+// knobs) must see the plain #define's only: ports.h pulls in <stdint.h>, and
+// the static inline LED helpers below are C. gcc defines __ASSEMBLER__ for .S
+// files, the Linux convention is __ASSEMBLY__, so accept both spellings.
+#if defined(__ASSEMBLY__) || defined(__ASSEMBLER__)
+#define AWBM_BOARD_ASSEMBLY_TRANSLATION 1
+#else
+#define AWBM_BOARD_ASSEMBLY_TRANSLATION 0
+#endif
+// The PORTx macros are used by C code (and by the inline helpers below) only,
+// so the assembly translation of this file does not need them.
+#if !AWBM_BOARD_ASSEMBLY_TRANSLATION
 #include "ports.h"  // PORTC, PORTF, PORTH, ... for the pin macros below
+#endif
 
 // ---------------------------------------------------------------------------
 // 1. Console serial port
@@ -113,6 +128,27 @@
 #ifndef AWBM_BOARD_UART_RX_PULL_UP
 #define AWBM_BOARD_UART_RX_PULL_UP 1
 #endif
+// Register base of the console UART as a plain number. uart.h's UART_BASE(n)
+// is the C view of the same thing (0x05000000 = manual 3.1 "UART0..5
+// 0x05000000 (+0x400)"); this macro exists so that the earliest boot code -
+// the AArch64 shim and the AArch32 _reset in boot.S - can name the console
+// without pulling in uart.h/ports.h (both include <stdint.h>).
+// THR is at offset 0x0000, gated by LSR[5] = THRE (manual 9.2.6.2/9.2.6.10);
+// that is what uart.c's UART_THR(n) uses and what the early console writes.
+#ifndef AWBM_BOARD_UART_BASE_ADDR
+#define AWBM_BOARD_UART_BASE_ADDR \
+  (0x05000000 + AWBM_BOARD_UART_INDEX * 0x400)
+#endif
+// 1 = the H616 boot path prints progress markers on the console UART from the
+// first instruction on: the AArch64 shim (aarch64_shim.S), the AArch32
+// _reset/start_secondary (boot.S) and every stage of startup() (startup.c).
+// The output needs no driver: U-Boot leaves the console UART and its pins
+// configured, so polling LSR[5] and writing THR is enough, and uart.c's
+// uart_print() works before uart_init() for the same reason.
+// Set to 0 to silence the boot trace (production / timing-critical boot).
+#ifndef AWBM_BOARD_EARLY_DEBUG
+#define AWBM_BOARD_EARLY_DEBUG 1
+#endif
 
 // ---------------------------------------------------------------------------
 // 2. LEDs.  dts: led-0 = PC12 red, trigger "mmc0"; led-1 = PC13 green,
@@ -137,7 +173,7 @@
 #define AWBM_BOARD_LED_ACTIVE_LOW 0
 #endif
 
-#ifndef __ASSEMBLY__
+#if !AWBM_BOARD_ASSEMBLY_TRANSLATION
 // ports.h is already included above; the helpers below need set_pin_*().
 
 static inline void led_status_setup(void)
@@ -162,7 +198,7 @@ static inline void led_mmc(int on)
   set_pin_data(AWBM_BOARD_LED_MMC_PORT, AWBM_BOARD_LED_MMC_PIN,
                on ^ !!AWBM_BOARD_LED_ACTIVE_LOW);
 }
-#endif  // __ASSEMBLY__
+#endif  // !AWBM_BOARD_ASSEMBLY_TRANSLATION
 
 // ---------------------------------------------------------------------------
 // 3. SD card slot (mmc0 = SMHC0)
@@ -495,6 +531,26 @@ static inline void led_mmc(int on)
 // (H3)" comments in startup.c, uart.c, fs.c, display.c, ... point at them.
 #define AWBM_BOARD_NAME "generic Allwinner H3 board"
 
+#endif  // AWBM_PLATFORM_h616
+
+// ---------------------------------------------------------------------------
+// Fallbacks for the two console knobs the earliest boot code reads
+// (aarch64_shim.S / boot.S). They are defined here - after the
+// "#ifdef AWBM_BOARD_HEADER" split - so that a board file which supplies its
+// own AWBM_BOARD_* set but says nothing about them still leaves boot.S
+// assemblable. The Zero2 defaults are in section 1 above.
+// ---------------------------------------------------------------------------
+#ifdef AWBM_PLATFORM_h616
+#ifndef AWBM_BOARD_UART_INDEX
+#define AWBM_BOARD_UART_INDEX 0
+#endif
+#ifndef AWBM_BOARD_UART_BASE_ADDR
+#define AWBM_BOARD_UART_BASE_ADDR \
+  (0x05000000 + AWBM_BOARD_UART_INDEX * 0x400)
+#endif
+#ifndef AWBM_BOARD_EARLY_DEBUG
+#define AWBM_BOARD_EARLY_DEBUG 1
+#endif
 #endif  // AWBM_PLATFORM_h616
 
 #endif  // AWBM_BOARD_HEADER

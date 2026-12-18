@@ -44,8 +44,53 @@ void h3_timer_init(void);
 void h3_hs_timer_init(void);
 void h616_hs_timer_init(void);
 
+#ifdef AWBM_PLATFORM_h616
+// Boot progress trace on the console UART (H616 only; the H3 console output
+// is untouched).
+//
+// Each step announces itself *before* it runs, so on a board where a step
+// hangs (a clock gate that never answers, a DRAM probe that walks off the end
+// of memory, a display controller that needs a PHY) the last line on the
+// console is the step that did not finish. The trace before these lines comes
+// from boot.S and aarch64_shim.S (knob: AWBM_BOARD_EARLY_DEBUG in board.h).
+//
+// uart_print() needs no uart_init(): U-Boot has already set up the console
+// UART (pins, 24 MHz clock, 115200 baud, FIFO) and uart_init() only repeats
+// that. The earlier stages cannot use uart.c - they run in AArch64 or with
+// SP = 0 - hence their own poll-THR writers there.
+static void boot_progress(const char *stage)
+{
+  uart_print("[init] ");
+  uart_print(stage);
+  uart_print("\r\n");
+}
+
+// Same, with a hardware value in hex (uart_print_uint32 prints 8 hex digits).
+static void boot_progress_hex(const char *label, uint32_t value)
+{
+  uart_print("[init] ");
+  uart_print(label);
+  uart_print(" = 0x");
+  uart_print_uint32(value);
+  uart_print("\r\n");
+}
+
+// Same, for a step whose result is an int (0 == ok), so a silent fallback is
+// visible on the console.
+static void boot_progress_rc(const char *label, int rc)
+{
+  uart_print("[init] ");
+  uart_print(label);
+  uart_print(rc == 0 ? ": ok\r\n" : ": failed\r\n");
+}
+#endif
+
 void startup()
 {
+#ifdef AWBM_PLATFORM_h616
+  // SP is the SVC stack in SRAM A1 that boot.S loaded, so a C call is safe.
+  boot_progress("startup() on " AWBM_BOARD_NAME);
+#endif
 #ifdef JAILHOUSE
   // SP_irq set up by loader
 #elif defined(AWBM_PLATFORM_h616)
@@ -64,11 +109,27 @@ void startup()
   mmu_init();
 #endif
 
+#ifdef AWBM_PLATFORM_h616
+  // The heap end is the probe result, so a DRAM size that is too small shows
+  // up here, before the heap is used at all.
+  uint32_t dram_end = (uint32_t)mmu_detect_dram_end();
+  boot_progress_hex("DRAM top", dram_end);
+  libc_set_heap((void *)AWBM_BASE_ADDR + 0x02000000, (void *)dram_end);
+#else
   libc_set_heap((void *)AWBM_BASE_ADDR + 0x02000000, mmu_detect_dram_end());
+#endif
 
+#ifdef AWBM_PLATFORM_h616
+  boot_progress("install_ivt()");  // exception vectors + data abort handler
+#endif
   install_ivt();
 
 #ifndef JAILHOUSE
+#ifdef AWBM_PLATFORM_h616
+  // Up to this line the console has relied on U-Boot's UART set-up; from here
+  // on the divisor, FIFO and pin mux are the framework's.
+  boot_progress("uart_init(0)");
+#endif
   uart_init(0);
 #endif
 
@@ -78,11 +139,19 @@ void startup()
 
 #ifndef JAILHOUSE
   // Set up MMU and paging configuration
+#ifdef AWBM_PLATFORM_h616
+  // From here on the caches and the page tables are live: a wrong mapping
+  // hangs or aborts inside this call, so it must be announced first.
+  boot_progress("mmu_init() (MMU + page tables on)");
+#endif
   mmu_init();
 #endif
 
 #ifndef JAILHOUSE
   // Enble all GPIO
+#ifdef AWBM_PLATFORM_h616
+  boot_progress("gpio_init()");
+#endif
   gpio_init();
 #endif
 
@@ -119,21 +188,41 @@ void startup()
   // can drive it with led_mmc().
   led_status_setup();
   led_status(1);
+  boot_progress("LED on (status LED lit)");
 
   // DMA controller: dma_init() opens the clock/reset gate (DMA_BGR_REG,
   // CCU + 0x70c) and programs the channel security bits.
+  boot_progress("dma_init()");
   dma_init();
 #endif
 
+#ifdef AWBM_PLATFORM_h616
+  boot_progress("__libc_init_array() (C++ ctors)");
+#endif
   __libc_init_array();
 
   // Configure display; try HDMI/DVI first, fall back to analog if it fails to initialize
   // XXX: We have to init the display because the system timer
   // initialization uses it for calibration.
+#ifdef AWBM_PLATFORM_h616
+  // The output that comes up decides the tick source below (display vblank vs
+  // HSTIMER), so the result is reported; a hanging display controller then
+  // shows up as a missing "display_init()" line.
+  int display_rc = display_init(NULL);
+  boot_progress_rc("display_init()", display_rc);
+  if (display_rc != 0) {
+    boot_progress("falling back to analog: tve_init(NTSC)");
+    tve_init(TVE_NORM_NTSC);
+  } else {
+    boot_progress("audio_hdmi_init()");
+    audio_hdmi_init();
+  }
+#else
   if (display_init(NULL) != 0)
     tve_init(TVE_NORM_NTSC);
   else
     audio_hdmi_init();
+#endif
 #ifdef AWBM_PLATFORM_h3
   irq_enable(127);	// DE (for writeback)
 #endif
@@ -143,10 +232,18 @@ void startup()
   // enabled by display_init(); interrupts.c turns it into the 60 Hz tick).
   // HSTIMER0 is the fallback for the "no display" case only: running both
   // would double the tick rate sys_init_timer() (which assumes 60 Hz) sees.
-  if (!display_is_digital)
+  if (!display_is_digital) {
+    boot_progress("no digital display: HSTIMER0 drives the tick");
     h616_hs_timer_init();
+  } else
+    boot_progress("tick source: display vblank (LCD0_IRQ)");
 #endif
 
+#ifdef AWBM_PLATFORM_h616
+  // Calibration reads the display counter, so a display that never starts
+  // makes this the hang to look for.
+  boot_progress("sys_init_timer()");
+#endif
   sys_init_timer();
 
 #if !defined(JAILHOUSE) && defined(AWBM_PLATFORM_h3)
@@ -162,8 +259,10 @@ void startup()
 // starts the link with network_if_start() and calls network_task() from its
 // main loop, as on the H3.
 #if defined(AWBM_PLATFORM_h616) && !defined(JAILHOUSE)
+  boot_progress("usb_init()");
   usb_init();
 
+  boot_progress("network_init()");
   network_init();
 #endif
 
@@ -179,6 +278,7 @@ void startup()
   // BOARD-SPECIFIC (board.h): the SD socket's card-detect pin
   // (AWBM_BOARD_SDMMC_CD_PORT / _PIN, PF6). PF pins come up with mux 7 "IO
   // Disable", so the line is unreadable until it is made a pull-up input.
+  boot_progress("sd_cd_pin_init()");
   sd_cd_pin_init();
 #else
   set_pin_mode(PORTF, 6, 0);  // SD CD pin
@@ -187,6 +287,9 @@ void startup()
 
 //  __libc_init_array();
 
+#ifdef AWBM_PLATFORM_h616
+  boot_progress("-> main()");
+#endif
   main(0, NULL);
   _reset();
 }

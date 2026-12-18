@@ -6,9 +6,46 @@
 // (aarch64_shim.S) after U-Boot; the MMU, the caches, and the generic timer
 // are still running with U-Boot's AArch64 setup, so they have to be taken
 // down and rebuilt (see mmu_init()).
+//
+// EARLY CONSOLE (AWBM_BOARD_EARLY_DEBUG in board.h, 1 by default): _reset and
+// start_secondary print progress markers on the console UART, so the boot can
+// be followed from the first AArch32 instruction on - before startup() exists
+// and before the C console driver has been run. It needs no driver: U-Boot
+// leaves the console UART and its pins configured, so polling LSR[5] (THRE)
+// at UART_BASE+0x14 and writing THR at +0x0000 (manual 9.2.6.2 / 9.2.6.10,
+// the offsets uart.c uses) is enough. The routines at the end of this file
+// use NO stack (SP is 0 when _reset is entered, and a secondary core has no
+// stack pointer of its own yet) and bound every wait, so a dead console drops
+// bytes instead of hanging the boot. Set the knob to 0 for a silent,
+// original-timing boot path.
+//
+// board.h is included for the two console knobs only. It is safe here: the
+// H3 branch of board.h is a single #define, and in the H616 branch the
+// "#include "ports.h"" and the static inline LED helpers are inside
+// "#if !AWBM_BOARD_ASSEMBLY_TRANSLATION" (that macro covers __ASSEMBLER__,
+// which is what gcc defines for a .S file, and __ASSEMBLY__, the Linux
+// spelling - __ASSEMBLY__ alone does NOT work with this toolchain). The C
+// translation of board.h is unchanged.
+
+#include "board.h"  // AWBM_BOARD_EARLY_DEBUG, AWBM_BOARD_UART_BASE_ADDR
+
+#if defined(AWBM_PLATFORM_h616) && AWBM_BOARD_EARLY_DEBUG
+	// h616_msg <label> - print one message; clobbers r0 and r14.
+	.macro	h616_msg text
+	ldr	r0, =\text
+	bl	h616_early_puts
+	.endm
+#else
+	// H3 (behaviour must stay identical) and the silent configuration:
+	// the marker disappears completely.
+	.macro	h616_msg text
+	.endm
+#endif
+
 
 .global _reset
 _reset:
+	h616_msg .Lmsg_reset_entry
 cpsid if
 
 // Switch to System Mode (same as User, but with privileged access)
@@ -75,6 +112,7 @@ MCR p15, 0, r0, c7, c5, 0       // invalidate I-cache
 MCR p15, 0, r0, c8, c7, 0       // invalidate all TLB entries
 DSB
 ISB
+	h616_msg .Lmsg_cp15_done
 #endif
 
 MRC p15, 0, r0, c0, c0, 5
@@ -120,6 +158,7 @@ ldr r0, =_exc_fiq_sp
 cps #0x11
 mov sp, r0
 cps #0x1f
+	h616_msg .Lmsg_stacks_done
 #endif
 
 bl init_bss
@@ -128,9 +167,98 @@ movt r0, #0xc0de
 ldr r1, 1f
 str r0, [r1]
 
+h616_msg .Lmsg_bss_done
 b startup
 
 1: .word __stack_chk_guard
+
+#ifdef AWBM_PLATFORM_h616
+#if AWBM_BOARD_EARLY_DEBUG
+// ---------------------------------------------------------------------------
+// Early console of the H616 boot path (AWBM_BOARD_EARLY_DEBUG in board.h).
+//
+// U-Boot configured the console UART and its pins (board.h AWBM_BOARD_UART_*:
+// uart0 = PH0/PH1 mux 2, 115200 8N1, divisor 13 from the 24 MHz oscillator),
+// so emitting a byte is a poll of LSR[5] (THRE) at UART_BASE+0x14 and a write
+// to THR at +0x0000 - the same registers uart.c uses (manual 9.2.6.2 says
+// "Data should only be written to the THR when the THR Empty (THRE) bit
+// (LSR[5]) is set"; 9.2.6.10 is LSR).
+//
+// NO STACK: _reset is entered with SP = 0 (SRAM A1 is only loaded later in
+// the function) and a released secondary core reaches start_secondary before
+// its stack pointer is read from _smp_secondary_sp, so the routines use the
+// link register only and keep their loop state in registers. r0-r4 and r12
+// are clobbered; every caller keeps its live value in r5 (the core ID), which
+// nothing here touches.
+//
+// Every wait is bounded (1<<20 iterations - milliseconds against the 87 us a
+// 115200 baud byte needs), so a console that is not ready drops the byte and
+// the boot continues; a boot trace must never be able to stop a boot.
+//
+// The MMU and the caches are off here (the shim cleared M/C/I), so the
+// literal pool and the strings below are plain physical addresses. ".ltorg"
+// flushes the pools of the "ldr r0, =<label>" calls of the markers at a point
+// that is certainly inside the +-4096 byte PC-relative load range.
+	.text
+
+// h616_early_putc - r0 = byte to send.
+h616_early_putc:
+	ldr	r1, =AWBM_BOARD_UART_BASE_ADDR
+	ldr	r2, =0x00100000		// bounded TX-ready wait
+1:	ldr	r3, [r1, #0x14]		// UART_LSR
+	tst	r3, #0x20		// THRE (LSR[5])
+	bne	2f
+	subs	r2, r2, #1
+	bne	1b
+	bx	lr			// console not ready: drop the byte
+2:	strb	r0, [r1]		// UART_THR, offset 0x0000
+	bx	lr
+
+// h616_early_puts - r0 = pointer to a NUL-terminated string.
+h616_early_puts:
+	mov	r4, r0
+1:	ldrb	r0, [r4], #1
+	cmp	r0, #0
+	bxeq	lr
+	bl	h616_early_putc
+	b	1b
+
+// h616_early_puthex - r0 = value, printed as 8 upper-case hex digits.
+h616_early_puthex:
+	mov	r4, r0
+	mov	r12, #28
+1:	ldr	r3, =h616_hexchars	// reloaded every round: h616_early_putc
+					// clobbers r3 (and r1, r2), so a table
+					// pointer kept across the bl below would
+					// turn digits 2..8 into garbage
+	mov	r0, r4, lsr r12
+	and	r0, r0, #0xf
+	ldrb	r0, [r3, r0]
+	bl	h616_early_putc
+	sub	r12, r12, #4
+	cmp	r12, #0
+	bge	1b
+	bx	lr
+
+h616_hexchars:
+	.ascii	"0123456789ABCDEF"
+
+	.align	2
+.Lmsg_reset_entry:
+	.asciz	"\r\n[sunxi-boot] AArch32 _reset, entered by the AArch64 shim\r\n"
+.Lmsg_cp15_done:
+	.asciz	"[sunxi-boot] CPACR/FPEXC/CNTKCTL/ICC_SRE/VBAR set, I-cache+TLB invalidated\r\n"
+.Lmsg_stacks_done:
+	.asciz	"[sunxi-boot] SVC/ABT/UND/FIQ stacks set\r\n"
+.Lmsg_bss_done:
+	.asciz	"[sunxi-boot] bss cleared -> startup()\r\n"
+.Lmsg_secondary:
+	.asciz	"\r\n[sunxi-boot] secondary core "
+.Lmsg_secondary_tail:
+	.asciz	" (AArch32 EL1) -> _smp_startup_secondary\r\n"
+	.ltorg
+#endif	// AWBM_BOARD_EARLY_DEBUG
+#endif	// AWBM_PLATFORM_h616
 
 // VBAR must be at least 32-byte aligned on H616 (the low 5 bits are ignored),
 // and keeping the table out of the BROM mirror at 0 is a good idea on H3, too.
@@ -203,6 +331,9 @@ _smp_secondary_sp: .word 0
 start_secondary:
 #ifdef AWBM_PLATFORM_h616
 	mov r5, r0		// save core ID (see above)
+	h616_msg .Lmsg_secondary
+	mov r0, r5
+	bl h616_early_puthex
 	// Secondary cores come out of reset with the MMU, the caches, the FPU
 	// disabled and VBAR = 0 (the read-only BROM). The setup below clobbers
 	// r0, hence the core ID is kept in r5.
@@ -260,7 +391,20 @@ start_secondary:
 	mov sp, r0
 	cps #0x13
 #endif
+	h616_msg .Lmsg_secondary_tail
+#ifdef AWBM_PLATFORM_h616
+	// _smp_startup_secondary(int cpuid) takes its argument in r0, and both
+	// the exception-stack block above and the marker just above overwrite
+	// r0, so the core ID is restored from r5 (the register it was parked
+	// in) here. Without this every secondary core reports the cpuid of
+	// whatever _exc_fiq_sp happens to be and indexes the task table out of
+	// bounds.
+	mov r0, r5		// cpuid argument
+#endif
 	b _smp_startup_secondary
+#if defined(AWBM_PLATFORM_h616) && AWBM_BOARD_EARLY_DEBUG
+	.ltorg			// literal pool for this fragment of .text
+#endif
 
 // H616: AArch64 trampoline for released secondary cores.
 //
