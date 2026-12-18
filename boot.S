@@ -46,6 +46,19 @@
 	.endm
 #endif
 
+// The CP15-state marker of _reset, as a per-platform macro: the single use
+// site stays free of an #ifdef (the rule of AGENT_PROGRESS.txt 16 / the
+// "Conventions" block), and the two platforms print their own wording. The
+// H3 build uses the untouched shared string, so its image text stays
+// byte-identical; the H616 build must not print "ICC_SRE set", because on
+// this SoC that register does not exist (GIC-400 attached, GICCDISABLE HIGH -
+// see _reset below), see the string block at the end of this file.
+#ifdef AWBM_PLATFORM_h616
+	#define MSG_CP15_DONE .Lmsg_cp15_done_h616
+#else
+	#define MSG_CP15_DONE .Lmsg_cp15_done
+#endif
+
 
 .global _reset
 _reset:
@@ -86,19 +99,26 @@ VMSR FPEXC,r0            // Set EN bit in FPEXC
 MOV r0, #3              // EL1PCEN | EL1PCTEN
 MCR p15, 0, r0, c14, c1, 0
 
-// GICv2.1 (the H616 has a GIC-400): the CPU interface system registers
-// (ICC_IAR1, ICC_EOIR1, ICC_PMR, ...) cannot be accessed at all - such an
-// access generates an Undefined Instruction exception - until the System
-// Register Enable bit is set. EL3 has to enable them for the lower exception
-// levels as well (ICC_SRE_EL3.{SRE,Enable}, where Enable is bit 3 and the
-// value the EL3 code writes is 0x3f); that is done by aarch64_shim.S and by
-// the secondary-core trampoline below.
-// DFB (bit 1) = 1 keeps the GIC from driving the FIQ input signal directly
-// (FIQ bypass) for group 0 interrupts, which the framework does not use.
-MRC p15, 0, r0, c12, c12, 5    // ICC_SRE
-ORR r0, r0, #3                 // SRE (bit 0) | DFB (bit 1)
-MCR p15, 0, r0, c12, c12, 5
-ISB
+// No GIC access here: the H616 has a GIC-400, i.e. a GICv2 implementation
+// with a memory-mapped Distributor at 0x03021000 and a memory-mapped CPU
+// interface at 0x03022000 (H616 manual 2.2.6.4 / 3.8, which refers to "the
+// GIC PL400 technical reference manual and ARM GIC Architecture
+// Specification V2.0"; linux-6.1.55/arch/arm64/boot/dts/allwinner/
+// sun50i-h616.dtsi: compatible = "arm,gic-400", reg = <0x03021000 0x1000>,
+// <0x03022000 0x2000>, ...). install_ivt() drives the GIC through those
+// registers, exactly like the H3 path of interrupts.c does on the H3's
+// GIC-400.
+// The core's CP15 "ICC_*" rows are NOT the interface of that controller:
+// they are the GICv3/GICv4 CPU interface of the Cortex-A53 (DDI 0500J ch. 9
+// "This interfaces with an external GICv3 or GICv4 interrupt distributor
+// component", Table 9-3 lists ICC_IAR1 c12/c12/0 ... ICC_SRE c12/c12/5), and
+// DDI 0500J Table A-4 defines the configuration signal of that block as
+// "GICCDISABLE: ... Drive this signal HIGH when using a legacy interrupt
+// controller such as GIC-400 which does not support GICv3 or GICv4", which
+// "at reset removes access to the memory-mapped and system GIC CPU Interface
+// registers" (ch. 9). On this SoC the CP15 GIC registers therefore do not
+// exist and every "mrc/mcr p15, ..., c12, c12, n" is an Undefined
+// Instruction - at EL1 as well as at EL3. Nothing here touches them.
 
 // The exception vector base of a core coming out of reset is 0, which is the
 // read-only BROM on H616. Use VBAR instead; install_ivt() uses the same
@@ -129,7 +149,27 @@ MCR p15, 0, r0, c7, c5, 0       // invalidate I-cache
 MCR p15, 0, r0, c8, c7, 0       // invalidate all TLB entries
 DSB
 ISB
-	early_msg .Lmsg_cp15_done
+	early_msg MSG_CP15_DONE
+#if AWBM_BOARD_EARLY_DEBUG
+	// Does this core implement the CP15 GIC CPU interface at all? MPIDR
+	// bits [31:28] are the "GIC CPU support" field of the Cortex-A53:
+	// "0x0 GIC CPU interface is disabled, GICCDISABLE is HIGH.
+	//  0x1 GIC CPU interface is enabled, GICCDISABLE is LOW."
+	// (ARM Cortex-A53 TRM DDI 0500J, "Main ID register" / MPIDR).
+	// The framework's H616 code assumes 0: the SoC attaches a GIC-400,
+	// which is a "legacy interrupt controller ... which does not support
+	// GICv3 or GICv4", so the core's ICC_* system registers are not
+	// implemented and the interrupt controller is MMIO only (0x03021000 /
+	// 0x03022000, interrupts.c). This line is the on-hardware check of
+	// that assumption; a 1 here would mean the CP15 interface exists and
+	// the ICC_* route would have to be revisited.
+	early_msg .Lmsg_giccpu
+	mrc	p15, 0, r0, c0, c0, 5	// MPIDR
+	mov	r0, r0, lsr #28
+	and	r0, r0, #0xf
+	bl	early_puthex
+	early_msg .Lmsg_giccpu_tail
+#endif
 #endif
 
 MRC p15, 0, r0, c0, c0, 5
@@ -263,8 +303,42 @@ early_hexchars:
 	.align	2
 .Lmsg_reset_entry:
 	.asciz	"\r\n[sunxi-boot] AArch32 _reset, entered by the loader (SPL, U-Boot + shim)\r\n"
+#ifndef AWBM_PLATFORM_h616
+	// The H3 wording of the CP15 marker, guarded: the H616 build selects
+	// .Lmsg_cp15_done_h616 below through the MSG_CP15_DONE macro and would
+	// only carry this string as dead weight (an unreferenced .asciz inside
+	// .text is not collected). The guard is preprocessor-only, so the H3
+	// image text stays byte-identical, as 17 demands, and the H3 build
+	// keeps printing its own line.
 .Lmsg_cp15_done:
 	.asciz	"[sunxi-boot] CPACR/FPEXC/CNTKCTL/ICC_SRE/VBAR set, I-cache+TLB invalidated\r\n"
+#endif
+#ifdef AWBM_PLATFORM_h616
+	// Two H616-only strings, guarded because this string block is not
+	// platform-specific and the H3 image text must stay byte-identical
+	// (17). Both are selected by a macro / a guarded marker, not by an
+	// #ifdef at the use site.
+	//
+	// 1. The H616 wording of the CP15 marker. "ICC_SRE" is not part of the
+	//    H616 boot sequence any more: the H616 GIC is a GIC-400 (GICv2)
+	//    driven by MMIO, the core's CP15 ICC_* set is tied off by
+	//    GICCDISABLE, so writing it is an Undefined Instruction (see
+	//    _reset above and 27.1 of AGENT_PROGRESS.txt). The console must
+	//    not claim the opposite - a line naming ICC_SRE is exactly what
+	//    invites the next reader to add that write back. The H3 build keeps
+	//    printing the .Lmsg_cp15_done above (H3-only since this guard), and
+	//    MSG_CP15_DONE picks this one for the H616.
+.Lmsg_cp15_done_h616:
+	.asciz	"[sunxi-boot] CPACR/FPEXC/ACTLR/CNTKCTL/VBAR set, GIC-400 left to MMIO, I-cache+TLB invalidated\r\n"
+	//
+	// 2. The report of the core's GIC CPU interface configuration
+	//    (MPIDR[31:28], see the marker in _reset): the on-hardware check
+	//    of the GIC-400 assumption.
+.Lmsg_giccpu:
+	.asciz	"[sunxi-boot] MPIDR[31:28] GIC CPU support = 0x"
+.Lmsg_giccpu_tail:
+	.asciz	" (0 = core GIC CPU interface disabled, GIC-400 -> MMIO only)\r\n"
+#endif
 .Lmsg_stacks_done:
 	.asciz	"[sunxi-boot] SVC/ABT/UND/FIQ stacks set\r\n"
 .Lmsg_bss_done:
@@ -374,13 +448,11 @@ start_secondary:
 	MCR p15, 0, r0, c14, c1, 0
 	ISB
 
-	// GICv2.1 CPU interface system registers (see the primary-core entry
-	// above); ICC_SRE_EL3.{SRE,Enable} is set by the EL3 entry code below.
-	MRC p15, 0, r0, c12, c12, 5    // ICC_SRE
-	ORR r0, r0, #3                 // SRE | DFB
-	MCR p15, 0, r0, c12, c12, 5
-	ISB
-
+	// No CP15 GIC access on this core: with the H616's GIC-400 the
+	// Cortex-A53 GIC CPU interface is disabled (GICCDISABLE HIGH, DDI
+	// 0500J Table A-4), so its "ICC_*" system registers are Undefined
+	// Instructions here as well - see the primary-core entry above for
+	// the full reasoning. The interrupt controller is MMIO only.
 	ldr r0, =_ivt
 	MCR p15, 0, r0, c12, c0, 0
 	mov r0, r5		// restore core ID
@@ -481,63 +553,60 @@ _smp_trampoline_a32:
 	and	r0, r0, #3		// core ID
 	bl	early_puthex
 #endif
-	// ICC_SRE_EL3 (S3_6_C12_C12_5) = SRE (bit 0) | DFB (bit 1) | DIB (bit
-	// 2) | Enable (bit 3) | RES1 (bits 5:4) = 0x3f. SRE enables the
-	// AArch32 view of the GICv2 CPU interface system registers, Enable
-	// makes the SRE fields of the lower exception levels (ICC_SRE_EL2 /
-	// ICC_SRE_EL1) accessible and effective. DIB/DFB (bit 2) disable the
-	// asynchronous IRQ/FIQ "bypass" so a masked group-1 interrupt is not
-	// injected unconditionally. Without SRE/Enable every
-	// "mrc/mcr p15, 0, ..., c12, c12, n" (ICC_IAR1, ICC_EOIR1, ICC_PMR,
-	// ICC_IGRPEN1) of the AArch32 side is an Undefined Instruction
-	// exception.
-	// The Enable bit is bit 3, NOT bit 4: DDI 0487 does not describe this
-	// register in its system register chapter at all, so the layout is
-	// taken from three independent in-tree sources:
-	// linux-6.1.55/Documentation/arm64/booting.rst ("ICC_SRE_EL3.Enable
-	// (bit 3) must be initialised to 0b1 ... SRE (bit 0)"),
-	// u-boot/trusted-firmware-a/include/arch/aarch32/arch.h
-	// (SYS_ICC_SRE_EL3_ENABLE = BIT(3), _DISABLE_IRQ_BYPASS = BIT(2),
-	// _DISABLE_FIQ_BYPASS = BIT(1), _SYSTEM_REG_ENABLE = BIT(0)) and
-	// u-boot/arch/arm/lib/gic_64.S (which ORs 0xf into the register at
-	// EL3, i.e. it relies on the read-back RES1 bits, not on writing
-	// them). Bits 5:4 are RES1 and must be written as 1 so the value is
-	// layout independent; writes to RES1 bits are ignored per the RES1
-	// glossary definition in DDI 0487. The earlier value, 0x13, enabled
-	// the bypass disable (bit 1) and bit 4 (a RES1 / layout dependent bit)
-	// but left Enable (bit 3) clear, which keeps the lower EL SRE fields
-	// inaccessible.
-	mov	r0, #0x3f
-	mcr	p15, 6, r0, c12, c12, 5
-	isb
+	// No GIC access at this EL3 hand-off either: the H616's interrupt
+	// controller is a GIC-400 (GICv2) with a memory-mapped Distributor at
+	// 0x03021000 and CPU interface at 0x03022000, and the Cortex-A53 GIC
+	// CPU interface - the CP15 "ICC_*" rows of DDI 0500J Table 9-3 - is
+	// disabled when such a "legacy interrupt controller such as GIC-400
+	// which does not support GICv3 or GICv4" is attached (GICCDISABLE is
+	// driven HIGH, which "removes access to the memory-mapped and system
+	// GIC CPU Interface registers", DDI 0500J Table A-4 / ch. 9). Every
+	// "mrc/mcr p15, ..., c12, c12, n" is therefore an Undefined
+	// Instruction here, at EL3 as well as at EL1, and it is the encoding
+	// class that made the SPL's hand-off fault at 0x201d8 (the "mcr p15,
+	// 6, r0, c12, c12, 5" this trampoline used to carry faults on this
+	// core exactly like the op1 = 0 form). The application drives the
+	// interrupt controller through MMIO (interrupts.c, install_ivt());
+	// leaving EL3 needs no interrupt-controller state, only SCR, SPSR and
+	// the return address below.
 	// SCR_EL3 (S3_0_C1_C1_0) = NS (bit 0, the framework is the Non-secure
 	// world) | RES1 (bit 6); RW (bit 10) = 0 -> AArch32 at EL1, HCE (bit
 	// 8) = 0 -> no AArch32 HYP mode, SMD (bit 7) = 0 -> an ERET to
 	// AArch32 is allowed.
 	mov	r0, #0x41
 	mcr	p15, 0, r0, c1, c1, 0
-	// SPSR_EL3 (S3_6_C4_C2_0) = 0x1d3: return to AArch32 (M[4]) at EL1h
-	// Supervisor mode (0x13) with IRQ and FIQ masked - the state _reset
-	// starts in.
+	// SPSR = 0x1d3: return to AArch32 (M[4]) at EL1h Supervisor mode (0x13)
+	// with IRQ and FIQ masked - the state _reset starts in.
 	mov	r0, #0x1d3
-	mcr	p15, 6, r0, c4, c2, 0
-	// ELR_EL3 (S3_6_C13_C0_1) = the AArch32 secondary entry point. A
-	// PC-relative LDR of the word below, so no shift of a symbol is
-	// involved: that is the relocation a ".word (label >> 16)" of the
-	// AArch64 form could not express, which made it resolve to a section
-	// offset.
+	// Written with the MSR, not with "mcr p15, 6, r0, c4, c2, 0": in AArch32
+	// the SPSR is not a CP15 register (DDI 0487 G8.2.128 "Accessing SPSR" -
+	// "SPSR can be read using the MRS instruction and written using the MSR
+	// (register) or MSR (immediate) instructions", and the G7.3 encoding
+	// space index has no SPSR row), so that MCR is unallocated, the same
+	// class of Undefined Instruction as the CP15 GIC write this
+	// trampoline used to carry. In
+	// Monitor mode - AArch32 EL3 - the current-mode SPSR is SPSR_mon
+	// (DDI 0487 G8.2.133: "SPSR_mon is only accessible in EL3 modes other
+	// than Monitor mode"), which is the register the eret below restores
+	// PSTATE from.
+	msr	spsr_cxsf, r0
+	// The AArch32 secondary entry point. A PC-relative LDR of the word
+	// below, so no shift of a symbol is involved: that is the relocation
+	// a ".word (label >> 16)" of the AArch64 form could not express,
+	// which made it resolve to a section offset.
 	ldr	r0, .Lsmp_sec_entry
-	// ELR_EL3 is a 64-bit special-purpose register (DDI 0487 C5.2.7), so
-	// AArch32 writes it with MCRR: Rt = bits[31:0], Rt2 = the RES0 high
-	// half. The 32-bit "MCR p15, 6, Rt, c13, c0, 1" encoding is undefined,
-	// and an undefined-instruction exception here (at EL3, with the SPL
-	// vector table installed by the primary core's first stage) is what a
-	// secondary core that never reaches start_secondary looks like.
-	mov	r1, #0
-	mcrr	p15, 6, r0, r1, c13
+	// The address the eret below returns to goes into R14 (the link
+	// register of Monitor mode = AArch32 EL3): an AArch32 ELR exists
+	// only as ELR_hyp, ERET taken in a mode other than Hyp returns to
+	// LR (DDI 0487 F5.1.52 / G1.15.1.1), and ELR_EL3 (DDI 0487 C5.2.7)
+	// has only 64-bit MRS/MSR encodings. An AArch32 MRRC/MCRR of c13 is
+	// not a defined encoding, so it must not be introduced here. R14 is
+	// free at this point: the debug marker's bl calls above are done, and
+	// the core has no caller.
+	mov	r14, r0		// R14_mon = the address the eret returns to
 	// start_secondary expects the core ID in r0 (the AArch32 argument
-	// register), so MPIDR[1:0] is read again here (the marker above
-	// clobbered r0).
+	// register), so MPIDR[1:0] is read again here (the LDR above used
+	// r0).
 	mrc	p15, 0, r0, c0, c0, 5	// MPIDR
 	and	r0, r0, #3
 	isb				// let the EL3 register writes take effect

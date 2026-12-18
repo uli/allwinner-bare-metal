@@ -38,24 +38,47 @@ extern void codec_fiq_handler(void);
 
 #ifdef AWBM_PLATFORM_h616
 
-// H616 (Cortex-A53): the GIC-400 legacy CPU interface at 0x03022000 is not
-// reachable from AArch32 EL1; the GICv2 system registers (CP15) have to be
-// used instead. The distributor at 0x03021000 is normal MMIO.
+// H616 (Cortex-A53 + GIC-400): the interrupt controller is pure
+// memory-mapped I/O - Distributor at 0x03021000, CPU interface at
+// 0x03022000. The H616 manual (2.2.6.4 / 3.8) describes the block as
+// 0x03020000-0x0302FFFF and says "For complete GIC information, refer to the
+// GIC PL400 technical reference manual and ARM GIC Architecture
+// Specification V2.0" (PL400 = GIC-400, a GICv2 implementation);
+// linux-6.1.55/arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi describes it
+// as compatible = "arm,gic-400" with reg = <0x03021000 0x1000>,
+// <0x03022000 0x2000>, ... Both are ordinary RAM-like MMIO from AArch32 EL1,
+// exactly like the H3's GIC-400, which the H3 path of this file drives
+// through struct gicc_reg / struct gicd_reg. The GIC-400 CPU-interface
+// register layout of the Cortex-A53 TRM (GICC_CTLR 0x000, GICC_PMR 0x004,
+// GICC_BPR 0x008, GICC_IAR 0x00C, GICC_EOIR 0x010, ..., GICC_DIR 0x1000) is
+// what struct gicc_reg in interrupts.h describes.
+// The core's CP15 "ICC_*" system registers must NOT be used on this SoC:
+// they are the Cortex-A53's GICv3/GICv4 CPU interface, which "interfaces
+// with an external GICv3 or GICv4 interrupt distributor component" (DDI
+// 0500J ch. 9) - the H616 attaches a GIC-400, and the TRM's configuration
+// signal for that case is "GICCDISABLE: ... Drive this signal HIGH when
+// using a legacy interrupt controller such as GIC-400 which does not support
+// GICv3 or GICv4", which "at reset removes access to the memory-mapped and
+// system GIC CPU Interface registers" (DDI 0500J Table A-4). Every
+// "mrc/mcr p15, ..., c12, c12, n" is therefore an Undefined Instruction
+// here, at EL3 as well as at EL1 - boot.S prints MPIDR[31:28], the "GIC CPU
+// support" field that reports this configuration, at every H616 boot.
 // The GIC keeps a "running priority" from the moment the interrupt is
-// acknowledged by reading ICC_IAR1 until the priority drop / deactivation
-// performed by writing ICC_EOIR1 (ICC_CTLR.EOImode = 0 does both), so the
-// handler must do the IAR/EOI handshake.
+// acknowledged by reading GICC_IAR until the priority drop / deactivation
+// performed by writing GICC_EOIR (GICC_CTLR.EOImode = 0 does both), so the
+// handler must do the IAR/EOI handshake. The CPU interface is banked per
+// core, so every core acknowledges its own instance.
 
 static inline uint32_t gic_read_iar(void)
 {
-  uint32_t vector;
-  asm volatile("mrc p15, 0, %0, c12, c12, 0" : "=r"(vector)); // ICC_IAR1
-  return vector;
+  volatile struct gicc_reg *gicc = (volatile struct gicc_reg *)GICC_BASE;
+  return gicc->iar;
 }
 
 static inline void gic_write_eoir(uint32_t vector)
 {
-  asm volatile("mcr p15, 0, %0, c12, c12, 1" : : "r"(vector) : "memory"); // ICC_EOIR1
+  volatile struct gicc_reg *gicc = (volatile struct gicc_reg *)GICC_BASE;
+  gicc->eoir = vector;
 }
 
 #define HSTIMER_BASE       0x03005000
@@ -122,7 +145,7 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
 
   // USB OHCI host controllers (one per port). The tinyusb handler
   // acknowledges the source itself (it writes HcInterruptStatus back), so
-  // the ICC_EOIR1 at the end of this function is all the GIC needs.
+  // the GICC_EOIR at the end of this function is all the GIC needs.
   case USB1_OHCI_IRQ: usb1_hal_hcd_isr(0); break;
   case USB2_OHCI_IRQ: usb2_hal_hcd_isr(0); break;
   case USB3_OHCI_IRQ: usb3_hal_hcd_isr(0); break;
@@ -224,26 +247,18 @@ void irq_enable(uint32_t irq)
 {
   volatile struct gicd_reg *gicd = (volatile struct gicd_reg *)GICD_BASE;
 #ifdef AWBM_PLATFORM_h616
-  // The GIC-400 reset value of GICD_CTLR is 0x38 (ARE_S = ARE_NS = 1).
-  // The ARE bits select the mode in which Group 1 (Non-secure) interrupts
-  // are forwarded to the CPU interface: clearing the ARE bit that the
-  // Non-secure accesses see switches the distributor into GICv1-compatible
-  // mode (every interrupt becomes a Secure Group 0 interrupt), and no
-  // interrupt is ever delivered to this Non-secure EL1 again.
-  // Which ARE bit the Non-secure view uses is layout dependent: the GIC-400
-  // numbering (which the GIC-400 section of the ARMv8 GIC chapter follows)
-  // has ARE_S = bit 4 and ARE_NS = bit 5, while the GICv3-architecture
-  // numbering used by Linux (include/linux/irqchip/arm-gic-v3.h:
-  // GICD_CTLR_ARE_NS = (1U << 4)) and by TF-A has bit 4 ARE_NS and bit 5
-  // ARE_S. install_ivt() documents the discrepancy in detail; the summary is
-  // that bit 4 is an ARE bit in every layout, is RAZ/WI for a Non-secure
-  // access in the layouts where it is the Secure one, and is the bit Linux
-  // writes (its init is "GICD_CTLR = ARE_NS | EnableGrp1NS | EnableGrp1S" =
-  // 0x13). The framework therefore keeps bits 5 AND 4 set, which is
-  // non-destructive in both layouts (the Allwinner H616 manual documents no
-  // GICD_CTLR bits at all, so the manual cannot settle the numbering).
-  // install_ivt() sets the same value, so irq_enable() must not undo it.
-  gicd->ctlr = BIT(5) | BIT(4) | BIT(2) | BIT(1);
+  // Keep the distributor enabled for the group this framework uses: a
+  // GIC-400's GICD_CTLR is bit 0 EnableGrp0 (Secure, RAZ/WI for a
+  // Non-secure access), bit 1 EnableGrp1NS, bit 2 ARE_S and bit 3 ARE_NS
+  // (both fixed at 1 by the GIC's configuration and not writable), bit 4 RWP
+  // (self-clearing) and RES0 above - see install_ivt(). The ARE bits
+  // therefore cannot be destroyed by this write, and the value is the one
+  // install_ivt() programs, so enabling one source never changes the mode of
+  // the distributor. (The earlier value, BIT(5) | BIT(4) | BIT(2) | BIT(1),
+  // came from the GICv3 bit numbering of a distributor this SoC does not
+  // have; in GIC-400 numbering it is EnableGrp1NS plus RES0 / read-only /
+  // self-clearing bits.)
+  gicd->ctlr = BIT(1) | BIT(0);
 #else
 #ifdef GDBSTUB
   gicd->ctlr = BIT(1) | BIT(0);
@@ -280,65 +295,50 @@ void __attribute__((weak)) hook_data_abort(void)
 
 #ifdef AWBM_PLATFORM_h616
 // H616: the exception vectors cannot be copied to 0x0 (the BROM is
-// read-only there); VBAR points to _ivt. The GIC CPU interface must be
-// driven through the CP15 system registers (the memory-mapped one at
-// 0x03022000 is a Group-1 secure page that AArch32 EL1 cannot reach on
-// ARMv8), and it is *banked by interrupt group*: the framework runs
-// Non-secure (SCR_EL3.NS = 1), so it owns group 1 and every access goes to
-// the *_1 / group-1 instance (ICC_IAR1, ICC_EOIR1, ICC_BPR1, ICC_CTLR,
-// ICC_IGRPEN1). The group-0 (Secure) instances must not be touched from
-// Non-secure state.
-
-// The CRm / op2 fields of an MRC/MCR must be assembler literals, so the
-// encoding is built by the preprocessor and not in a register operand.
-// Group-1 CPU interface (all CRn = c12):
-//   ICC_BPR1   c12, c12, 3
-//   ICC_CTLR   c12, c12, 4
-//   ICC_SRE    c12, c12, 5
-//   ICC_IGRPEN1 c12, c12, 7
-// (ICC_IGRPEN0 c12, c12, 6 and the CRm = c8 bank - ICC_IAR0 c12, c8, 0,
-//  ICC_EOIR0 c12, c8, 1, ICC_BPR0 c12, c8, 3 - belong to the Secure group 0
-//  and are left alone by Non-secure code. ICC_PMR (c4, c6, 0) is common to
-//  both groups.)
-#define GIC_WRITE_ICC_C12(op2, value)                                        \
-  asm volatile("mcr p15, 0, %0, c12, c12, " #op2 : : "r"(value) : "memory")
-#define GIC_WRITE_ICC_PMR(value)                                             \
-  asm volatile("mcr p15, 0, %0, c4, c6, 0" : : "r"(value) : "memory")
+// read-only there); VBAR points to _ivt.
+//
+// The GIC setup below is the H3 setup: the H616's GIC-400 (GICv2) is driven
+// entirely through its memory-mapped Distributor (GICD_BASE, 0x03021000) and
+// its memory-mapped CPU interface (GICC_BASE, 0x03022000), which are plain
+// MMIO for AArch32 EL1 on this SoC (H616 manual 2.2.6.4 / 3.8 refers to "the
+// GIC PL400 technical reference manual and ARM GIC Architecture
+// Specification V2.0"; linux-6.1.55/arch/arm64/boot/dts/allwinner/
+// sun50i-h616.dtsi: compatible = "arm,gic-400", reg = <0x03021000 0x1000>,
+// <0x03022000 0x2000>, ...). GICC is banked per core, so each core programs
+// its own CPU interface.
+// The framework runs Non-secure (SCR.NS = 1) and puts every interrupt into
+// group 1, the group a Non-secure access owns; the group-0 (Secure) enable
+// bits of GICD_CTLR / GICC_CTLR are RAZ/WI for it, and both bits are written
+// below because that is what the in-tree GIC-400 drivers do (u-boot, Linux).
+//
+// There is no CP15 "ICC_*" access anywhere in this file: those registers are
+// the Cortex-A53's GICv3/GICv4 CPU interface, which the H616 does not
+// integrate (it attaches a GIC-400, so GICCDISABLE is HIGH and the
+// registers "are removed", DDI 0500J ch. 9 / Table A-4), and every
+// "mrc/mcr p15, ..., c12, c12, n" is an Undefined Instruction at every EL.
+// The SD-boot trace the board reported - a "mcr ..., c12, c12, 5" at
+// 0x201d8, printed as "PC 0x000201dc" because the report prints the faulting
+// address + 4 - is exactly that fault. See the comment at the top of the
+// interrupt handler, and the MPIDR[31:28] "GIC CPU support" line boot.S
+// prints, which reports this core's GIC configuration on every boot.
 
 void __attribute__((no_sanitize("all"))) install_ivt()
 {
   asm volatile("mcr p15, 0, %0, c12, c0, 0" : : "r"(&_ivt) : "memory"); // VBAR
 
-  // GICv2.1: the CPU interface system registers generate an Undefined
-  // Instruction exception until ICC_SRE.SRE is set (boot.S does this, do it
-  // again here so that install_ivt() is self-contained). The master switch
-  // ICC_SRE_EL3.{SRE,DFB,Enable} is programmed by whoever leaves EL3:
-  // aarch64_shim.S (primary core, U-Boot path), spl_enter_el1_svc() in
-  // h616_spl_head.S (primary core, SD-boot path) and _smp_trampoline_a32 in
-  // boot.S (secondary cores, entered in AArch32 EL3); without the Enable bit
-  // there, the write below reads back as 0 and no interrupt will ever be
-  // delivered.
-  uint32_t sre;
-  asm volatile("mrc p15, 0, %0, c12, c12, 5" : "=r"(sre)); // ICC_SRE
-  sre |= 3;                                                 // SRE | DFB
-  asm volatile("mcr p15, 0, %0, c12, c12, 5" : : "r"(sre) : "memory");
-  asm volatile("mrc p15, 0, %0, c12, c12, 5" : "=r"(sre));
-  if (!(sre & 1)) {
-    // ICC_SRE_EL3.Enable (bit 3, see boot.S for the layout proof) is 0 ->
-    // the ICC_* registers stay inaccessible and no interrupt will ever be
-    // delivered. Nothing can be reported here: install_ivt() runs before
-    // uart_init(), and touching the UART registers with its clock gate
-    // still closed is not safe on H616.
-    // The EL3 code (aarch64_shim.S, spl_enter_el1_svc, _smp_trampoline_a32)
-    // has to set ICC_SRE_EL3.
-  }
+  // No CP15 GIC access at all here (the earlier version of this function
+  // read/modified/wrote "ICC_SRE c12, c12, 5" and checked it back): on this
+  // SoC that register does not exist, the access is an Undefined Instruction
+  // and, at this point in the boot, it would have taken the exception vector
+  // with IRQ and FIQ masked and no console driver yet. The CPU interface is
+  // programmed through MMIO below, as on H3.
 
   volatile struct gicd_reg *gicd = (volatile struct gicd_reg *)GICD_BASE;
 
-  // The GIC-400 comes out of reset with GICD_CTLR = 0x38, i.e. ARE_S (bit 4)
-  // and ARE_NS (bit 5) set: multiple security state, group 0 = Secure, group
-  // 1 = Non-secure. All interrupts are put into group 1, the group this
-  // Non-secure software owns.
+  // A GIC-400 with security extensions comes out of reset with
+  // GICD_CTLR.ARE_S and .ARE_NS set (asymmetric / multiple security state):
+  // group 0 = Secure, group 1 = Non-secure. All interrupts are put into
+  // group 1, the group this Non-secure software owns.
   // U-Boot leaves its own interrupt sources enabled (EMAC, MMC, ...), so
   // disable everything first; the drivers of this framework enable what they
   // need. GICD_ICENABLER clears (W1C), GICD_ISENABLER sets, writing all 1s
@@ -351,38 +351,59 @@ void __attribute__((no_sanitize("all"))) install_ivt()
   // Lowest priority and CPU 0 as the target for every interrupt; writes to
   // unimplemented interrupt IDs are ignored by the GIC. ipriorityr /
   // itargetsr are byte-wide registers, the struct uses uint8_t for them.
+  // With ARE_S / ARE_NS set (the GIC-400 reset state) GICD_ITARGETSR is
+  // RAZ/WI and the target comes from the affinity routing registers, whose
+  // reset value names core 0 - what the framework wants anyway.
   for (int i = 0; i < 1024; ++i) {
     gicd->ipriorityr[i] = 0x80;
     gicd->itargetsr[i]  = 1;
   }
-  // GICD_CTLR. The GIC-400 reset value is 0x38 (ARE_S = ARE_NS = 1, i.e.
-  // "asymmetric/multiple security state"). Bits, from a Non-secure access:
-  //   bit 0 EnableGrp0   RAZ/WI (the Secure group enable)
-  //   bit 1 EnableGrp1NS the only real enable for this CPU interface
-  //   bit 2 EnableGrp1S  RAZ/WI (Secure view)
-  //   bit 4 ARE_S        RAZ/WI (Secure view)
-  //   bit 5 ARE_NS       writable - MUST be kept set: clearing it puts the
-  //                      distributor into GICv1-compatible mode, in which
-  //                      every interrupt is a *Secure Group 0* interrupt
-  //                      that a Non-secure EL1 using the Group-1 CPU
-  //                      interface can never see. A plain "ctlr = BIT(1)"
-  //                      destroys it.
-  gicd->ctlr = BIT(5) | BIT(2) | BIT(1);
+  // GICD_CTLR, in GIC-400 (GICv2 with security extensions) numbering:
+  //   bit 0 EnableGrp0    the Secure group's enable, RAZ/WI for a Non-secure
+  //                       access such as this one
+  //   bit 1 EnableGrp1NS  the enable of the group this framework uses - the
+  //                       bit that makes interrupt delivery happen
+  //   bit 2 ARE_S         fixed by the GIC's configuration (reset 1), not
+  //                       writable
+  //   bit 3 ARE_NS        likewise fixed at reset
+  //   bit 4 RWP           register write in progress, self-clearing
+  //   bits 31:5           RES0
+  // Writing bit 0 | bit 1 is what the in-tree GIC-400 code does:
+  // u-boot/arch/arm/lib/gic_64.S "mov w9, #0x3 /* EnableGrp0 | EnableGrp1 */;
+  // str w9, [x0, GICD_CTLR]" and linux-6.1.55/drivers/irqchip/irq-gic.c
+  // "writel_relaxed(GICD_ENABLE, base + GIC_DIST_CTRL)" with GICD_ENABLE =
+  // 0x1 (include/linux/irqchip/arm-gic.h). Clearing ARE_S / ARE_NS is not
+  // possible (they are read-only) and writing them has no effect, so this
+  // write cannot put the distributor into GICv1-compatible mode.
+  // The value this function used to write, BIT(5) | BIT(2) | BIT(1), was
+  // taken from the GICv3 numbering of a distributor this SoC does not have
+  // (there bits 4/5 are ARE_NS/ARE_S); in GIC-400 numbering it is
+  // EnableGrp1NS plus three RES0 / read-only / self-clearing bits, i.e. it
+  // worked by accident, and the comment said the opposite of what the
+  // hardware does.
+  gicd->ctlr = BIT(1) | BIT(0);
 
-  // CPU interface (group 1) through the system registers.
-  GIC_WRITE_ICC_C12(4, 0);    // ICC_CTLR:   EOImode = 0 -> writing ICC_EOIR1
-                              // does the priority drop *and* the
-                              // deactivation; APU = 0, PMR drop disabled
-  GIC_WRITE_ICC_C12(3, 7);    // ICC_BPR1:   all priority bits are preemption
-                              // bits, no subpriority split
-  GIC_WRITE_ICC_C12(7, 1);    // ICC_IGRPEN1: enable the group-1 CPU
-                              // interface - THIS is what makes interrupts
-                              // arrive at all, the memory-mapped GICC_CTLR
-                              // is not what a Non-secure 64-bit EL1 uses.
-  GIC_WRITE_ICC_PMR(0xff);    // ICC_PMR: signal every interrupt with a
-                              // priority < 0xff (the framework uses 1-2, the
-                              // distributor default set above is 0x80)
-  asm volatile("isb" ::: "memory");
+  // CPU interface: the memory-mapped one, exactly like the H3 path at the
+  // bottom of this file (struct gicc_reg covers the GIC-400 CPU interface:
+  // GICC_CTLR 0x000, GICC_PMR 0x004, GICC_BPR 0x008, GICC_IAR 0x00C,
+  // GICC_EOIR 0x010 - DDI 0500J ch. 9's GIC-400 CPU interface table).
+  // u-boot/arch/arm/cpu/armv7/nonsec_virt.S does "mov r1, #3 @ Enable both
+  // groups / str r1, [r3, #GICC_CTLR] / mov r1, #0xff / str r1,
+  // [r3, #GICC_PMR]" on a GIC-400; the framework's own H3 code writes
+  // GICC_CTLR = BIT(1). Group 1 is the group that matters here, bit 0 is the
+  // Secure group's enable and RAZ/WI for a Non-secure access.
+  volatile struct gicc_reg *gicc = (volatile struct gicc_reg *)GICC_BASE;
+  gicc->ctlr = BIT(1) | BIT(0);
+  gicc->pmr  = 0xff;  // signal every interrupt with a priority < 0xff (the
+                      // distributor default set above is 0x80, the drivers
+                      // use 1 for FIQ and 2 for IRQ)
+  // GICC_CTLR.EOImode (bit 10 of a security-enabled GIC-400) is left 0, so
+  // the GICC_EOIR write of the handler does the priority drop *and* the
+  // deactivation, and GICC_BPR is left at its Non-secure reset value 3 (4
+  // preemption bits, 1 subpriority bit) - the H3 path installs neither, and
+  // the framework's priorities 1 and 2 are in different preemption groups
+  // that way, so an FIQ preempts an IRQ.
+  asm volatile("dsb" ::: "memory");  // let the GIC writes reach the device
 
   asm("cpsie if;");  // Enable interrupts
 }

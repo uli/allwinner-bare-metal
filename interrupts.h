@@ -10,10 +10,27 @@ extern "C" {
   #define GIC_BASE 0x03020000
 #endif
 
-// H616: the GIC is a GIC-400 (GICv2.1) at 0x03020000; the distributor
-// (GICD_BASE, 0x03021000) is ordinary MMIO, the memory-mapped CPU interface
-// at 0x03022000 (GICC_BASE) is a Non-secure/Group-1 page that AArch32 EL1
-// cannot access on ARMv8 - use the CP15 "ICC_*" system registers there.
+// H616: the interrupt controller is a GIC-400, a GICv2 implementation
+// (H616 manual 2.2.6.4 / 3.8, which refers to "the GIC PL400 technical
+// reference manual and ARM GIC Architecture Specification V2.0";
+// linux-6.1.55/arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi:
+// compatible = "arm,gic-400", reg = <0x03021000 0x1000>, <0x03022000 0x2000>,
+// ...). The Distributor is at 0x03021000 (GICD_BASE) and the CPU interface
+// at 0x03022000 (GICC_BASE), and both are ordinary MMIO that the framework's
+// AArch32 EL1 code drives directly, like on the H3, whose GIC is a GIC-400
+// as well: struct gicc_reg below is the GIC-400 CPU interface layout of the
+// Cortex-A53 TRM (ctlr 0x000, pmr 0x004, bpr 0x008, iar 0x00C, eoir 0x010,
+// ..., dir 0x1000), banked per core.
+// The core's CP15 "ICC_*" system registers must NOT be used on this SoC:
+// they are the Cortex-A53's GICv3/GICv4 CPU interface, and their
+// configuration signal is "GICCDISABLE: ... Drive this signal HIGH when
+// using a legacy interrupt controller such as GIC-400 which does not support
+// GICv3 or GICv4", which "at reset removes access to the memory-mapped and
+// system GIC CPU Interface registers" (DDI 0500J ch. 9 / Table A-4). Every
+// "mrc/mcr p15, ..., c12, c12, n" is an Undefined Instruction here, at EL3
+// as well as at EL1. boot.S prints MPIDR[31:28] - the "GIC CPU support"
+// field of the Cortex-A53, 0 = the CP15 interface is disabled - on every
+// H616 boot, so the configuration is visible on the console.
 //
 // Shared Peripheral Interrupt numbers (H616 user manual, 3.8.1 "IRQ Table").
 // HDMI_AUDIO_IRQ (56, Audio Hub) and LCD0/LCD1_IRQ (98/99, TCON_TV) are in

@@ -103,11 +103,14 @@ void* spl_memset(void* dest, uint8_t value, uint32_t size);
 
 // ---- Exception level handoff (h616_spl_head.S) ----
 
-// Leave EL3 for good and enter the application: SCR.NS=1/RW=0 (AArch32 EL1),
-// ICC_SRE_EL3 set (the GIC system registers, which interrupts.h accesses,
-// must be enabled - the H3 has no EL3 at all, the H616 path through
-// aarch64_shim.S set them the same way), then ERET with
-// SPSR_el3 = SVC|I|F.
+// Leave EL3 for good and enter the application: SCR.NS=1/RW=0 (AArch32 EL1)
+// and SPSR = SVC|I|F, then ERET with the entry address in R14 (R14_mon).
+// No interrupt-controller setup happens here: the H616 has a GIC-400
+// (GICv2), whose Distributor and CPU interface are plain MMIO, and the core's
+// CP15 ICC_* registers - the GICv3/GICv4 CPU interface, which this SoC ties
+// off with GICCDISABLE - do not exist, so writing ICC_SRE_EL3 here would be
+// an Undefined Instruction at EL3 (that is the fault a board reported).
+// The H3 has no EL3 at all, so it has no hand-off.
 // Never returns.
 void spl_enter_el1_svc(uint32_t entry)
   __attribute__((noreturn));
