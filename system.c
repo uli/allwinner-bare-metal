@@ -79,7 +79,7 @@ void sys_init_timer(void)
 #ifdef AWBM_PLATFORM_h616
 
 // Fallback tick source: once the DE33 -> TCON-TV pipeline is up, the display
-// vblank interrupt (LCD0_IRQ, see display.c / interrupts.c) drives
+// vblank interrupt (LCD0_IRQ, see display.c / interrupts_h616.c) drives
 // tick_counter at the frame rate. If there is no display, HSTIMER0 (24MHz
 // AHB1 clock, SPI 77) ticks at 60Hz, like the display controller interrupt on
 // H3. startup.c calls this only in the "no display" case, so that the tick
@@ -217,7 +217,7 @@ void sys_wdt_guard(void)
 
   // The documented R/W1S case: bit0 stays set, bits 7:4 (the interval) are
   // writable, so take the longest interval (16s) and feed the counter from the
-  // interrupt handler (interrupts.c calls sys_wdt_feed()). WDOG_CFG_REG is left
+  // interrupt handler (interrupts_h616.c calls sys_wdt_feed()). WDOG_CFG_REG is left
   // as the earlier stage set it: if it says "only interrupt", a missed feed
   // stays harmless. The write order is manual 3.6.3.4.3, and the CTRL write is
   // what loads the counter (manual 3.6.3.3.2).

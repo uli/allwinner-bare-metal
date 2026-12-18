@@ -137,7 +137,7 @@ void startup()
   // loader, a U-Boot with CONFIG_WDT, an earlier sys_reset() - and a timeout
   // then resets the whole system.  The enable bit is R/W1S, so it may not be
   // clearable: sys_wdt_guard() disarms it, or falls back to the 16 s interval
-  // with interrupts.c feeding the counter for the application's lifetime.
+  // with interrupts_h616.c feeding the counter for the application's lifetime.
   boot_progress("sys_wdt_guard()");
   sys_wdt_guard();
 #endif
@@ -215,7 +215,7 @@ void startup()
 #endif
 
 #ifdef AWBM_PLATFORM_h616
-  // The tick comes from the display vblank interrupt (LCD0_IRQ; interrupts.c
+  // The tick comes from the display vblank interrupt (LCD0_IRQ; interrupts_h616.c
   // makes the 60 Hz tick).  HSTIMER0 is the no-display fallback only: running
   // both would double the 60 Hz rate sys_init_timer() assumes.
   //

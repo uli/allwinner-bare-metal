@@ -85,7 +85,7 @@ MCR p15, 0, r0, c14, c1, 0
 // interface at 0x03022000 (H616 manual 2.2.6.4 / 3.8;
 // linux-6.1.55/arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi:
 // compatible = "arm,gic-400"), and install_ivt() drives it through those
-// registers, like the H3 path of interrupts.c does. One exception: the
+// registers, like the H3 path of interrupts_h3.c does. One exception: the
 // per-core GICC_PMR has to be primed by a Secure write, see
 // _smp_trampoline_a32() below and 13.1.
 // The core's CP15 "ICC_*" rows are not the interface of that controller:

@@ -68,7 +68,7 @@
 #define LCD0_GINT0_LINE_FLAG   BIT(12)
 // Tick source: the vblank interrupt, once per frame - what linux and
 // Allwinner's driver enable, and the only source whose flag (bit14) is
-// observed to be cleared by the acknowledge in interrupts.c. The line
+// observed to be cleared by the acknowledge in interrupts_h616.c. The line
 // interrupt is not usable: its flag (bit12) latched with GINT1 = 0 in the
 // pre-fix log (GINT0 0xc0001000) and stayed clear with the same GINT1 and
 // bit28 enabled (GINT0 0x10004000), i.e. SY1 never reaches the programmed

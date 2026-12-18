@@ -18,9 +18,9 @@ void udelay(uint32_t d);
 // Defensive watchdog handling (the registers are documented in ccu.h, the
 // implementation in system.c): sys_wdt_guard() disarms a watchdog an earlier
 // stage armed. If the enable bit turns out to be the documented R/W1S, it sets
-// the 16s interval and sys_wdt_armed, and the interrupt handler (interrupts.c)
-// feeds the counter. Only sys_reset() arms the watchdog - a deliberate "reset
-// the board".
+// the 16s interval and sys_wdt_armed, and the interrupt handler
+// (interrupts_h616.c) feeds the counter. Only sys_reset() arms the watchdog - a
+// deliberate "reset the board".
 void sys_wdt_guard(void);
 void sys_wdt_feed(void);
 extern int sys_wdt_armed;
