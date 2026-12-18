@@ -230,13 +230,25 @@ void irq_enable(uint32_t irq)
 #ifndef JAILHOUSE
 #ifdef AWBM_PLATFORM_h616
   // The GIC-400 reset value of GICD_CTLR is 0x38 (ARE_S = ARE_NS = 1).
-  // ARE_NS (bit 5) selects the mode in which Group 1 (Non-secure) interrupts
-  // are forwarded to the CPU interface: clearing it switches the distributor
-  // into GICv1-compatible mode (every interrupt becomes a Secure Group 0
-  // interrupt), and no interrupt is ever delivered to this Non-secure EL1
-  // again. install_ivt() sets the same value, so irq_enable() must not undo
-  // it.
-  gicd->ctlr = BIT(5) | BIT(2) | BIT(1);
+  // The ARE bits select the mode in which Group 1 (Non-secure) interrupts
+  // are forwarded to the CPU interface: clearing the ARE bit that the
+  // Non-secure accesses see switches the distributor into GICv1-compatible
+  // mode (every interrupt becomes a Secure Group 0 interrupt), and no
+  // interrupt is ever delivered to this Non-secure EL1 again.
+  // Which ARE bit the Non-secure view uses is layout dependent: the GIC-400
+  // numbering (which the GIC-400 section of the ARMv8 GIC chapter follows)
+  // has ARE_S = bit 4 and ARE_NS = bit 5, while the GICv3-architecture
+  // numbering used by Linux (include/linux/irqchip/arm-gic-v3.h:
+  // GICD_CTLR_ARE_NS = (1U << 4)) and by TF-A has bit 4 ARE_NS and bit 5
+  // ARE_S. install_ivt() documents the discrepancy in detail; the summary is
+  // that bit 4 is an ARE bit in every layout, is RAZ/WI for a Non-secure
+  // access in the layouts where it is the Secure one, and is the bit Linux
+  // writes (its init is "GICD_CTLR = ARE_NS | EnableGrp1NS | EnableGrp1S" =
+  // 0x13). The framework therefore keeps bits 5 AND 4 set, which is
+  // non-destructive in both layouts (the Allwinner H616 manual documents no
+  // GICD_CTLR bits at all, so the manual cannot settle the numbering).
+  // install_ivt() sets the same value, so irq_enable() must not undo it.
+  gicd->ctlr = BIT(5) | BIT(4) | BIT(2) | BIT(1);
 #else
 #ifdef GDBSTUB
   gicd->ctlr = BIT(1) | BIT(0);

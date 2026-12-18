@@ -118,7 +118,11 @@ spl_enter_el1_svc:
   // master switch of the AArch32 view of the GIC system registers: without it
   // every ICC_* access of interrupts.c traps at EL1 with an undefined
   // instruction.
-  mov r1, #0x13
+  // ICC_SRE_EL3 = SRE(0) | DFB(1) | DIB(2) | Enable(3) | RES1(5:4) = 0x3f.
+  // Enable is bit 3, not bit 4 (boot.S documents the three in-tree sources
+  // for this layout); with Enable clear every AArch32 ICC_* system register
+  // access at EL1 is an Undefined Instruction.
+  mov r1, #0x3f
   mcr p15, 6, r1, c12, c12, 5 // ICC_SRE_EL3
   isb
 

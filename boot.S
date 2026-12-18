@@ -88,8 +88,9 @@ MCR p15, 0, r0, c14, c1, 0
 // (ICC_IAR1, ICC_EOIR1, ICC_PMR, ...) cannot be accessed at all - such an
 // access generates an Undefined Instruction exception - until the System
 // Register Enable bit is set. EL3 has to enable them for the lower exception
-// levels as well (ICC_SRE_EL3.{SRE,Enable}); that is done by aarch64_shim.S
-// and by the secondary-core trampoline below.
+// levels as well (ICC_SRE_EL3.{SRE,Enable}, where Enable is bit 3 and the
+// value the EL3 code writes is 0x3f); that is done by aarch64_shim.S and by
+// the secondary-core trampoline below.
 // DFB (bit 1) = 1 keeps the GIC from driving the FIQ input signal directly
 // (FIQ bypass) for group 0 interrupts, which the framework does not use.
 MRC p15, 0, r0, c12, c12, 5    // ICC_SRE
@@ -103,13 +104,25 @@ ISB
 ldr r0, =_ivt
 MCR p15, 0, r0, c12, c0, 0
 
-// U-Boot left its AArch64 page tables and enabled caches behind. The dirty
-// cache lines (including the freshly loaded application) have already been
-// written back by the AArch64 shim: set/way cache maintenance is only
-// guaranteed to work at the exception level that owns the caches, and
-// "MCR p15,0,r0,c7,c14,0" cleans one single set/way, so there is nothing
-// useful to do here (the MMU is off). mmu_init() runs the full set/way loop
-// from cache.S before it installs the new page tables.
+// U-Boot left its AArch64 page tables and enabled caches behind, so the
+// caches can still hold dirty lines of the AArch64 world, including of the
+// freshly loaded application. Getting them out takes the full set/way walk
+// over all cache levels (CLIDR / CSSELR / CCSIDR loop) that lives in
+// cache.S, and mmu_init() runs it from AArch32 EL1 right before it installs
+// the new page tables. A single "MCR p15, 0, r0, c7, c14, 0" here is only
+// one line of one way of one level, so it is not attempted.
+//
+// Not a reason, but a common misconception: cache maintenance is *not* a
+// no-op while the MMU is off - "Cache maintenance instructions act on the
+// target cache whether address translation is enabled or not. ... If a
+// stage of translation is disabled, they use the flat address mapping"
+// (DDI0487M G5.2.1.2), and set/way ops are not address-based at all.
+//
+// What this entry sequence does need is the I-cache and TLB invalidation
+// below: the AArch64 world fetched its instructions and built its
+// translations for a different address space, and on ARMv8 both
+// invalidations are local to this PE (G4.4.7.7, D7.5.9.12), which is fine
+// because every core runs this code for its own caches.
 MCR p15, 0, r0, c7, c5, 0       // invalidate I-cache
 MCR p15, 0, r0, c8, c7, 0       // invalidate all TLB entries
 DSB
@@ -463,14 +476,33 @@ _smp_trampoline_a32:
 	and	r0, r0, #3		// core ID
 	bl	h616_early_puthex
 #endif
-	// ICC_SRE_EL3 (S3_6_C12_C12_5) = SRE (bit 0) | DFB (bit 1) | Enable
-	// (bit 4) = 0x13. SRE enables the AArch32 view of the GICv2 CPU
-	// interface system registers, Enable makes the SRE fields of the
-	// lower exception levels (ICC_SRE_EL2 / ICC_SRE_EL1) accessible and
-	// effective. Without them every "mrc/mcr p15, 0, ..., c12, c12, n"
-	// (ICC_IAR1, ICC_EOIR1, ICC_PMR, ICC_IGRPEN1) of the AArch32 side is
-	// an Undefined Instruction exception.
-	mov	r0, #0x13
+	// ICC_SRE_EL3 (S3_6_C12_C12_5) = SRE (bit 0) | DFB (bit 1) | DIB (bit
+	// 2) | Enable (bit 3) | RES1 (bits 5:4) = 0x3f. SRE enables the
+	// AArch32 view of the GICv2 CPU interface system registers, Enable
+	// makes the SRE fields of the lower exception levels (ICC_SRE_EL2 /
+	// ICC_SRE_EL1) accessible and effective. DIB/DFB (bit 2) disable the
+	// asynchronous IRQ/FIQ "bypass" so a masked group-1 interrupt is not
+	// injected unconditionally. Without SRE/Enable every
+	// "mrc/mcr p15, 0, ..., c12, c12, n" (ICC_IAR1, ICC_EOIR1, ICC_PMR,
+	// ICC_IGRPEN1) of the AArch32 side is an Undefined Instruction
+	// exception.
+	// The Enable bit is bit 3, NOT bit 4: DDI 0487 does not describe this
+	// register in its system register chapter at all, so the layout is
+	// taken from three independent in-tree sources:
+	// linux-6.1.55/Documentation/arm64/booting.rst ("ICC_SRE_EL3.Enable
+	// (bit 3) must be initialised to 0b1 ... SRE (bit 0)"),
+	// u-boot/trusted-firmware-a/include/arch/aarch32/arch.h
+	// (SYS_ICC_SRE_EL3_ENABLE = BIT(3), _DISABLE_IRQ_BYPASS = BIT(2),
+	// _DISABLE_FIQ_BYPASS = BIT(1), _SYSTEM_REG_ENABLE = BIT(0)) and
+	// u-boot/arch/arm/lib/gic_64.S (which ORs 0xf into the register at
+	// EL3, i.e. it relies on the read-back RES1 bits, not on writing
+	// them). Bits 5:4 are RES1 and must be written as 1 so the value is
+	// layout independent; writes to RES1 bits are ignored per the RES1
+	// glossary definition in DDI 0487. The earlier value, 0x13, enabled
+	// the bypass disable (bit 1) and bit 4 (a RES1 / layout dependent bit)
+	// but left Enable (bit 3) clear, which keeps the lower EL SRE fields
+	// inaccessible.
+	mov	r0, #0x3f
 	mcr	p15, 6, r0, c12, c12, 5
 	isb
 	// SCR_EL3 (S3_0_C1_C1_0) = NS (bit 0, the framework is the Non-secure

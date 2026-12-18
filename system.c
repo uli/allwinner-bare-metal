@@ -54,7 +54,21 @@ void sys_init_timer(void)
   uint32_t t;
   uint64_t t1, t2;
 
-  // arch timer doesn't seem to need initialization
+  // The arch timer needs no initialization here, and that is not a guess:
+  // sys_get_tick() reads the physical counter with "mrrc p15, 0, ..., c14"
+  // (AArch32 MRRCP15, CNTPCT). DDI0487M G8.7.19 gives the access pseudocode
+  // for that encoding, and at "PSTATE.EL == EL1" it traps only when EL2 is
+  // enabled: AArch64 EL2 with CNTHCTL_EL2.E2H0.EL1PCTEN == 0, or AArch32 EL2
+  // with CNTHCTL.PL1PCTEN == 0. This framework runs with SCR_EL3.HCE = 0, so
+  // EL2 is not enabled at all (EL2Enabled() is false) and the read falls
+  // through to "R(t, t2) = PhysicalCountInt()".
+  // CNTKCTL needs no write either: G8.7.15 defines its purpose as "access
+  // from EL0 modes to the physical counter, virtual counter, EL1 physical
+  // timers, and the virtual timer" (PL0PCTEN bit 0, PL0VCTEN bit 1, PL0PTEN
+  // bit 9, PL0VTEN bit 8) and states "Bits [16:10]: Reserved, RES0" -- the
+  // ARMv8 AArch32 view has no EL1PCTEN field at all, and the framework never
+  // executes at EL0. CNTVOFF is irrelevant for the physical counter.
+  // The counter source is the 24 MHz oscillator (sys_per_usec = 24).
 
   t = tick_counter;
   while (t == tick_counter) {}

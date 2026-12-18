@@ -63,6 +63,30 @@ void __attribute__((interrupt("SWI"))) except_swi(void)
 // faulting PC and the frame, then halt. The mode stacks are prepared by
 // boot.S, so the "interrupt" attribute prologue and stack_dump() work; the
 // "mrc" accesses of DFSR/DFAR/IFSR/IFAR are all valid at Non-secure EL1.
+//
+// The FSR is printed raw. With short descriptors (TTBCR.EAE = 0, which is
+// what mmu_init() writes) the ARMv8 AArch32 format is the ARMv7 one
+// (DDI0487M G8.2.47/G8.2.49, DDI0406C B4.1.146/B4.1.147): FS[4:0] =
+// bits[10,3:0] is the fault type, WnR = bit[11] (1 = write), CM = bit[13]
+// (the fault came from a cache maintenance instruction), FnV = bit[16]
+// (1 = FAR is UNKNOWN, only defined for synchronous External aborts) and
+// the Domain field is bits[9:5]. The codes this framework can reach:
+//   0b00001 Alignment fault - an unaligned access with SCTLR.A = 1, and on
+//           ARMv8 also the LDM/STM-to-Device trap that SCTLR.nTLSMD
+//           controls (mmu.c sets nTLSMD = 1, so that one cannot happen)
+//   0b00101 Translation fault, level 1 - a VA outside the 4096 sections
+//           (the table covers all of the 32 bit space, so only the
+//           unaligned/TTBR0 base case can do this)
+//   0b01101 Permission fault, level 1 - the XN bit or the AP bits
+//   0b01001 Domain fault, level 1 - a section whose Domain field is not 0:
+//           mmu.c maps everything into domain 0 and sets DACR = 0b11
+//           (Manager) for it, so any mapping with a non-zero domain field
+//           faults here
+//   0b01000 Synchronous External abort - an MMIO access with nothing behind
+//           it (e.g. probing an unpopulated DRAM channel)
+// 0b10110 (SError exception) is what an *asynchronous* external abort
+// reports, which is the DRAM probe's failure mode before the MMU is on.
+// FAR is only trustworthy when FnV = 0; IFSR/IFAR use the same format.
 // The stack protector is disabled here: this handler runs with the stack
 // registers of a mode the C runtime does not set up (and it is the code that
 // has to report a smashed stack), and the frame of an "interrupt" handler
