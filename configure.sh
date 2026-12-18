@@ -236,7 +236,7 @@ rm lwip.files
 
 SOURCES="boot.S startup.c uart.c ports.c mmu.c mmu_h3.c system.c display.c display_de.c display_h3.c \
 	interrupts.c interrupts_h3.c \
-	audio_hdmi.c audio_i2s.c exceptions.c cache.S display_filter.c \
+	audio_hdmi.c audio_hdmi_h3.c audio_i2s.c audio_i2s_h3.c exceptions.c cache.S display_filter.c \
 	dma.c rtc.c smp.c smp_h3.c spinlock.c ubsan.c tve.c \
 	libc_common.c libc_io.c"
 
@@ -267,7 +267,7 @@ fi
 if test "$PLATFORM" == h616; then
   SOURCES="boot.S startup.c uart.c ports.c mmu.c mmu_h616.c system.c display.c display_de.c display_h616.c \
       interrupts.c interrupts_h616.c \
-      audio_hdmi.c audio_i2s.c exceptions.c cache.S display_filter.c \
+      audio_hdmi.c audio_hdmi_h616.c audio_i2s.c audio_i2s_h616.c exceptions.c cache.S display_filter.c \
       dma.c rtc.c smp.c smp_h616.c spinlock.c ubsan.c tve.c emac_h616.c fs.c usb.c \
       network.c ${COREFILES} ${CORE4FILES} ${NETIFFILES} ${HTTPFILES} \
       ${TFTPFILES} $LWIPDIR/api/err.c \
