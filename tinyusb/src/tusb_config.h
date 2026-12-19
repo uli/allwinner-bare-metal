@@ -80,8 +80,12 @@
 #endif
 
 //--------------------------------------------------------------------
-// DEVICE CONFIGURATION
+// HOST CONFIGURATION
 //--------------------------------------------------------------------
+
+// Number of independent OHCI host controllers served by one tinyusb stack;
+// device addresses are unique across all of them.
+#define CFG_TUSB_HOST_CONTROLLER_COUNT 3
 
 #define CFG_TUH_HUB                 1
 #define CFG_TUH_CDC                 0
@@ -90,7 +94,7 @@
 #define CFG_TUSB_HOST_HID_GENERIC   0 // (not yet supported)
 #define CFG_TUH_MSC                 1
 
-#define CFG_TUSB_HOST_DEVICE_MAX    (CFG_TUH_HUB ? 5 : 1) // normal hub has 4 ports
+#define CFG_TUSB_HOST_DEVICE_MAX    (CFG_TUSB_HOST_CONTROLLER_COUNT * (CFG_TUH_HUB ? 5 : 1))
 
 //------------- CLASS -------------//
 #define CFG_TUD_CDC                 0

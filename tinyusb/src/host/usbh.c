@@ -193,8 +193,12 @@ bool usbh_init(void)
     }
   }
 
-  TU_ASSERT(hcd_init());
-  hcd_int_enable(TUH_OPT_RHPORT);
+  //------------- host controllers -------------//
+  for (uint8_t c = 0; c < CFG_TUSB_HOST_CONTROLLER_COUNT; c++)
+  {
+    TU_ASSERT(hcd_init(c));
+    hcd_int_enable(c);
+  }
 
   return true;
 }

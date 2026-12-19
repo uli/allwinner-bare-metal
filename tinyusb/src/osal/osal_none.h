@@ -176,7 +176,11 @@ static inline void _osal_q_lock(osal_queue_t qhdl)
 #endif
 
 #if TUSB_OPT_HOST_ENABLED
-  if (qhdl->role == OPT_MODE_HOST) hcd_int_disable(TUH_OPT_RHPORT);
+  // all host controllers feed one shared event queue
+  if (qhdl->role == OPT_MODE_HOST)
+  {
+    for (uint8_t c = 0; c < CFG_TUSB_HOST_CONTROLLER_COUNT; c++) hcd_int_disable(c);
+  }
 #endif
 }
 
@@ -188,7 +192,10 @@ static inline void _osal_q_unlock(osal_queue_t qhdl)
 #endif
 
 #if TUSB_OPT_HOST_ENABLED
-  if (qhdl->role == OPT_MODE_HOST) hcd_int_enable(TUH_OPT_RHPORT);
+  if (qhdl->role == OPT_MODE_HOST)
+  {
+    for (uint8_t c = 0; c < CFG_TUSB_HOST_CONTROLLER_COUNT; c++) hcd_int_enable(c);
+  }
 #endif
 }
 

@@ -54,15 +54,22 @@
 //--------------------------------------------------------------------+
 // MACRO CONSTANT TYPEDEF
 //--------------------------------------------------------------------+
+#ifndef CFG_TUSB_HOST_CONTROLLER_COUNT
+#define CFG_TUSB_HOST_CONTROLLER_COUNT 1
+#endif
+
 #if CFG_TUSB_MCU == OPT_MCU_H3
-/* The host controllers are instantiated once per port: "USB" is defined to
- * 1, 2 or 3 by ohci1.c .. ohci3.c, and AWBM_OHCI_BASE_FOR() pastes it onto
- * the per-port base address from usb.h (included via chip.h). The H3
- * formula "USB0_BASE + 0x400 + USB*0x1000" cannot be used in general: on
- * the H616 the port modules are not uniformly spaced. */
-#define OHCI_REG               ((ohci_registers_t *) AWBM_OHCI_BASE_FOR(USB))
+/* One OHCI instance per host controller. The H616 port modules are not
+ * uniformly spaced, so the base addresses come from a table (see usb.h);
+ * controller 0 is the port wired to USB1. */
+static const uint32_t ohci_reg_base[CFG_TUSB_HOST_CONTROLLER_COUNT] = {
+  [0] = USB1_OHCI_BASE,
+  [1] = USB2_OHCI_BASE,
+  [2] = USB3_OHCI_BASE,
+};
+#define OHCI_REG(_controller)  ((ohci_registers_t *) ohci_reg_base[_controller])
 #else
-#define OHCI_REG               ((ohci_registers_t *) LPC_USB_BASE)
+#define OHCI_REG(_controller)  ((ohci_registers_t *) LPC_USB_BASE)
 #endif
 
 enum {
@@ -145,15 +152,29 @@ enum {
 //--------------------------------------------------------------------+
 // INTERNAL OBJECT & FUNCTION DECLARATION
 //--------------------------------------------------------------------+
-CFG_TUSB_MEM_SECTION ATTR_ALIGNED(256) STATIC_VAR ohci_data_t ohci_data;
+CFG_TUSB_MEM_SECTION ATTR_ALIGNED(256) STATIC_VAR ohci_data_t ohci_data[CFG_TUSB_HOST_CONTROLLER_COUNT];
 
-static ohci_ed_t * const p_ed_head[] =
+static inline ohci_ed_t * ed_head_of(ohci_data_t * d, uint8_t xfer_type) ATTR_ALWAYS_INLINE;
+static inline ohci_ed_t * ed_head_of(ohci_data_t * d, uint8_t xfer_type)
 {
-    [TUSB_XFER_CONTROL]     = &ohci_data.control[0].ed,
-    [TUSB_XFER_BULK   ]     = &ohci_data.bulk_head_ed,
-    [TUSB_XFER_INTERRUPT]   = &ohci_data.period_head_ed,
-    [TUSB_XFER_ISOCHRONOUS] = NULL // TODO Isochronous
-};
+  return (xfer_type == TUSB_XFER_CONTROL)     ? &d->control[0].ed   :
+         (xfer_type == TUSB_XFER_BULK)        ? &d->bulk_head_ed     :
+         (xfer_type == TUSB_XFER_INTERRUPT)   ? &d->period_head_ed   : NULL; // TODO Isochronous
+}
+
+/* Device addresses are unique across all controllers; the controller a
+ * device is on is recorded in its usbh entry during enumeration. */
+static inline ohci_data_t * ohci_of_dev(uint8_t dev_addr) ATTR_ALWAYS_INLINE;
+static inline ohci_data_t * ohci_of_dev(uint8_t dev_addr)
+{
+  return &ohci_data[_usbh_devices[dev_addr].core_id];
+}
+
+static inline ohci_registers_t * ohci_reg_of_dev(uint8_t dev_addr) ATTR_ALWAYS_INLINE;
+static inline ohci_registers_t * ohci_reg_of_dev(uint8_t dev_addr)
+{
+  return OHCI_REG(_usbh_devices[dev_addr].core_id);
+}
 
 static void ed_list_insert(ohci_ed_t * p_pre, ohci_ed_t * p_ed);
 static void ed_list_remove(ohci_ed_t * p_head, ohci_ed_t * p_ed);
@@ -164,46 +185,49 @@ static ohci_ed_t * ed_list_find_previous(ohci_ed_t const * p_head, ohci_ed_t con
 // USBH-HCD API
 //--------------------------------------------------------------------+
 // Initialization according to 5.1.1.4
-bool hcd_init(void)
+bool hcd_init(uint8_t controller)
 {
+  ohci_data_t * const d = &ohci_data[controller];
+  ohci_registers_t * const reg = OHCI_REG(controller);
+
   //------------- Data Structure init -------------//
-  tu_memclr(&ohci_data, sizeof(ohci_data_t));
+  tu_memclr(d, sizeof(ohci_data_t));
   for(uint8_t i=0; i<32; i++)
   { // assign all interrupt pointes to period head ed
-    ohci_data.hcca.interrupt_table[i] = (uint32_t) &ohci_data.period_head_ed;
+    d->hcca.interrupt_table[i] = (uint32_t) &d->period_head_ed;
   }
 
-  ohci_data.control[0].ed.skip  = 1;
-  ohci_data.bulk_head_ed.skip   = 1;
-  ohci_data.period_head_ed.skip = 1;
+  d->control[0].ed.skip  = 1;
+  d->bulk_head_ed.skip   = 1;
+  d->period_head_ed.skip = 1;
 
   // reset controller
-  OHCI_REG->command_status_bit.controller_reset = 1;
+  reg->command_status_bit.controller_reset = 1;
   // HcCommandStatus.HCR self-clears within 10 us (OHCI 5.1.1.4). The bound
   // keeps a controller that never comes out of reset (gated / unclocked block)
   // from freezing the caller: this osal has no task switch, the caller is the
   // application's usb_init().
-  for (uint32_t i = 0; i < 1000000u && OHCI_REG->command_status_bit.controller_reset; i++) {}
+  for (uint32_t i = 0; i < 1000000u && reg->command_status_bit.controller_reset; i++) {}
 
   //------------- init ohci registers -------------//
-  OHCI_REG->control_head_ed = (uint32_t) &ohci_data.control[0].ed;
-  OHCI_REG->bulk_head_ed    = (uint32_t) &ohci_data.bulk_head_ed;
-  OHCI_REG->hcca            = (uint32_t) &ohci_data.hcca;
+  reg->control_head_ed = (uint32_t) &d->control[0].ed;
+  reg->bulk_head_ed    = (uint32_t) &d->bulk_head_ed;
+  reg->hcca            = (uint32_t) &d->hcca;
 
-  OHCI_REG->interrupt_disable = OHCI_REG->interrupt_enable; // disable all interrupts
-  OHCI_REG->interrupt_status  = OHCI_REG->interrupt_status; // clear current set bits
-  OHCI_REG->interrupt_enable  = OHCI_INT_WRITEBACK_DONEHEAD_MASK | OHCI_INT_RESUME_DETECTED_MASK |
+  reg->interrupt_disable = reg->interrupt_enable; // disable all interrupts
+  reg->interrupt_status  = reg->interrupt_status; // clear current set bits
+  reg->interrupt_enable  = OHCI_INT_WRITEBACK_DONEHEAD_MASK | OHCI_INT_RESUME_DETECTED_MASK |
       OHCI_INT_UNRECOVERABLE_ERROR_MASK | /*OHCI_INT_FRAME_OVERFLOW_MASK |*/ OHCI_INT_RHPORT_STATUS_CHANGE_MASK |
       OHCI_INT_MASTER_ENABLE_MASK;
 
-  OHCI_REG->control |= OHCI_CONTROL_CONTROL_BULK_RATIO | OHCI_CONTROL_LIST_CONTROL_ENABLE_MASK |
+  reg->control |= OHCI_CONTROL_CONTROL_BULK_RATIO | OHCI_CONTROL_LIST_CONTROL_ENABLE_MASK |
        OHCI_CONTROL_LIST_BULK_ENABLE_MASK | OHCI_CONTROL_LIST_PERIODIC_ENABLE_MASK; // TODO Isochronous
 
-  OHCI_REG->frame_interval = (OHCI_FMINTERVAL_FSMPS << 16) | OHCI_FMINTERVAL_FI;
-  OHCI_REG->periodic_start = (OHCI_FMINTERVAL_FI * 9) / 10; // Periodic start is 90% of frame interval
+  reg->frame_interval = (OHCI_FMINTERVAL_FSMPS << 16) | OHCI_FMINTERVAL_FI;
+  reg->periodic_start = (OHCI_FMINTERVAL_FI * 9) / 10; // Periodic start is 90% of frame interval
 
-  OHCI_REG->control_bit.hc_functional_state = OHCI_CONTROL_FUNCSTATE_OPERATIONAL; // make HC's state to operational state TODO use this to suspend (save power)
-  OHCI_REG->rh_status_bit.local_power_status_change = 1; // set global power for ports
+  reg->control_bit.hc_functional_state = OHCI_CONTROL_FUNCSTATE_OPERATIONAL; // make HC's state to operational state TODO use this to suspend (save power)
+  reg->rh_status_bit.local_power_status_change = 1; // set global power for ports
 
   return true;
 }
@@ -213,20 +237,17 @@ bool hcd_init(void)
 //--------------------------------------------------------------------+
 void hcd_port_reset(uint8_t hostid)
 {
-  (void) hostid;
-  OHCI_REG->rhport_status[0] = OHCI_RHPORT_PORT_RESET_STATUS_MASK;
+  OHCI_REG(hostid)->rhport_status[0] = OHCI_RHPORT_PORT_RESET_STATUS_MASK;
 }
 
 bool hcd_port_connect_status(uint8_t hostid)
 {
-  (void) hostid;
-  return OHCI_REG->rhport_status_bit[0].current_connect_status;
+  return OHCI_REG(hostid)->rhport_status_bit[0].current_connect_status;
 }
 
 tusb_speed_t hcd_port_speed_get(uint8_t hostid)
 {
-  (void) hostid;
-  return OHCI_REG->rhport_status_bit[0].low_speed_device_attached ? TUSB_SPEED_LOW : TUSB_SPEED_FULL;
+  return OHCI_REG(hostid)->rhport_status_bit[0].low_speed_device_attached ? TUSB_SPEED_LOW : TUSB_SPEED_FULL;
 }
 
 // TODO refractor abtract later
@@ -287,15 +308,16 @@ static void gtd_init(ohci_gtd_t* p_td, void* data_ptr, uint16_t total_bytes)
 }
 
 
-bool  hcd_pipe_control_open(uint8_t dev_addr, uint8_t max_packet_size)
+bool  hcd_pipe_control_open(uint8_t rhport, uint8_t dev_addr, uint8_t max_packet_size)
 {
-  ohci_ed_t* p_ed = &ohci_data.control[dev_addr].ed;
+  ohci_data_t * const d = &ohci_data[rhport];
+  ohci_ed_t* p_ed = &d->control[dev_addr].ed;
 
   ed_init(p_ed, dev_addr, max_packet_size, 0, TUSB_XFER_CONTROL, 0); // TODO binterval of control is ignored
 
   if ( dev_addr != 0 )
   { // insert to control head
-    ed_list_insert( p_ed_head[TUSB_XFER_CONTROL], p_ed);
+    ed_list_insert( ed_head_of(d, TUSB_XFER_CONTROL), p_ed);
   }else
   {
     p_ed->skip = 0; // addr0 is used as static control head --> only need to clear skip bit
@@ -347,16 +369,16 @@ bool  hcd_pipe_control_open(uint8_t dev_addr, uint8_t max_packet_size)
 //  return true;
 //}
 
-bool hcd_pipe_control_close(uint8_t dev_addr)
+bool hcd_pipe_control_close(uint8_t rhport, uint8_t dev_addr)
 {
-  ohci_ed_t* const p_ed = &ohci_data.control[dev_addr].ed;
+  ohci_ed_t* const p_ed = &ohci_data[rhport].control[dev_addr].ed;
 
   if ( dev_addr == 0 )
   { // addr0 serves as static head --> only set skip bitx
     p_ed->skip = 1;
   }else
   {
-    ed_list_remove( p_ed_head[ ed_get_xfer_type(p_ed)], p_ed );
+    ed_list_remove( ed_head_of(&ohci_data[rhport], ed_get_xfer_type(p_ed)), p_ed );
 
     // TODO refractor to be USBH
     _usbh_devices[dev_addr].state = TUSB_DEVICE_STATE_UNPLUG;
@@ -368,25 +390,22 @@ bool hcd_pipe_control_close(uint8_t dev_addr)
 bool hcd_edpt_open(uint8_t rhport, uint8_t dev_addr, tusb_desc_endpoint_t const* ep_desc)
 {
   // FIXME control only for now
-  (void) rhport;
-  return hcd_pipe_control_open(dev_addr, ep_desc->wMaxPacketSize.size);
+  return hcd_pipe_control_open(rhport, dev_addr, ep_desc->wMaxPacketSize.size);
 }
 
 bool hcd_edpt_close(uint8_t rhport, uint8_t dev_addr, uint8_t ep_addr)
 {
   // FIXME control only for now
-  (void) rhport;
   (void) ep_addr;
 
-  return hcd_pipe_control_close(dev_addr);
+  return hcd_pipe_control_close(rhport, dev_addr);
 }
 
 bool hcd_setup_send(uint8_t rhport, uint8_t dev_addr, uint8_t const setup_packet[8])
 {
-  (void) rhport;
-
-  ohci_ed_t* p_ed = &ohci_data.control[dev_addr].ed;
-  ohci_gtd_t *p_setup  = &ohci_data.control[dev_addr].gtd[0];
+  ohci_data_t * const d = &ohci_data[rhport];
+  ohci_ed_t* p_ed = &d->control[dev_addr].ed;
+  ohci_gtd_t *p_setup  = &d->control[dev_addr].gtd[0];
 
   gtd_init(p_setup, (void*) setup_packet, 8);
   p_setup->index       = dev_addr;
@@ -397,14 +416,14 @@ bool hcd_setup_send(uint8_t rhport, uint8_t dev_addr, uint8_t const setup_packet
   //------------- Attach TDs list to Control Endpoint -------------//
   p_ed->td_head.address = (uint32_t) p_setup;
 
-  OHCI_REG->command_status_bit.control_list_filled = 1;
+  OHCI_REG(rhport)->command_status_bit.control_list_filled = 1;
 
   return true;
 }
 
 bool hcd_edpt_xfer(uint8_t rhport, uint8_t dev_addr, uint8_t ep_addr, uint8_t * buffer, uint16_t buflen)
 {
-  (void) rhport;
+  ohci_data_t * const d = &ohci_data[rhport];
 
   uint8_t const epnum = edpt_number(ep_addr);
   uint8_t const dir   = edpt_dir(ep_addr);
@@ -412,8 +431,8 @@ bool hcd_edpt_xfer(uint8_t rhport, uint8_t dev_addr, uint8_t ep_addr, uint8_t * 
   // FIXME control only for now
   if ( epnum == 0 )
   {
-    ohci_ed_t* const p_ed = &ohci_data.control[dev_addr].ed;
-    ohci_gtd_t *p_data  = &ohci_data.control[dev_addr].gtd[0];
+    ohci_ed_t* const p_ed = &d->control[dev_addr].ed;
+    ohci_gtd_t *p_data  = &d->control[dev_addr].gtd[0];
 
     gtd_init(p_data, buffer, buflen);
 
@@ -424,7 +443,7 @@ bool hcd_edpt_xfer(uint8_t rhport, uint8_t dev_addr, uint8_t ep_addr, uint8_t * 
 
     p_ed->td_head.address = (uint32_t) p_data;
 
-    OHCI_REG->command_status_bit.control_list_filled = 1;
+    OHCI_REG(rhport)->command_status_bit.control_list_filled = 1;
   }
 
   return true;
@@ -436,23 +455,25 @@ bool hcd_edpt_xfer(uint8_t rhport, uint8_t dev_addr, uint8_t ep_addr, uint8_t * 
 static inline uint8_t ed_get_index(ohci_ed_t const * const p_ed) ATTR_PURE ATTR_ALWAYS_INLINE;
 static inline uint8_t ed_get_index(ohci_ed_t const * const p_ed)
 {
-  return p_ed - ohci_data.device[p_ed->device_address-1].ed;
+  uint8_t const dev_addr = p_ed->device_address;
+  return p_ed - ohci_data[_usbh_devices[dev_addr].core_id].device[dev_addr-1].ed;
 }
 
 static inline ohci_ed_t * ed_from_pipe_handle(pipe_handle_t pipe_hdl) ATTR_PURE ATTR_ALWAYS_INLINE;
 static inline ohci_ed_t * ed_from_pipe_handle(pipe_handle_t pipe_hdl)
 {
-  return &ohci_data.device[pipe_hdl.dev_addr-1].ed[pipe_hdl.index];
+  return &ohci_of_dev(pipe_hdl.dev_addr)->device[pipe_hdl.dev_addr-1].ed[pipe_hdl.index];
 }
 
 static inline ohci_ed_t * ed_find_free(uint8_t dev_addr) ATTR_PURE ATTR_ALWAYS_INLINE;
 static inline ohci_ed_t * ed_find_free(uint8_t dev_addr)
 {
+  ohci_data_t * const d = ohci_of_dev(dev_addr);
   for(uint8_t i = 0; i < HCD_MAX_ENDPOINT; i++)
   {
-    if ( !ohci_data.device[dev_addr-1].ed[i].used )
+    if ( !d->device[dev_addr-1].ed[i].used )
     {
-      return &ohci_data.device[dev_addr-1].ed[i];
+      return &d->device[dev_addr-1].ed[i];
     }
   }
 
@@ -509,7 +530,7 @@ pipe_handle_t hcd_pipe_open(uint8_t dev_addr, tusb_desc_endpoint_t const * p_end
             p_endpoint_desc->bmAttributes.xfer, p_endpoint_desc->bInterval );
   p_ed->td_tail.class_code = class_code;
 
-  ed_list_insert( p_ed_head[p_endpoint_desc->bmAttributes.xfer], p_ed );
+  ed_list_insert( ed_head_of(ohci_of_dev(dev_addr), p_endpoint_desc->bmAttributes.xfer), p_ed );
 
   return (pipe_handle_t)
   {
@@ -521,11 +542,12 @@ pipe_handle_t hcd_pipe_open(uint8_t dev_addr, tusb_desc_endpoint_t const * p_end
 
 static ohci_gtd_t * gtd_find_free(uint8_t dev_addr)
 {
+  ohci_data_t * const d = ohci_of_dev(dev_addr);
   for(uint8_t i=0; i < HCD_MAX_XFER; i++)
   {
-    if (!ohci_data.device[dev_addr-1].gtd[i].used)
+    if (!d->device[dev_addr-1].gtd[i].used)
     {
-      return &ohci_data.device[dev_addr-1].gtd[i];
+      return &d->device[dev_addr-1].gtd[i];
     }
   }
 
@@ -579,7 +601,7 @@ tusb_error_t  hcd_pipe_xfer(pipe_handle_t pipe_hdl, uint8_t buffer[], uint16_t t
 
   tusb_xfer_type_t xfer_type = ed_get_xfer_type( ed_from_pipe_handle(pipe_hdl) );
 
-  if (TUSB_XFER_BULK == xfer_type) OHCI_REG->command_status_bit.bulk_list_filled = 1;
+  if (TUSB_XFER_BULK == xfer_type) ohci_reg_of_dev(pipe_hdl.dev_addr)->command_status_bit.bulk_list_filled = 1;
 
   return TUSB_ERROR_NONE;
 }
@@ -591,7 +613,7 @@ tusb_error_t  hcd_pipe_close(pipe_handle_t pipe_hdl)
 {
   ohci_ed_t * const p_ed = ed_from_pipe_handle(pipe_hdl);
 
-  ed_list_remove( p_ed_head[ ed_get_xfer_type(p_ed)], p_ed );
+  ed_list_remove( ed_head_of(ohci_of_dev(pipe_hdl.dev_addr), ed_get_xfer_type(p_ed)), p_ed );
 
   return TUSB_ERROR_FAILED;
 }
@@ -630,7 +652,7 @@ tusb_error_t hcd_pipe_clear_stall(pipe_handle_t pipe_hdl)
   p_ed->td_head.toggle            = 0; // reset data toggle
   p_ed->td_head.halted            = 0;
 
-  if ( TUSB_XFER_BULK == ed_get_xfer_type(p_ed) ) OHCI_REG->command_status_bit.bulk_list_filled = 1;
+  if ( TUSB_XFER_BULK == ed_get_xfer_type(p_ed) ) ohci_reg_of_dev(pipe_hdl.dev_addr)->command_status_bit.bulk_list_filled = 1;
 
   return TUSB_ERROR_NONE;
 }
@@ -657,23 +679,23 @@ static ohci_td_item_t* list_reverse(ohci_td_item_t* td_head)
   return td_reverse_head;
 }
 
-static inline bool gtd_is_control(ohci_gtd_t const * const p_qtd) ATTR_CONST ATTR_ALWAYS_INLINE;
-static inline bool gtd_is_control(ohci_gtd_t const * const p_qtd)
+static inline bool gtd_is_control(ohci_gtd_t const * const p_qtd, ohci_data_t const * d) ATTR_CONST ATTR_ALWAYS_INLINE;
+static inline bool gtd_is_control(ohci_gtd_t const * const p_qtd, ohci_data_t const * d)
 {
-  return ((uint32_t) p_qtd) < ((uint32_t) ohci_data.device); // check ohci_data_t for memory layout
+  return ((uint32_t) p_qtd) < ((uint32_t) d->device); // check ohci_data_t for memory layout
 }
 
-static inline ohci_ed_t* gtd_get_ed(ohci_gtd_t const * const p_qtd) ATTR_PURE ATTR_ALWAYS_INLINE;
-static inline ohci_ed_t* gtd_get_ed(ohci_gtd_t const * const p_qtd)
+static inline ohci_ed_t* gtd_get_ed(ohci_gtd_t const * const p_qtd, ohci_data_t * d) ATTR_PURE ATTR_ALWAYS_INLINE;
+static inline ohci_ed_t* gtd_get_ed(ohci_gtd_t const * const p_qtd, ohci_data_t * d)
 {
-  if ( gtd_is_control(p_qtd) )
+  if ( gtd_is_control(p_qtd, d) )
   {
-    return &ohci_data.control[p_qtd->index].ed;
+    return &d->control[p_qtd->index].ed;
   }else
   {
-    uint8_t dev_addr_idx = (((uint32_t)p_qtd) - ((uint32_t)ohci_data.device)) / sizeof(ohci_data.device[0]);
+    uint8_t dev_addr_idx = (((uint32_t)p_qtd) - ((uint32_t)d->device)) / sizeof(d->device[0]);
 
-    return &ohci_data.device[dev_addr_idx].ed[p_qtd->index];
+    return &d->device[dev_addr_idx].ed[p_qtd->index];
   }
 }
 
@@ -686,12 +708,12 @@ static inline uint32_t gtd_xfer_byte_left(uint32_t buffer_end, uint32_t current_
 
 static void done_queue_isr(uint8_t hostid)
 {
-  (void) hostid;
+  ohci_data_t * const d = &ohci_data[hostid];
 
   uint8_t max_loop = (CFG_TUSB_HOST_DEVICE_MAX+1)*(HCD_MAX_XFER+OHCI_MAX_ITD);
 
   // done head is written in reversed order of completion --> need to reverse the done queue first
-  ohci_td_item_t* td_head = list_reverse ( (ohci_td_item_t*) tu_align16(ohci_data.hcca.done_head) );
+  ohci_td_item_t* td_head = list_reverse ( (ohci_td_item_t*) tu_align16(d->hcca.done_head) );
 
   while( td_head != NULL && max_loop > 0)
   {
@@ -704,7 +726,7 @@ static void done_queue_isr(uint8_t hostid)
     p_qtd->used = 0; // free TD
     if ( (p_qtd->delay_interrupt == OHCI_INT_ON_COMPLETE_YES) || (event != XFER_RESULT_SUCCESS) )
     {
-      ohci_ed_t * const p_ed  = gtd_get_ed(p_qtd);
+      ohci_ed_t * const p_ed  = gtd_get_ed(p_qtd, d);
 
       uint32_t const xferred_bytes = p_qtd->expected_bytes - gtd_xfer_byte_left((uint32_t) p_qtd->buffer_end, (uint32_t) p_qtd->current_buffer_pointer);
 
@@ -740,28 +762,29 @@ static void done_queue_isr(uint8_t hostid)
 
 void hal_hcd_isr(uint8_t hostid)
 {
-  uint32_t const int_en     = OHCI_REG->interrupt_enable;
-  uint32_t const int_status = OHCI_REG->interrupt_status & int_en;
+  ohci_registers_t * const reg = OHCI_REG(hostid);
+  uint32_t const int_en     = reg->interrupt_enable;
+  uint32_t const int_status = reg->interrupt_status & int_en;
 
   if (int_status == 0) return;
 
   //------------- RootHub status -------------//
   if ( int_status & OHCI_INT_RHPORT_STATUS_CHANGE_MASK )
   {
-    uint32_t const rhport_status = OHCI_REG->rhport_status[0] & OHCI_RHPORT_ALL_CHANGE_MASK;
+    uint32_t const rhport_status = reg->rhport_status[0] & OHCI_RHPORT_ALL_CHANGE_MASK;
 
     // TODO dual port is not yet supported
     if ( rhport_status & OHCI_RHPORT_CONNECT_STATUS_CHANGE_MASK )
     {
       // TODO check if remote wake-up
-      if ( OHCI_REG->rhport_status_bit[0].current_connect_status )
+      if ( reg->rhport_status_bit[0].current_connect_status )
       {
         // TODO reset port immediately, without this controller will got 2-3 (debouncing connection status change)
-        OHCI_REG->rhport_status[0] = OHCI_RHPORT_PORT_RESET_STATUS_MASK;
-        usbh_hcd_rhport_plugged_isr(0);
+        reg->rhport_status[0] = OHCI_RHPORT_PORT_RESET_STATUS_MASK;
+        usbh_hcd_rhport_plugged_isr(hostid);
       }else
       {
-        usbh_hcd_rhport_unplugged_isr(0);
+        usbh_hcd_rhport_unplugged_isr(hostid);
       }
     }
 
@@ -770,7 +793,7 @@ void hal_hcd_isr(uint8_t hostid)
 
     }
 
-    OHCI_REG->rhport_status[0] = rhport_status; // acknowledge all interrupt
+    reg->rhport_status[0] = rhport_status; // acknowledge all interrupt
   }
 
   //------------- Transfer Complete -------------//
@@ -779,7 +802,7 @@ void hal_hcd_isr(uint8_t hostid)
     done_queue_isr(hostid);
   }
 
-  OHCI_REG->interrupt_status = int_status; // Acknowledge handled interrupt
+  reg->interrupt_status = int_status; // Acknowledge handled interrupt
 }
 //--------------------------------------------------------------------+
 // HELPER
