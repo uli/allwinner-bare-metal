@@ -10,9 +10,8 @@
 #include "system.h"
 #include "util.h"
 
-void usb1_hal_hcd_isr(uint8_t hostid);
-void usb2_hal_hcd_isr(uint8_t hostid);
-void usb3_hal_hcd_isr(uint8_t hostid);
+// tinyusb OHCI handler; the controller index selects the host port (0 = USB1).
+void hal_hcd_isr(uint8_t controller);
 
 extern uint32_t _ivt;
 
@@ -109,9 +108,9 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
   // USB OHCI host controllers (one per port): the tinyusb handler
   // acknowledges the source itself (HcInterruptStatus), the GICC_EOIR below
   // is all the GIC needs.
-  case USB1_OHCI_IRQ: usb1_hal_hcd_isr(0); break;
-  case USB2_OHCI_IRQ: usb2_hal_hcd_isr(0); break;
-  case USB3_OHCI_IRQ: usb3_hal_hcd_isr(0); break;
+  case USB1_OHCI_IRQ: hal_hcd_isr(0); break;
+  case USB2_OHCI_IRQ: hal_hcd_isr(1); break;
+  case USB3_OHCI_IRQ: hal_hcd_isr(2); break;
 
   case GPIOC_IRQ: eint_port = 2; break;
   case GPIOF_IRQ: eint_port = 5; break;

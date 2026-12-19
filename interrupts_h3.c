@@ -11,9 +11,8 @@
 #include "system.h"
 #include "util.h"
 
-void usb1_hal_hcd_isr(uint8_t hostid);
-void usb2_hal_hcd_isr(uint8_t hostid);
-void usb3_hal_hcd_isr(uint8_t hostid);
+// tinyusb OHCI handler; the controller index selects the host port (0 = USB1).
+void hal_hcd_isr(uint8_t controller);
 
 extern uint32_t _ivt;
 
@@ -39,13 +38,13 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
 
   // USB controllers
   if (irq_pending(107))
-    usb1_hal_hcd_isr(0);
+    hal_hcd_isr(0);
 
   if (irq_pending(109))
-    usb2_hal_hcd_isr(0);
+    hal_hcd_isr(1);
 
   if (irq_pending(111))
-    usb3_hal_hcd_isr(0);
+    hal_hcd_isr(2);
 
   // LCD controllers 0 and 1
   // NB: Only one of these will be enabled at any time.

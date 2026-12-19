@@ -6,48 +6,19 @@
 #include "system.h"
 #include "mmu.h"
 
-/*
- * This uses tinyusb in an especially hacky way. Tinyusb only supports one
- * host controller, and the codebase is not easy to fix regarding that. The
- * host stack has been described as "under rework" for years, so that is not
- * likely to get fixed anytime soon.
- *
- * As a workaround, this implementation uses some preprocessor trickery to
- * compile (almost) the entire tinyusb library once for each host
- * controller, each time redefining its function names with a different
- * prefix (usb#_). Is this hacky? Yes. Is it worse than having to fix the
- * host stack code? No.
- */
-
 #include <tusb.h>
+#include <host/usbh_hcd.h>
 
-bool usb1_tusb_init(void);
-bool usb2_tusb_init(void);
-bool usb3_tusb_init(void);
-
-void usb1_diskio_init(void);
-void usb2_diskio_init(void);
-void usb3_diskio_init(void);
-
-tusb_error_t usb1_tuh_hid_keyboard_get_report(uint8_t dev_addr, void * p_report);
-tusb_error_t usb2_tuh_hid_keyboard_get_report(uint8_t dev_addr, void * p_report);
-tusb_error_t usb3_tuh_hid_keyboard_get_report(uint8_t dev_addr, void * p_report);
-tusb_error_t usb1_tuh_hid_mouse_get_report(uint8_t dev_addr, void * p_report);
-tusb_error_t usb2_tuh_hid_mouse_get_report(uint8_t dev_addr, void * p_report);
-tusb_error_t usb3_tuh_hid_mouse_get_report(uint8_t dev_addr, void * p_report);
-tusb_error_t usb1_tuh_hid_generic_get_report(uint8_t dev_addr, void * p_report);
-tusb_error_t usb2_tuh_hid_generic_get_report(uint8_t dev_addr, void * p_report);
-tusb_error_t usb3_tuh_hid_generic_get_report(uint8_t dev_addr, void * p_report);
-int usb1_tuh_hid_generic_get_report_size(uint8_t dev_addr);
-int usb2_tuh_hid_generic_get_report_size(uint8_t dev_addr);
-int usb3_tuh_hid_generic_get_report_size(uint8_t dev_addr);
-bool usb1_tuh_hidh_interface_set_report(uint8_t dev_addr, uint8_t data);
-bool usb2_tuh_hidh_interface_set_report(uint8_t dev_addr, uint8_t data);
-bool usb3_tuh_hidh_interface_set_report(uint8_t dev_addr, uint8_t data);
-
-void usb1_tusb_task(void);
-void usb2_tusb_task(void);
-void usb3_tusb_task(void);
+/*
+ * tinyusb is compiled once and serves all three host controllers. Device
+ * addresses are unique across them, so the class callbacks only receive a
+ * dev_addr; the controller, and with it the framework's 1-based hcd number,
+ * is recovered from the device table (core_id is set during enumeration).
+ */
+static uint8_t usb_hcd_of(uint8_t dev_addr)
+{
+  return _usbh_devices[dev_addr].core_id + 1;
+}
 
 // Module base address of each host port, indexed by port number - 1. The H3
 // modules are uniformly spaced, the H616's (0x05200000, 0x05310000,
@@ -244,14 +215,8 @@ void usb_init() {
   h616_usb_bringup();
 #endif
 
-  // tinyusb core + classes and the fatfs glue, all compiled once per port
-  usb1_tusb_init();
-  usb2_tusb_init();
-  usb3_tusb_init();
-
-  usb1_diskio_init();
-  usb2_diskio_init();
-  usb3_diskio_init();
+  // tinyusb core, host stack and class drivers, compiled once for all ports
+  tusb_init();
 }
 
 #include <common/binary.h>
@@ -296,40 +261,24 @@ void __attribute__((weak)) usb_vbus_enable(int port)
 #endif
 }
 
-void usb1_hcd_int_enable(uint8_t rhport)
+void hcd_int_enable(uint8_t controller)
 {
-  (void)rhport;		// bogus, always zero
-  irq_enable(USB1_OHCI_INT);
+  switch (controller) {
+    case 0: irq_enable(USB1_OHCI_INT);  break;
+    case 1: irq_enable(USB2_OHCI_INT);  break;
+    case 2: irq_enable(USB3_OHCI_INT);  break;
+    default: break;
+  }
 }
 
-void usb1_hcd_int_disable(uint8_t rhport)
+void hcd_int_disable(uint8_t controller)
 {
-  (void)rhport;
-  irq_disable(USB1_OHCI_INT);
-}
-
-void usb2_hcd_int_enable(uint8_t rhport)
-{
-  (void)rhport;
-  irq_enable(USB2_OHCI_INT);
-}
-
-void usb2_hcd_int_disable(uint8_t rhport)
-{
-  (void)rhport;
-  irq_disable(USB2_OHCI_INT);
-}
-
-void usb3_hcd_int_enable(uint8_t rhport)
-{
-  (void)rhport;
-  irq_enable(USB3_OHCI_INT);
-}
-
-void usb3_hcd_int_disable(uint8_t rhport)
-{
-  (void)rhport;
-  irq_disable(USB3_OHCI_INT);
+  switch (controller) {
+    case 0: irq_disable(USB1_OHCI_INT);  break;
+    case 1: irq_disable(USB2_OHCI_INT);  break;
+    case 2: irq_disable(USB3_OHCI_INT);  break;
+    default: break;
+  }
 }
 
 uint32_t tusb_hal_millis(void)
@@ -339,13 +288,8 @@ uint32_t tusb_hal_millis(void)
 
 static hid_keyboard_report_t usb_keyboard_report __attribute__ ((section ("UNCACHED")));
 
-static void keyboard_get_report(int hcd, uint8_t dev_addr, uint8_t *report) {
-  switch (hcd) {
-  case 1: usb1_tuh_hid_keyboard_get_report(dev_addr, report); break;
-  case 2: usb2_tuh_hid_keyboard_get_report(dev_addr, report); break;
-  case 3: usb3_tuh_hid_keyboard_get_report(dev_addr, report); break;
-  default: break;
-  }
+static void keyboard_get_report(uint8_t dev_addr, uint8_t *report) {
+  tuh_hid_keyboard_get_report(dev_addr, report);
 }
 
 /*
@@ -366,12 +310,10 @@ static void keyboard_mounted(uint8_t hcd, uint8_t dev_addr)
 {
   // application set-up
   hook_usb_keyboard_mounted(hcd, dev_addr);
-  keyboard_get_report(hcd, dev_addr, (uint8_t*) &usb_keyboard_report); // first report
+  keyboard_get_report(dev_addr, (uint8_t*) &usb_keyboard_report); // first report
 }
 
-void usb1_tuh_hid_keyboard_mounted_cb(uint8_t dev_addr) { keyboard_mounted(1, dev_addr); }
-void usb2_tuh_hid_keyboard_mounted_cb(uint8_t dev_addr) { keyboard_mounted(2, dev_addr); }
-void usb3_tuh_hid_keyboard_mounted_cb(uint8_t dev_addr) { keyboard_mounted(3, dev_addr); }
+void tuh_hid_keyboard_mounted_cb(uint8_t dev_addr) { keyboard_mounted(usb_hcd_of(dev_addr), dev_addr); }
 
 static void keyboard_unmounted(uint8_t hcd, uint8_t dev_addr)
 {
@@ -379,18 +321,12 @@ static void keyboard_unmounted(uint8_t hcd, uint8_t dev_addr)
   hook_usb_keyboard_unmounted(hcd, dev_addr);
 }
 
-void usb1_tuh_hid_keyboard_unmounted_cb(uint8_t dev_addr) { keyboard_unmounted(1, dev_addr); }
-void usb2_tuh_hid_keyboard_unmounted_cb(uint8_t dev_addr) { keyboard_unmounted(2, dev_addr); }
-void usb3_tuh_hid_keyboard_unmounted_cb(uint8_t dev_addr) { keyboard_unmounted(3, dev_addr); }
+void tuh_hid_keyboard_unmounted_cb(uint8_t dev_addr) { keyboard_unmounted(usb_hcd_of(dev_addr), dev_addr); }
 
 bool usb_keyboard_set_leds(int hcd, uint8_t dev_addr, uint8_t leds)
 {
-  switch (hcd) {
-    case 1: return usb1_tuh_hidh_interface_set_report(dev_addr, leds);
-    case 2: return usb2_tuh_hidh_interface_set_report(dev_addr, leds);
-    case 3: return usb3_tuh_hidh_interface_set_report(dev_addr, leds);
-    default: return false;;
-  }
+  (void) hcd;
+  return tuh_hidh_interface_set_report(dev_addr, leds);
 }
 
 void __attribute__((weak)) hook_usb_keyboard_report(int hcd, uint8_t dev_addr, hid_keyboard_report_t *r)
@@ -411,50 +347,39 @@ static void keyboard_isr(int hcd, uint8_t dev_addr, xfer_result_t event)
   {
     case XFER_RESULT_SUCCESS:
       hook_usb_keyboard_report(hcd, dev_addr, &usb_keyboard_report);
-      keyboard_get_report(hcd, dev_addr, (uint8_t*) &usb_keyboard_report);
+      keyboard_get_report(dev_addr, (uint8_t*) &usb_keyboard_report);
       break;
 
     case XFER_RESULT_FAILED:
-      keyboard_get_report(hcd, dev_addr, (uint8_t*) &usb_keyboard_report); // ignore & continue
+      keyboard_get_report(dev_addr, (uint8_t*) &usb_keyboard_report); // ignore & continue
       break;
 
     default :
     break;
   }
 }
-void usb1_tuh_hid_keyboard_isr(uint8_t dev_addr, xfer_result_t event) { keyboard_isr(1, dev_addr, event); }
-void usb2_tuh_hid_keyboard_isr(uint8_t dev_addr, xfer_result_t event) { keyboard_isr(2, dev_addr, event); }
-void usb3_tuh_hid_keyboard_isr(uint8_t dev_addr, xfer_result_t event) { keyboard_isr(3, dev_addr, event); }
+void tuh_hid_keyboard_isr(uint8_t dev_addr, xfer_result_t event) { keyboard_isr(usb_hcd_of(dev_addr), dev_addr, event); }
 
 static hid_mouse_report_t usb_mouse_report __attribute__ ((section ("UNCACHED")));
 
-static void mouse_get_report(int hcd, uint8_t dev_addr, uint8_t *report) {
-  switch (hcd) {
-  case 1: usb1_tuh_hid_mouse_get_report(dev_addr, report); break;
-  case 2: usb2_tuh_hid_mouse_get_report(dev_addr, report); break;
-  case 3: usb3_tuh_hid_mouse_get_report(dev_addr, report); break;
-  default: break;
-  }
+static void mouse_get_report(uint8_t dev_addr, uint8_t *report) {
+  tuh_hid_mouse_get_report(dev_addr, report);
 }
 
 static void mouse_mounted(int hcd, uint8_t dev_addr)
 {
   // application set-up
   printf("\na Mouse device (hcd %d, address %d) is mounted\n", hcd, dev_addr);
-  mouse_get_report(hcd, dev_addr, (uint8_t*) &usb_mouse_report); // first report
+  mouse_get_report(dev_addr, (uint8_t*) &usb_mouse_report); // first report
 }
-void usb1_tuh_hid_mouse_mounted_cb(uint8_t dev_addr) { mouse_mounted(1, dev_addr); }
-void usb2_tuh_hid_mouse_mounted_cb(uint8_t dev_addr) { mouse_mounted(2, dev_addr); }
-void usb3_tuh_hid_mouse_mounted_cb(uint8_t dev_addr) { mouse_mounted(3, dev_addr); }
+void tuh_hid_mouse_mounted_cb(uint8_t dev_addr) { mouse_mounted(usb_hcd_of(dev_addr), dev_addr); }
 
 static void mouse_unmounted(int hcd, uint8_t dev_addr)
 {
   // application tear-down
   printf("\na Mouse device (hcd %d, address %d) is unmounted\n", hcd, dev_addr);
 }
-void usb1_tuh_hid_mouse_unmounted_cb(uint8_t dev_addr) { mouse_unmounted(1, dev_addr); }
-void usb2_tuh_hid_mouse_unmounted_cb(uint8_t dev_addr) { mouse_unmounted(2, dev_addr); }
-void usb3_tuh_hid_mouse_unmounted_cb(uint8_t dev_addr) { mouse_unmounted(3, dev_addr); }
+void tuh_hid_mouse_unmounted_cb(uint8_t dev_addr) { mouse_unmounted(usb_hcd_of(dev_addr), dev_addr); }
 
 void __attribute__((weak)) hook_usb_mouse_report(int hcd, uint8_t dev_addr, hid_mouse_report_t *r)
 {
@@ -474,47 +399,34 @@ void mouse_isr(int hcd, uint8_t dev_addr, xfer_result_t event)
   {
     case XFER_RESULT_SUCCESS:
       hook_usb_mouse_report(hcd, dev_addr, &usb_mouse_report);
-      mouse_get_report(hcd, dev_addr, (uint8_t*) &usb_mouse_report);
+      mouse_get_report(dev_addr, (uint8_t*) &usb_mouse_report);
     break;
 
     case XFER_RESULT_FAILED:
-      mouse_get_report(hcd, dev_addr, (uint8_t*) &usb_mouse_report); // ignore & continue
+      mouse_get_report(dev_addr, (uint8_t*) &usb_mouse_report); // ignore & continue
     break;
 
     default :
     break;
   }
 }
-void usb1_tuh_hid_mouse_isr(uint8_t dev_addr, xfer_result_t event) { mouse_isr(1, dev_addr, event); }
-void usb2_tuh_hid_mouse_isr(uint8_t dev_addr, xfer_result_t event) { mouse_isr(2, dev_addr, event); }
-void usb3_tuh_hid_mouse_isr(uint8_t dev_addr, xfer_result_t event) { mouse_isr(3, dev_addr, event); }
+void tuh_hid_mouse_isr(uint8_t dev_addr, xfer_result_t event) { mouse_isr(usb_hcd_of(dev_addr), dev_addr, event); }
 
 void usb_task(void)
 {
-  usb1_tusb_task();
-  usb2_tusb_task();
-  usb3_tusb_task();
+  tusb_task();
 }
 
 static hid_generic_report_t usb_generic_report __attribute__ ((section ("UNCACHED")));
 
-static void generic_get_report(int hcd, uint8_t dev_addr, uint8_t *report) {
-  switch (hcd) {
-  case 1: usb1_tuh_hid_generic_get_report(dev_addr, report); break;
-  case 2: usb2_tuh_hid_generic_get_report(dev_addr, report); break;
-  case 3: usb3_tuh_hid_generic_get_report(dev_addr, report); break;
-  default: break;
-  }
+static void generic_get_report(uint8_t dev_addr, uint8_t *report) {
+  tusb_error_t rc = tuh_hid_generic_get_report(dev_addr, report);
+  (void) rc;   // best-effort; a failed transfer is re-armed by the isr
 }
 
-static int generic_report_size(uint8_t hcd, uint8_t dev_addr)
+static int generic_report_size(uint8_t dev_addr)
 {
-  switch (hcd) {
-  case 1: return usb1_tuh_hid_generic_get_report_size(dev_addr); break;
-  case 2: return usb2_tuh_hid_generic_get_report_size(dev_addr); break;
-  case 3: return usb3_tuh_hid_generic_get_report_size(dev_addr); break;
-  default: return -1;
-  }
+  return tuh_hid_generic_get_report_size(dev_addr);
 }
 
 void __attribute__((weak)) hook_usb_generic_mounted(const usb_generic_device_t *dev)
@@ -522,24 +434,17 @@ void __attribute__((weak)) hook_usb_generic_mounted(const usb_generic_device_t *
   (void)dev;
 }
 
-// God, why is there no API for that? :(
-#include <host/usbh_hcd.h>
-extern usbh_device_t usb1__usbh_devices[CFG_TUSB_HOST_DEVICE_MAX+1];
-extern usbh_device_t usb2__usbh_devices[CFG_TUSB_HOST_DEVICE_MAX+1];
-extern usbh_device_t usb3__usbh_devices[CFG_TUSB_HOST_DEVICE_MAX+1];
-
 /*
  * Enumeration diagnostics. Tinyusb reports a device only once one of its
  * class drivers has mounted it: a device that is detected on a port and then
  * fails a control transfer aborts enum_task() with a bare
- * "enum_task: <line>: failed" line that names no port. The per-port
- * instantiation of tinyusb's application callbacks (tinyusb/src/redef.h
- * prefixes them) reports attach, enumeration and failure; the weak hooks can
- * be overridden by an application.
+ * "enum_task: <line>: failed" line that names no port. The application
+ * callbacks report attach, enumeration and failure; the weak hooks can be
+ * overridden by an application.
  */
 #if CFG_TUSB_DEBUG
-extern char const *const usb1_tusb_strerr[TUSB_ERROR_COUNT];   // tusb.c, once per port
-#define usb_error_name(e) usb1_tusb_strerr[e]
+extern char const *const tusb_strerr[TUSB_ERROR_COUNT];   // tusb.c
+#define usb_error_name(e) tusb_strerr[e]
 #else
 #define usb_error_name(e) "unknown error"
 #endif
@@ -554,17 +459,6 @@ enum {
   RHPORT_SUSPEND_CHANGE = BIT_(18), RHPORT_OVERCURRENT_CHANGE = BIT_(19),
   RHPORT_RESET_CHANGE = BIT_(20),
 };
-
-// tinyusb is instantiated per port, so each port has its own device table
-static usbh_device_t *usb_device_table(int hcd)
-{
-  switch (hcd) {
-  case 1: return usb1__usbh_devices;
-  case 2: return usb2__usbh_devices;
-  case 3: return usb3__usbh_devices;
-  }
-  return NULL;
-}
 
 static const char *usb_speed_name(uint8_t speed)
 {
@@ -602,17 +496,14 @@ static void usb_print_classes(uint32_t flags)
     printf(" none");
 }
 
-// address 0 is the enumeration address and is never a mounted device
+// address 0 is the enumeration address and is never a mounted device; the
+// single global device table is filtered by the controller each entry belongs to
 static void usb_dump_devices(int hcd)
 {
-  usbh_device_t *table = usb_device_table(hcd);
-
-  if (!table)
-    return;
   for (uint8_t addr = 1; addr <= CFG_TUSB_HOST_DEVICE_MAX; addr++) {
-    usbh_device_t *dev = &table[addr];
+    usbh_device_t *dev = &_usbh_devices[addr];
 
-    if (dev->state == TUSB_DEVICE_STATE_UNPLUG)
+    if (dev->state == TUSB_DEVICE_STATE_UNPLUG || dev->core_id != hcd - 1)
       continue;
     printf("usb%d: addr %u %04x:%04x %s speed, %s, %u interface(s), classes:",
            hcd, addr, dev->vendor_id, dev->product_id,
@@ -675,11 +566,8 @@ void __attribute__((weak)) hook_usb_device_attached(int hcd,
 
 void __attribute__((weak)) hook_usb_device_enumerated(int hcd, uint8_t dev_addr)
 {
-  usbh_device_t *table = usb_device_table(hcd);
-  usbh_device_t *dev = table ? &table[dev_addr] : NULL;
+  usbh_device_t *dev = &_usbh_devices[dev_addr];
 
-  if (!dev)
-    return;
   printf("usb%d: device %u enumerated, %04x:%04x %s speed, %u interface(s), classes:",
          hcd, dev_addr, dev->vendor_id, dev->product_id,
          usb_speed_name(dev->speed), dev->interface_count);
@@ -696,32 +584,18 @@ void __attribute__((weak)) hook_usb_device_failed(int hcd, tusb_error_t error)
 }
 
 /*
- * tinyusb's per-port application callbacks. attached_cb runs while the
- * device descriptor is being read and picks the configuration (1 is the only
- * one the framework handles); mount_succeed_cb runs once the class drivers
- * of the device have opened; mount_failed_cb is entered by usbh.c when
- * enum_task() aborts.
+ * tinyusb's application callbacks, shared by all host controllers. The device
+ * being enumerated is dev0, so attached_cb and mount_failed_cb read its
+ * core_id for the controller; mount_succeed_cb's dev_addr already carries it.
  */
-uint8_t usb1_tuh_device_attached_cb(tusb_desc_device_t const *desc)
-{ hook_usb_device_attached(1, desc); return 1; }
-uint8_t usb2_tuh_device_attached_cb(tusb_desc_device_t const *desc)
-{ hook_usb_device_attached(2, desc); return 1; }
-uint8_t usb3_tuh_device_attached_cb(tusb_desc_device_t const *desc)
-{ hook_usb_device_attached(3, desc); return 1; }
+uint8_t tuh_device_attached_cb(tusb_desc_device_t const *desc)
+{ hook_usb_device_attached(_usbh_devices[0].core_id + 1, desc); return 1; }
 
-void usb1_tuh_device_mount_succeed_cb(uint8_t dev_addr)
-{ hook_usb_device_enumerated(1, dev_addr); }
-void usb2_tuh_device_mount_succeed_cb(uint8_t dev_addr)
-{ hook_usb_device_enumerated(2, dev_addr); }
-void usb3_tuh_device_mount_succeed_cb(uint8_t dev_addr)
-{ hook_usb_device_enumerated(3, dev_addr); }
+void tuh_device_mount_succeed_cb(uint8_t dev_addr)
+{ hook_usb_device_enumerated(usb_hcd_of(dev_addr), dev_addr); }
 
-void usb1_tuh_device_mount_failed_cb(tusb_error_t error, tusb_desc_device_t const *desc)
-{ (void)desc; hook_usb_device_failed(1, error); }
-void usb2_tuh_device_mount_failed_cb(tusb_error_t error, tusb_desc_device_t const *desc)
-{ (void)desc; hook_usb_device_failed(2, error); }
-void usb3_tuh_device_mount_failed_cb(tusb_error_t error, tusb_desc_device_t const *desc)
-{ (void)desc; hook_usb_device_failed(3, error); }
+void tuh_device_mount_failed_cb(tusb_error_t error, tusb_desc_device_t const *desc)
+{ (void)desc; hook_usb_device_failed(_usbh_devices[0].core_id + 1, error); }
 
 static void generic_mounted(uint8_t hcd, uint8_t dev_addr, uint8_t *report_desc, int report_desc_len, usbh_device_t *usbh_dev)
 {
@@ -734,18 +608,17 @@ static void generic_mounted(uint8_t hcd, uint8_t dev_addr, uint8_t *report_desc,
     .dev_addr = dev_addr,
     .report_desc = report_desc,
     .report_desc_len = report_desc_len,
-    .report_len = generic_report_size(hcd, dev_addr),
+    .report_len = generic_report_size(dev_addr),
     .vendor_id = usbh_dev->vendor_id,
     .product_id = usbh_dev->product_id,
   };
   hook_usb_generic_mounted(&dev);
 
-  generic_get_report(hcd, dev_addr, (uint8_t*) &usb_generic_report); // first report
+  generic_get_report(dev_addr, (uint8_t*) &usb_generic_report); // first report
 }
 
-void usb1_tuh_hid_generic_mounted_cb(uint8_t dev_addr, uint8_t *report_desc, int report_desc_len) { generic_mounted(1, dev_addr, report_desc, report_desc_len, &usb1__usbh_devices[dev_addr]); }
-void usb2_tuh_hid_generic_mounted_cb(uint8_t dev_addr, uint8_t *report_desc, int report_desc_len) { generic_mounted(2, dev_addr, report_desc, report_desc_len, &usb2__usbh_devices[dev_addr]); }
-void usb3_tuh_hid_generic_mounted_cb(uint8_t dev_addr, uint8_t *report_desc, int report_desc_len) { generic_mounted(3, dev_addr, report_desc, report_desc_len, &usb3__usbh_devices[dev_addr]); }
+void tuh_hid_generic_mounted_cb(uint8_t dev_addr, uint8_t *report_desc, int report_desc_len)
+{ generic_mounted(usb_hcd_of(dev_addr), dev_addr, report_desc, report_desc_len, &_usbh_devices[dev_addr]); }
 
 void __attribute__((weak)) hook_usb_generic_unmounted(const usb_generic_device_t *dev)
 {
@@ -763,13 +636,11 @@ static void generic_unmounted(uint8_t hcd, uint8_t dev_addr)
   hook_usb_generic_unmounted(&dev);
 }
 
-void usb1_tuh_hid_generic_unmounted_cb(uint8_t dev_addr) { generic_unmounted(1, dev_addr); }
-void usb2_tuh_hid_generic_unmounted_cb(uint8_t dev_addr) { generic_unmounted(2, dev_addr); }
-void usb3_tuh_hid_generic_unmounted_cb(uint8_t dev_addr) { generic_unmounted(3, dev_addr); }
+void tuh_hid_generic_unmounted_cb(uint8_t dev_addr) { generic_unmounted(usb_hcd_of(dev_addr), dev_addr); }
 
 void __attribute__((weak)) hook_usb_generic_report(int hcd, uint8_t dev_addr, hid_generic_report_t *r)
 {
-  printf("genrep %d/%d sz %d %02X %02X %02X %02X\n", hcd, dev_addr, generic_report_size(hcd, dev_addr),
+  printf("genrep %d/%d sz %d %02X %02X %02X %02X\n", hcd, dev_addr, generic_report_size(dev_addr),
 	 r->data[0],
 	 r->data[1],
 	 r->data[2],
@@ -784,29 +655,26 @@ static void generic_isr(int hcd, uint8_t dev_addr, xfer_result_t event)
   {
     case XFER_RESULT_SUCCESS:
       hook_usb_generic_report(hcd, dev_addr, &usb_generic_report);
-      generic_get_report(hcd, dev_addr, (uint8_t*) &usb_generic_report);
+      generic_get_report(dev_addr, (uint8_t*) &usb_generic_report);
       break;
 
     case XFER_RESULT_FAILED:
-      generic_get_report(hcd, dev_addr, (uint8_t*) &usb_generic_report); // ignore & continue
+      generic_get_report(dev_addr, (uint8_t*) &usb_generic_report); // ignore & continue
       break;
 
     default :
     break;
   }
 }
-void usb1_tuh_hid_generic_isr(uint8_t dev_addr, xfer_result_t event) { generic_isr(1, dev_addr, event); }
-void usb2_tuh_hid_generic_isr(uint8_t dev_addr, xfer_result_t event) { generic_isr(2, dev_addr, event); }
-void usb3_tuh_hid_generic_isr(uint8_t dev_addr, xfer_result_t event) { generic_isr(3, dev_addr, event); }
+void tuh_hid_generic_isr(uint8_t dev_addr, xfer_result_t event) { generic_isr(usb_hcd_of(dev_addr), dev_addr, event); }
 
 static void msc_isr(int hcd, uint8_t dev_addr, xfer_result_t event, uint32_t xferred_bytes)
 {
   (void) hcd;  (void) dev_addr;  (void) event;  (void) xferred_bytes;
 }
 
-void usb1_tuh_msc_isr(uint8_t dev_addr, xfer_result_t event, uint32_t xferred_bytes) { msc_isr(1, dev_addr, event, xferred_bytes); }
-void usb2_tuh_msc_isr(uint8_t dev_addr, xfer_result_t event, uint32_t xferred_bytes) { msc_isr(2, dev_addr, event, xferred_bytes); }
-void usb3_tuh_msc_isr(uint8_t dev_addr, xfer_result_t event, uint32_t xferred_bytes) { msc_isr(3, dev_addr, event, xferred_bytes); }
+void tuh_msc_isr(uint8_t dev_addr, xfer_result_t event, uint32_t xferred_bytes)
+{ msc_isr(usb_hcd_of(dev_addr), dev_addr, event, xferred_bytes); }
 
 #include "fatfs/ff.h"
 
@@ -822,13 +690,6 @@ static struct usb_drive_t {
   { "/usb2", 0, 0 },
   { "/usb3", 0, 0 },
 };
-
-uint8_t usb1_disk_initialize(BYTE pdrv);
-uint8_t usb2_disk_initialize(BYTE pdrv);
-uint8_t usb3_disk_initialize(BYTE pdrv);
-uint8_t usb1_disk_deinitialize(BYTE pdrv);
-uint8_t usb2_disk_deinitialize(BYTE pdrv);
-uint8_t usb3_disk_deinitialize(BYTE pdrv);
 
 void msc_mounted_cb(int hcd, uint8_t dev_addr)
 {
@@ -849,22 +710,13 @@ void msc_mounted_cb(int hcd, uint8_t dev_addr)
   usb_drives[logical_vol].dev_addr = dev_addr;
   usb_drives[logical_vol].hcd = hcd;
 
-  switch (hcd) {
-    case 1: usb1_disk_initialize(dev_addr - 1); break;
-    case 2: usb2_disk_initialize(dev_addr - 1); break;
-    case 3: usb3_disk_initialize(dev_addr - 1); break;
-  };
-
-  // XXX: cannot use disk_is_ready(), it's an inline function and not prefixed with usb?_
   int res;
   if ((res = f_mount(&fatfs[logical_vol], usb_drives[logical_vol].name, 1)) != FR_OK) {
     printf("mount failed, %d\n", res);
   }
 }
 
-void usb1_tuh_msc_mounted_cb(uint8_t dev_addr) { msc_mounted_cb(1, dev_addr); }
-void usb2_tuh_msc_mounted_cb(uint8_t dev_addr) { msc_mounted_cb(2, dev_addr); }
-void usb3_tuh_msc_mounted_cb(uint8_t dev_addr) { msc_mounted_cb(3, dev_addr); }
+void tuh_msc_mounted_cb(uint8_t dev_addr) { msc_mounted_cb(usb_hcd_of(dev_addr), dev_addr); }
 
 static struct usb_drive_t *get_logical_volume(int hcd, uint8_t dev_addr)
 {
@@ -887,23 +739,11 @@ void msc_unmounted_cb(int hcd, uint8_t dev_addr)
 
   f_unmount(dr->name);
   dr->dev_addr = 0;
-
-  switch (hcd) {
-    case 1: usb1_disk_deinitialize(dev_addr - 1); break;
-    case 2: usb2_disk_deinitialize(dev_addr - 1); break;
-    case 3: usb3_disk_deinitialize(dev_addr - 1); break;
-  };
 }
 
-void usb1_tuh_msc_unmounted_cb(uint8_t dev_addr) { msc_unmounted_cb(1, dev_addr); }
-void usb2_tuh_msc_unmounted_cb(uint8_t dev_addr) { msc_unmounted_cb(2, dev_addr); }
-void usb3_tuh_msc_unmounted_cb(uint8_t dev_addr) { msc_unmounted_cb(3, dev_addr); }
+void tuh_msc_unmounted_cb(uint8_t dev_addr) { msc_unmounted_cb(usb_hcd_of(dev_addr), dev_addr); }
 
 #include "fatfs/diskio.h"
-
-DRESULT usb1_disk_read ( BYTE pdrv, BYTE *buff, DWORD sector, UINT count );
-DRESULT usb2_disk_read ( BYTE pdrv, BYTE *buff, DWORD sector, UINT count );
-DRESULT usb3_disk_read ( BYTE pdrv, BYTE *buff, DWORD sector, UINT count );
 
 // The OHCI data stage DMAs into / from the fatfs application buffer, and the
 // USB master does not snoop the write-back cache, so the range has to be
@@ -921,89 +761,63 @@ DRESULT usb3_disk_read ( BYTE pdrv, BYTE *buff, DWORD sector, UINT count );
 #define USB_STORAGE_FLUSH_WRITE(buff, count)
 #endif
 
+// The MSC read/write calls only queue the transfer; the OHCI data stage runs
+// to completion in ISR context. udelay() in the poll also stops GCC from
+// folding the loop into an endless empty loop.
+static void usb_wait_for_io_complete(uint8_t dev_addr)
+{
+  while (tuh_msc_is_busy(dev_addr))
+    udelay(10);
+}
+
 DRESULT usb_disk_read ( BYTE pdrv, BYTE *buff, DWORD sector, UINT count )
 {
   struct usb_drive_t *dr = &usb_drives[pdrv - 2];
 
+  if (!dr->dev_addr)
+    return RES_NOTRDY;
+
   USB_STORAGE_FLUSH_READ(buff, count);
 
-  switch (dr->hcd) {
-    case 1: return usb1_disk_read(dr->dev_addr - 1, buff, sector, count);
-    case 2: return usb2_disk_read(dr->dev_addr - 1, buff, sector, count);
-    case 3: return usb3_disk_read(dr->dev_addr - 1, buff, sector, count);
-  }
+  if (tuh_msc_read10(dr->dev_addr, 0, buff, sector, count) != TUSB_ERROR_NONE)
+    return RES_ERROR;
 
-  return RES_NOTRDY;
+  usb_wait_for_io_complete(dr->dev_addr);
+  return RES_OK;
 }
-
-DRESULT usb1_disk_write ( BYTE pdrv, const BYTE *buff, DWORD sector, UINT count );
-DRESULT usb2_disk_write ( BYTE pdrv, const BYTE *buff, DWORD sector, UINT count );
-DRESULT usb3_disk_write ( BYTE pdrv, const BYTE *buff, DWORD sector, UINT count );
 
 DRESULT usb_disk_write ( BYTE pdrv, const BYTE *buff, DWORD sector, UINT count )
 {
   struct usb_drive_t *dr = &usb_drives[pdrv - 2];
 
+  if (!dr->dev_addr)
+    return RES_NOTRDY;
+
   USB_STORAGE_FLUSH_WRITE(buff, count);
 
-  switch (dr->hcd) {
-    case 1: return usb1_disk_write(dr->dev_addr - 1, buff, sector, count);
-    case 2: return usb2_disk_write(dr->dev_addr - 1, buff, sector, count);
-    case 3: return usb3_disk_write(dr->dev_addr - 1, buff, sector, count);
-  }
+  if (tuh_msc_write10(dr->dev_addr, 0, buff, sector, count) != TUSB_ERROR_NONE)
+    return RES_ERROR;
 
-  return RES_NOTRDY;
+  usb_wait_for_io_complete(dr->dev_addr);
+  return RES_OK;
 }
-
-DSTATUS usb1_disk_status(BYTE pdrv);
-DSTATUS usb2_disk_status(BYTE pdrv);
-DSTATUS usb3_disk_status(BYTE pdrv);
 
 DSTATUS usb_disk_status(BYTE pdrv)
 {
-  struct usb_drive_t *dr = &usb_drives[pdrv - 2];
-
-  switch (dr->hcd) {
-    case 1: return usb1_disk_status(dr->dev_addr - 1);
-    case 2: return usb2_disk_status(dr->dev_addr - 1);
-    case 3: return usb3_disk_status(dr->dev_addr - 1);
-  }
-
-  return STA_NOINIT;
+  return (&usb_drives[pdrv - 2])->dev_addr ? 0 : STA_NOINIT;
 }
 
-DSTATUS usb1_disk_initialize(BYTE pdrv);
-DSTATUS usb2_disk_initialize(BYTE pdrv);
-DSTATUS usb3_disk_initialize(BYTE pdrv);
-
+// fatfs calls this from f_mount(), right after msc_mounted_cb() recorded the
+// dev_addr; a drive with a mounted device is ready.
 DSTATUS usb_disk_initialize(BYTE pdrv)
 {
-  struct usb_drive_t *dr = &usb_drives[pdrv - 2];
-
-  switch (dr->hcd) {
-    case 1: return usb1_disk_initialize(dr->dev_addr - 1);
-    case 2: return usb2_disk_initialize(dr->dev_addr - 1);
-    case 3: return usb3_disk_initialize(dr->dev_addr - 1);
-  }
-
-  return STA_NOINIT;
+  return (&usb_drives[pdrv - 2])->dev_addr ? 0 : STA_NOINIT;
 }
-
-DRESULT usb1_disk_ioctl ( BYTE pdrv, BYTE cmd, void *buff );
-DRESULT usb2_disk_ioctl ( BYTE pdrv, BYTE cmd, void *buff );
-DRESULT usb3_disk_ioctl ( BYTE pdrv, BYTE cmd, void *buff );
 
 DRESULT usb_disk_ioctl ( BYTE pdrv, BYTE cmd, void *buff )
 {
-  struct usb_drive_t *dr = &usb_drives[pdrv - 2];
-
-  switch (dr->hcd) {
-    case 1: return usb1_disk_ioctl(dr->dev_addr - 1, cmd, buff);
-    case 2: return usb2_disk_ioctl(dr->dev_addr - 1, cmd, buff);
-    case 3: return usb3_disk_ioctl(dr->dev_addr - 1, cmd, buff);
-  }
-
-  return RES_NOTRDY;
+  (void) pdrv; (void) buff;
+  return (cmd == CTRL_SYNC) ? RES_OK : RES_ERROR;
 }
 
 /*

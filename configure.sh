@@ -243,14 +243,10 @@ SOURCES="boot.S startup.c uart.c ports.c mmu.c mmu_h3.c system.c display.c displ
 SOURCES="$SOURCES \
 	network.c ${COREFILES} ${CORE4FILES} ${NETIFFILES} ${HTTPFILES} ${TFTPFILES} $LWIPDIR/api/err.c \
 	usb.c fs.c \
-	tinyusb/src/host/ohci/ohci1.c tinyusb/src/host/ohci/ohci2.c tinyusb/src/host/ohci/ohci3.c\
-	tinyusb/src/host/usbh1.c tinyusb/src/host/usbh2.c tinyusb/src/host/usbh3.c \
-	tinyusb/src/host/hub1.c tinyusb/src/host/hub2.c tinyusb/src/host/hub3.c \
-	tinyusb/src/class/hid/hid_host1.c tinyusb/src/class/hid/hid_host2.c tinyusb/src/class/hid/hid_host3.c \
+	tinyusb/src/host/ohci/ohci.c tinyusb/src/host/usbh.c tinyusb/src/host/hub.c \
+	tinyusb/src/class/hid/hid_host.c tinyusb/src/class/msc/msc_host.c \
 	tinyusb/src/common/tusb_fifo.c \
-	tinyusb/src/tusb1.c tinyusb/src/tusb2.c tinyusb/src/tusb3.c \
-	tinyusb/src/class/msc/msc_host1.c tinyusb/src/class/msc/msc_host2.c tinyusb/src/class/msc/msc_host3.c \
-	tinyusb/lib/fatfs/diskio1.c tinyusb/lib/fatfs/diskio2.c tinyusb/lib/fatfs/diskio3.c \
+	tinyusb/src/tusb.c \
 	fatfs/ff.c fatfs/ffunicode.c"
 
 test "$GDB" == 1 && SOURCES="$SOURCES gdb/tzvecs.S gdb/gdbstub.c gdb/string.c gdb/printk.c"
@@ -271,18 +267,10 @@ if test "$PLATFORM" == h616; then
       dma.c rtc.c smp.c smp_h616.c spinlock.c ubsan.c tve.c emac_h616.c fs.c usb.c \
       network.c ${COREFILES} ${CORE4FILES} ${NETIFFILES} ${HTTPFILES} \
       ${TFTPFILES} $LWIPDIR/api/err.c \
-      tinyusb/src/host/ohci/ohci1.c tinyusb/src/host/ohci/ohci2.c \
-      tinyusb/src/host/ohci/ohci3.c \
-      tinyusb/src/host/usbh1.c tinyusb/src/host/usbh2.c tinyusb/src/host/usbh3.c \
-      tinyusb/src/host/hub1.c tinyusb/src/host/hub2.c tinyusb/src/host/hub3.c \
-      tinyusb/src/class/hid/hid_host1.c tinyusb/src/class/hid/hid_host2.c \
-      tinyusb/src/class/hid/hid_host3.c \
+      tinyusb/src/tusb.c \
+      tinyusb/src/host/ohci/ohci.c tinyusb/src/host/usbh.c tinyusb/src/host/hub.c \
+      tinyusb/src/class/hid/hid_host.c tinyusb/src/class/msc/msc_host.c \
       tinyusb/src/common/tusb_fifo.c \
-      tinyusb/src/tusb1.c tinyusb/src/tusb2.c tinyusb/src/tusb3.c \
-      tinyusb/src/class/msc/msc_host1.c tinyusb/src/class/msc/msc_host2.c \
-      tinyusb/src/class/msc/msc_host3.c \
-      tinyusb/lib/fatfs/diskio1.c tinyusb/lib/fatfs/diskio2.c \
-      tinyusb/lib/fatfs/diskio3.c \
       fatfs/ff.c fatfs/ffunicode.c fatfs/mmc_sunxi.c \
       libc_common.c libc_io.c"
 fi

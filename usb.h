@@ -50,21 +50,6 @@ extern "C" {
 #define USB2_OHCI_BASE             (USB2_BASE + 0x400)
 #define USB3_OHCI_BASE             (USB3_BASE + 0x400)
 
-/* The tinyusb OHCI driver is instantiated once per host port: the wrappers
- * tinyusb/src/host/ohci/ohci1.c .. ohci3.c define "USB" to 1, 2 or 3, and
- * AWBM_OHCI_BASE_FOR(USB) must select the matching module above. The pasted
- * name has to *end* with the port number: "1" + "_OHCI_BASE" yields the token
- * "1_OHCI_BASE" (a number with an invalid suffix), not "USB1_OHCI_BASE", so
- * the paste-friendly aliases AWBM_OHCI_BASE_1..3 sit next to the readable
- * USBn_OHCI_BASE names. AWBM_PASTE() expands before AWBM_PASTE2() pastes -
- * the two levels are required for that. */
-#define AWBM_PASTE2(a, b)     a##b
-#define AWBM_PASTE(a, b)      AWBM_PASTE2(a, b)
-#define AWBM_OHCI_BASE_1      USB1_OHCI_BASE
-#define AWBM_OHCI_BASE_2      USB2_OHCI_BASE
-#define AWBM_OHCI_BASE_3      USB3_OHCI_BASE
-#define AWBM_OHCI_BASE_FOR(n) AWBM_PASTE(AWBM_OHCI_BASE_, n)
-
 #define USB1_E_CAPLENGTH           *(volatile uint8_t  *)(USB1_BASE + 0x000)
 #define USB1_E_HCIVERSION          *(volatile uint16_t *)(USB1_BASE + 0x002)
 #define USB1_E_HCSPARAMS           *(volatile uint32_t *)(USB1_BASE + 0x004)
