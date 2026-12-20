@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>   // printf
 
+#include "audio.h"
 #include "board.h"  // BOARD-SPECIFIC: H616 display pads, HDMI presence, default video mode
 #include "ccu.h"
 #include "display.h"
@@ -475,6 +476,10 @@ int display_hw_init(void)
   h616_tcon_top_init();
   h616_tcon_tv_init();
   h616_hdmi_init();
+  // h616_hdmi_init() resets the controller, wiping the audio config an
+  // earlier audio_hdmi_init() programmed (N goes to 0, the sink mutes);
+  // restore it so an application's display_init() keeps the sound alive.
+  audio_hdmi_reinit();
 
   return 0;
 }

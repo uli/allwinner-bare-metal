@@ -255,6 +255,10 @@ unsigned audio_pll_wave_bot(void);
 void audio_hdmi_start(void);
 void audio_hdmi_dma_service(void);
 
+// Re-run the HDMI controller audio config after a display_init() reset the
+// controller (H616); no-op unless a stream is up.
+void audio_hdmi_reinit(void);
+
 #define AC_BASE		0x5096000
 #define AC_DAC_TXDATA	MEM(AC_BASE + 0x20)
 

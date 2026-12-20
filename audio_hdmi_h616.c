@@ -372,12 +372,11 @@ void audio_dump_status(void)
 	fflush(stdout);
 }
 
-void audio_hdmi_init(void)
+// HDMI controller audio config: sampler, infoframes, N/CTS, AVMUTE cycle.
+// Touches no audio hub register, so it is safe to re-run while the DMA
+// stream runs.
+static void h616_hdmi_audio_init(void)
 {
-	// Only the audio *source* differs from the H3 setup: the audio hub's
-	// I2S1 feeds the HDMI transmitter, not an I2S2 block.
-	h616_ahub_i2s_init();
-
 	// dw_hdmi_bridge_enable() mutes the sink for the whole setup, and
 	// clears AVMUTE only once the clock regenerator is running.
 	HDMI_FC_GCP = HDMI_FC_GCP_SET_AVMUTE;
@@ -450,7 +449,24 @@ void audio_hdmi_init(void)
 	// clears AVMUTE ~100 ms later; GCP packets go out automatically.
 	udelay(100000);
 	HDMI_FC_GCP = HDMI_FC_GCP_CLEAR_AVMUTE;
+}
+
+void audio_hdmi_init(void)
+{
+	// Only the audio *source* differs from the H3 setup: the audio hub's
+	// I2S1 feeds the HDMI transmitter, not an I2S2 block.
+	h616_ahub_i2s_init();
+	h616_hdmi_audio_init();
 
 	audio_hdmi_enabled = 1;
 	printf("audio_hdmi: HDMI audio via audio hub I2S1 (48 kHz stereo)\n");
+}
+
+// Restore the controller audio config a display re-init reset; no-op unless a
+// stream is up. The hub side must not be re-run here: it survives the display
+// reset, and gating it while the DMA writes its TX FIFO can stall the bus.
+void audio_hdmi_reinit(void)
+{
+	if (audio_hdmi_enabled)
+		h616_hdmi_audio_init();
 }
