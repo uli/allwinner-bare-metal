@@ -96,6 +96,32 @@ static void usb_ohci_take_ownership(uint32_t module_base, uint32_t bgr_reset_bit
 #define SCLK_GATING_OHCI2 (1 << 18)
 #define SCLK_GATING_OHCI3 (1 << 19)
 
+// H3 shared PHY control block ("phy_ctrl" of the sun8i-h3-usb-phy node). The
+// per-PHY analogue registers are reached through an indirect window at +0x10:
+// bits 8:15 select the register, bit 7 is the data bit, bit 2*phy latches the
+// write into the chosen PHY. Values are the ones Linux and u-boot program.
+#define USB_PHY_CTRL_BASE 0x01C19400
+
+static void h3_phy_tune(int phy, unsigned addr, unsigned data, int len)
+{
+  volatile uint32_t *reg  = (volatile uint32_t *)(USB_PHY_CTRL_BASE + 0x10);
+  volatile uint8_t  *byte = (volatile uint8_t  *)(USB_PHY_CTRL_BASE + 0x10);
+  unsigned usbc = 1u << (2 * phy);
+
+  *reg = 0;
+  for (int i = 0; i < len; i++) {
+    unsigned v = *reg;
+    *reg = (v & ~(0xffu << 8)) | ((addr + i) << 8);
+    v = *byte;
+    *byte = (uint8_t)((data & 1u) ? (v | 0x80u) : (v & ~0x80u)) & (uint8_t)~usbc;
+    v = *byte;
+    *byte = (uint8_t)(v | usbc);
+    v = *byte;
+    *byte = (uint8_t)(v & ~usbc);
+    data >>= 1;
+  }
+}
+
 static void h3_usb_bringup(void) {
   // Disable clocks and wait a moment. This helps with devices not connecting on boot.
   BUS_CLK_GATING0 &= ~(USBOHCI3_GATING | USBOHCI2_GATING | USBOHCI1_GATING |
@@ -115,6 +141,7 @@ static void h3_usb_bringup(void) {
   USBPHY_CFG      |= SCLK_GATING_OHCI3 | SCLK_GATING_OHCI2 | SCLK_GATING_OHCI1 |
                      SCLK_GATING_USBPHY3 | SCLK_GATING_USBPHY2 | SCLK_GATING_USBPHY1 |
                      USBPHY3_RST | USBPHY2_RST | USBPHY1_RST;
+  udelay(10000);	// let PHY/OHCI clocks and resets settle before first access, as H616 does
 
   // Enable INCR16, INCR8, INCR4
   USB1_HCI_ICR  = 0x00000701;
@@ -123,6 +150,14 @@ static void h3_usb_bringup(void) {
   USB2_HCI_UNK1 = 0;
   USB3_HCI_ICR  = 0x00000701;
   USB3_HCI_UNK1 = 0;
+
+  for (int phy = 1; phy <= 3; phy++) {
+    h3_phy_tune(phy, 0x20, 0x14, 5);	// TX amplitude / rate
+    h3_phy_tune(phy, 0x2a, 3, 2);		// disconnect threshold
+  }
+
+  // Give the PHY time to settle after tuning before OHCI checks port status
+  udelay(50000);
 
   for (int i = 0; i < 3; i++)
     usb_ohci_take_ownership(usb_port_base[i], 0);
