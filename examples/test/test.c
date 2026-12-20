@@ -428,9 +428,9 @@ static void usb_host_test(void)
  * runs, which the pump above calls:
  *
  *  - a board without an Ethernet port has no interface at all and is skipped;
- *  - a link that stays down means no cable. Only the H616 driver reports a
- *    link state (network.c polls emac_get_link_state() there), so on the H3 a
- *    missing cable shows up as a DHCP timeout;
+ *  - a link that stays down means no cable: the test reports "NO CABLE"
+ *    (not a code failure) and does not wait for DHCP. DHCP is still started
+ *    so a cable plugged in later gets a lease;
  *  - no DHCP server ends in a bounded timeout, and lwIP later falls back to a
  *    link-local address, not in a stall.
  *
@@ -555,8 +555,7 @@ static void net_start(void)
 	network_if_start();	/* waits for auto-negotiation, up to ~5 s */
 	net_poll();		/* the link state is only current after this */
 
-	/* On a link that is down this only goes to INIT; the link-up from
-	 * network_task() starts the negotiation, so a late cable works. */
+	/* Start DHCP even with the link down so a late cable works. */
 	err = dhcp_start(&netif_eth0);
 	if (err != ERR_OK) {
 		net_dhcp_failed = true;
@@ -565,10 +564,16 @@ static void net_start(void)
 		fflush(stdout);
 		return;
 	}
+	if (!net_link_up) {
+		printf("[%8llu ms] Network: link down, not waiting for DHCP\n",
+		       (unsigned long long)sys_get_msec());
+		fflush(stdout);
+		return;
+	}
 	net_dhcp_running = true;
 	net_lease_deadline = sys_get_msec() + NET_DHCP_TIMEOUT_MS;
-	printf("[%8llu ms] Network: DHCP started, link %s\n",
-	       (unsigned long long)sys_get_msec(), net_link_up ? "up" : "down");
+	printf("[%8llu ms] Network: DHCP started, link up\n",
+	       (unsigned long long)sys_get_msec());
 	fflush(stdout);
 }
 #endif  /* AWBM_BOARD_HAS_EMAC */
@@ -612,12 +617,12 @@ static void network_test(void)
 
 	if (net_has_addr && !net_link_local)
 		verdict = "PASS, address configured by DHCP";
+	else if (!net_link_up)
+		verdict = "NO CABLE, link down";
 	else if (net_link_local)
 		verdict = "FAIL, link-local address, no DHCP server";
-	else if (!net_link_up)
-		verdict = "FAIL, no link (cable connected?)";
 	else
-		verdict = "FAIL, no DHCP address (server answering?)";
+		verdict = "FAIL, no DHCP address (server not answering?)";
 
 	printf("[%8llu ms] Ethernet test: %s (link %s, address %s)\n",
 	       (unsigned long long)sys_get_msec(), verdict,
