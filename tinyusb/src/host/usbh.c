@@ -426,6 +426,19 @@ void usbh_hcd_rhport_unplugged_isr(uint8_t hostid)
 // ENUMERATION TASK
 //--------------------------------------------------------------------+
 
+// A device's power-on sequence can re-toggle connect, queueing extra attach events
+// for a device that is already enumerated; enum_task uses this to skip those.
+static bool usbh_device_active_on_rhport(uint8_t rhport)
+{
+  for (uint8_t addr = 1; addr <= CFG_TUSB_HOST_DEVICE_MAX; addr++)
+  {
+    if (_usbh_devices[addr].core_id == rhport &&
+        _usbh_devices[addr].state != TUSB_DEVICE_STATE_UNPLUG)
+      return true;
+  }
+  return false;
+}
+
 bool enum_task(hcd_event_t* event)
 {
   enum {
@@ -457,6 +470,8 @@ bool enum_task(hcd_event_t* event)
     if( hcd_port_connect_status(dev0->core_id) )
     {
       // connection event
+      if ( usbh_device_active_on_rhport(dev0->core_id) ) return true; // ignore a flap re-attach
+
       osal_task_delay(POWER_STABLE_DELAY); // wait until device is stable. Increase this if the first 8 bytes is failed to get
 
       // exit if device unplugged while delaying

@@ -779,8 +779,8 @@ void hal_hcd_isr(uint8_t hostid)
       // TODO check if remote wake-up
       if ( reg->rhport_status_bit[0].current_connect_status )
       {
-        // TODO reset port immediately, without this controller will got 2-3 (debouncing connection status change)
-        reg->rhport_status[0] = OHCI_RHPORT_PORT_RESET_STATUS_MASK;
+        // No immediate port reset: enum_task resets the port after the USB-spec
+        // 100 ms power-stable (debounce) wait, which this would otherwise skip.
         usbh_hcd_rhport_plugged_isr(hostid);
       }else
       {

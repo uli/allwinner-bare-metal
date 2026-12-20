@@ -254,16 +254,15 @@ bool hidh_open_subtask(uint8_t dev_addr, tusb_desc_interface_t const *p_interfac
         .wLength = p_desc_hid->wReportLength,
   };
   TU_ASSERT( usbh_control_xfer( dev_addr, &request2, report_descriptor ) );
-  for (int i = 0; i < p_desc_hid->wReportLength; i += 4) {
-    printf("%02X %02X    %02X %02X\n", report_descriptor[i], report_descriptor[i+1], report_descriptor[i+2], report_descriptor[i+3]);
-  }
-  printf("\n");
 
   if ( HID_SUBCLASS_BOOT == p_interface_desc->bInterfaceSubClass )
   {
     #if CFG_TUH_HID_KEYBOARD
     if ( HID_PROTOCOL_KEYBOARD == p_interface_desc->bInterfaceProtocol)
     {
+      // A device may expose several boot-keyboard interfaces but only one keyboard
+      // pipe is tracked per device; keep the first (the one the LED SET_REPORT binds to).
+      if ( pipehandle_is_valid(keyboardh_data[dev_addr-1].pipe_hdl) ) return false;
       TU_ASSERT( hidh_interface_open(dev_addr, p_interface_desc->bInterfaceNumber, p_endpoint_desc, &keyboardh_data[dev_addr-1]) );
       tuh_hid_keyboard_mounted_cb(dev_addr);
     } else
