@@ -98,9 +98,10 @@ void network_task(void)
   // is queued by netif_loop_output() and has to be fed back from here. This
   // runs before the link check, because the loop interface has no link state.
   netif_poll_all();
+#endif
 
 #if AWBM_BOARD_HAS_EMAC
-  // Keep the netif's link state in step with the hardware: the H616 driver
+  // Keep the netif's link state in step with the hardware: the driver
   // evaluates the PHY on demand, so a cable plugged in after boot, a PHY
   // reset or a late auto-negotiation are picked up here. A call costs a few
   // MDIO transfers, which the main loop tolerates.
@@ -114,7 +115,6 @@ void network_task(void)
       netif_set_link_down(&netif_eth0);
   }
 #endif  // AWBM_BOARD_HAS_EMAC
-#endif
 
   if (!netif_is_link_up(&netif_eth0))
     return;
@@ -153,11 +153,16 @@ void network_if_start(void)
 #else
   // slow and/or blocking stuff
 
-  // bring link up
+  // start the MAC and PHY
   emac_start(1);
   printf("emac started\n");
 
-  netif_set_link_up(&netif_eth0);
+  // emac_start() waited for auto-negotiation, but a missing cable leaves the
+  // link down; report the PHY's real state instead of an assumed one.
+  if (emac_get_link_state())
+    netif_set_link_up(&netif_eth0);
+  else
+    netif_set_link_down(&netif_eth0);
 #endif  // AWBM_BOARD_HAS_EMAC
 }
 
