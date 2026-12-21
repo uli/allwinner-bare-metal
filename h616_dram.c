@@ -4,6 +4,7 @@
 // Port of the u-boot driver
 //   arch/arm/mach-sunxi/dram_sun50i_h616.c            (init sequence)
 //   arch/arm/mach-sunxi/dram_timings/h616_ddr3_1333.c (DDR3-1333 timings)
+//   arch/arm/mach-sunxi/dram_timings/h616_lpddr3.c    (LPDDR3 timings)
 //   arch/arm/mach-sunxi/dram_timings/h616_lpddr4_2133.c (LPDDR4-2133 timings)
 //   arch/arm/mach-sunxi/dram_dw_helpers.c             (rank/width/size detect)
 //   arch/arm/mach-sunxi/dram_helpers.c                (register waits, memtest)
@@ -12,8 +13,8 @@
 // Zheng.
 //
 // u-boot's runtime switch on the memory type is the compile-time
-// AWBM_H616_DRAM_LPDDR4 knob of the board file; the LPDDR3 and DDR4
-// branches are left out.
+// AWBM_H616_DRAM_LPDDR3 / _LPDDR4 knobs of the board file (both 0 = DDR3);
+// the DDR4 branch is left out.
 // The register waits are bounded by an iteration count: the SPL has no
 // timer running.
 // No 64-bit runtime arithmetic: this toolchain has no AArch32 libgcc for
@@ -160,6 +161,7 @@ struct mctl_ctl_reg {
 
 // Controller register fields.
 #define MSTR_DEVICETYPE_DDR3 BIT(0)
+#define MSTR_DEVICETYPE_LPDDR3 BIT(3)
 #define MSTR_DEVICETYPE_LPDDR4 BIT(5) // the type field of the LPDDR4 sets
 #define MSTR_2TMODE BIT(10)
 #define MSTR_BUSWIDTH_FULL (0 << 12)
@@ -417,7 +419,7 @@ static void mctl_set_addrmap(const struct h616_dram_config* config) {
 // (the byte-permuted wiring of the Zero2-class boards), map 1 the
 // alternative board wiring (AWBM_H616_DRAM_PHY_MAP1 in the board file). The
 // vendor boot0 wires the pads differently per memory type, so the table
-// depends on AWBM_H616_DRAM_LPDDR4 as well.
+// depends on the memory type (AWBM_H616_DRAM_LPDDR3 / _LPDDR4) as well.
 #if AWBM_H616_DRAM_LPDDR4
 #ifdef AWBM_H616_DRAM_PHY_MAP1
 static const uint8_t phy_init[] = {
@@ -429,6 +431,18 @@ static const uint8_t phy_init[] = {
     0x02, 0x00, 0x17, 0x05, 0x04, 0x19, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b,
     0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x01,
     0x18, 0x03, 0x1a};
+#endif
+#elif AWBM_H616_DRAM_LPDDR3
+#ifdef AWBM_H616_DRAM_PHY_MAP1
+static const uint8_t phy_init[] = {
+    0x18, 0x00, 0x04, 0x09, 0x06, 0x05, 0x02, 0x19, 0x17, 0x03, 0x0a, 0x0b,
+    0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x07,
+    0x08, 0x01, 0x1a};
+#else
+static const uint8_t phy_init[] = {
+    0x18, 0x06, 0x00, 0x05, 0x04, 0x03, 0x09, 0x02, 0x08, 0x01, 0x0a, 0x0b,
+    0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x07,
+    0x17, 0x19, 0x1a};
 #endif
 #else // DDR3
 #ifdef AWBM_H616_DRAM_PHY_MAP1
@@ -442,7 +456,7 @@ static const uint8_t phy_init[] = {
     0x04, 0x0c, 0x10, 0x06, 0x0f, 0x11, 0x1a, 0x01, 0x12, 0x17, 0x00, 0x08,
     0x09, 0x05, 0x18};
 #endif
-#endif // AWBM_H616_DRAM_LPDDR4
+#endif // memory type
 #define PHY_INIT_COUNT (sizeof(phy_init) / sizeof(phy_init[0]))
 
 // Output driver impedance / termination per DQ byte lane and for the
@@ -452,6 +466,7 @@ static const uint8_t phy_init[] = {
 
 static void mctl_phy_configure_odt(const struct dram_para* para) {
   uint32_t val;
+  uint32_t odt_lo;
 #if AWBM_H616_DRAM_LPDDR4
   // LPDDR4: one register per DQ byte group takes BIT(4) instead of BIT(5)
   // (undocumented, only the LPDDR4 boot0 writes it), the SECOND register of
@@ -460,15 +475,23 @@ static void mctl_phy_configure_odt(const struct dram_para* para) {
   // ODT pair takes 0, i.e. LPDDR4 terminates nothing on those signals.
   const uint32_t dri_hi = 0x04040404;
   const uint32_t odt_hi = 0;
+  odt_lo = para->dx_odt;
 
   clrsetbits_le32(PHY0(0x390), BIT(5), BIT(4));
   clrsetbits_le32(PHY0(0x3d0), BIT(5), BIT(4));
   clrsetbits_le32(PHY0(0x410), BIT(5), BIT(4));
   clrsetbits_le32(PHY0(0x450), BIT(5), BIT(4));
+#elif AWBM_H616_DRAM_LPDDR3
+  // LPDDR3: the driver-impedance pair takes the lane code on both registers
+  // (as DDR3), but the first register of every ODT pair terminates nothing.
+  const uint32_t dri_hi = para->dx_dri;
+  const uint32_t odt_hi = para->dx_odt;
+  odt_lo = 0;
 #else
   // DDR3: both registers of a pair take the code of the same lane.
   const uint32_t dri_hi = para->dx_dri;
   const uint32_t odt_hi = para->dx_odt;
+  odt_lo = para->dx_odt;
 #endif
 
   val = para->dx_dri;
@@ -487,7 +510,7 @@ static void mctl_phy_configure_odt(const struct dram_para* para) {
   wr32(PHY0(0x348), MASK_BYTE(val, 1));
   wr32(PHY0(0x34c), MASK_BYTE(val, 1));
 
-  val = para->dx_odt;
+  val = odt_lo;
   wr32(PHY0(0x380), MASK_BYTE(val, 0));
   wr32(PHY0(0x384), MASK_BYTE(odt_hi, 0));
   wr32(PHY0(0x3c0), MASK_BYTE(val, 1));
@@ -1005,6 +1028,22 @@ static void mctl_phy_ca_bit_delay_compensation(
     val = (para->tpr10 >> 11) & 0x1e;
     wr32(PHY0(0x794), val);
   }
+#elif AWBM_H616_DRAM_LPDDR3
+  // LPDDR3: a pin-set-dependent register (TPR2 bit 0), rank 2 one more, and
+  // no TPR0 bit 31 CS/CKE pair (that is DDR3 only).
+  if (para->tpr2 & 1) {
+    wr32(PHY0(0x7a0), val);
+    if (config->ranks == 2) {
+      val = (para->tpr10 >> 11) & 0x1e;
+      wr32(PHY0(0x79c), val);
+    }
+  } else {
+    wr32(PHY0(0x7e8), val);
+    if (config->ranks == 2) {
+      val = (para->tpr10 >> 11) & 0x1e;
+      wr32(PHY0(0x7f8), val);
+    }
+  }
 #else
   if (para->tpr2 & 1) {
     wr32(PHY0(0x794), val);
@@ -1042,13 +1081,13 @@ static void mctl_phy_ca_bit_delay_compensation(
 // PHY init: the ZQ/ODT/DLL setup, the DQ<->DQS pin map, the DFI init
 // handshake, the SDRAM mode-register writes and the training sequence.
 // Every site the vendor driver switches on the memory type is compile-time
-// selected here by AWBM_H616_DRAM_LPDDR4.
+// selected here by the AWBM_H616_DRAM_LPDDR3 / _LPDDR4 knobs.
 // ---------------------------------------------------------------------------
 
 static bool mctl_phy_init(const struct dram_para* para,
                           const struct h616_dram_config* config) {
   uint32_t val, val2;
-#if !AWBM_H616_DRAM_LPDDR4
+#if !AWBM_H616_DRAM_LPDDR4 && !AWBM_H616_DRAM_LPDDR3
   uint32_t mr0, mr2;
 #endif
   unsigned int i;
@@ -1067,6 +1106,15 @@ static bool mctl_phy_init(const struct dram_para* para,
   // ZQ calibration / DLL lock times, LPDDR4: one pair for every part.
   val = 20;
   val2 = 10;
+#elif AWBM_H616_DRAM_LPDDR3
+  // LPDDR3 at CL 6/7 (tpr2 bit 8 = the "extended" set the faster parts need).
+  if (para->tpr2 & 0x100) {
+    val = 12;
+    val2 = 6;
+  } else {
+    val = 14;
+    val2 = 8;
+  }
 #else
   // DDR3 at CL 6/7 (tpr2 bit 8 = the "extended" set the faster parts need).
   if (para->tpr2 & 0x100) {
@@ -1105,6 +1153,8 @@ static bool mctl_phy_init(const struct dram_para* para,
   // carries it depends on the memory type.
 #if AWBM_H616_DRAM_LPDDR4
   val = (para->tpr6 >> 24) & 0xff;
+#elif AWBM_H616_DRAM_LPDDR3
+  val = (para->tpr6 >> 16) & 0xff;
 #else
   val = para->tpr6 & 0xff;
 #endif
@@ -1113,9 +1163,11 @@ static bool mctl_phy_init(const struct dram_para* para,
 
   mctl_phy_configure_odt(para);
 
-  // PHY type field: 0x0a = DDR3, 0x0d = LPDDR4.
+  // PHY type field: 0x0a = DDR3, 0x0b = LPDDR3, 0x0d = LPDDR4.
 #if AWBM_H616_DRAM_LPDDR4
   clrsetbits_le32(PHY0(4), 0x7, 0x0d);
+#elif AWBM_H616_DRAM_LPDDR3
+  clrsetbits_le32(PHY0(4), 0x7, 0x0b);
 #else
   clrsetbits_le32(PHY0(4), 0x7, 0x0a);
 #endif
@@ -1166,7 +1218,7 @@ static bool mctl_phy_init(const struct dram_para* para,
   wr32(&MCTL->swctl, 1);
   mctl_await_completion(&MCTL->swstat, 1, 1);
 
-#if !AWBM_H616_DRAM_LPDDR4
+#if !AWBM_H616_DRAM_LPDDR4 && !AWBM_H616_DRAM_LPDDR3
   // SDRAM mode registers MR0..MR3 through the controller's mode-register
   // command path (mrctrl0 bit 31 = "command in progress", the writes are
   // MR0, MR1, MR2, MR3 = 0x8000n030).
@@ -1192,6 +1244,22 @@ static bool mctl_phy_init(const struct dram_para* para,
 
   wr32(&MCTL->mrctrl1, 0); // MR3: AOP off
   wr32(&MCTL->mrctrl0, 0x80003030);
+  mctl_await_completion(&MCTL->mrctrl0, BIT(31), 0);
+#elif AWBM_H616_DRAM_LPDDR3
+  // LPDDR3 mode registers: MR0 is read-only, so MR1..MR3 only. The mrctrl1
+  // = (register << 8) | value encoding matches the LPDDR4 one, but the
+  // mrctrl0 command word is 0x800000f0, not the 0x8000n030 / 0x80000030 of
+  // the DDR3 / LPDDR4 paths.
+  wr32(&MCTL->mrctrl1, 0x183); // MR1: nWR=14, BL8
+  wr32(&MCTL->mrctrl0, 0x800000f0);
+  mctl_await_completion(&MCTL->mrctrl0, BIT(31), 0);
+
+  wr32(&MCTL->mrctrl1, 0x21c); // MR2: no WL, WL set A, nWR>9, nRL=14/nWL=8
+  wr32(&MCTL->mrctrl0, 0x800000f0);
+  mctl_await_completion(&MCTL->mrctrl0, BIT(31), 0);
+
+  wr32(&MCTL->mrctrl1, 0x301); // MR3: 34.3 Ohm pull-up/pull-down
+  wr32(&MCTL->mrctrl0, 0x800000f0);
   mctl_await_completion(&MCTL->mrctrl0, BIT(31), 0);
 #else
   // LPDDR4 mode registers: the "mrctrl1 = (register << 8) | value, mrctrl0 =
@@ -1279,13 +1347,13 @@ static bool mctl_phy_init(const struct dram_para* para,
 
 
 // ---------------------------------------------------------------------------
-// SDRAM timing parameters. Exactly ONE of the two functions below is built,
-// for the memory type of the board (DDR3-1333 / LPDDR4-2133). Both are
-// programmed for the clock rate of AWBM_H616_DRAM_CLK, so a board that
-// raises that clock has to provide its own timing set.
+// SDRAM timing parameters. Exactly ONE of the three functions below is built,
+// for the memory type of the board (DDR3-1333 / LPDDR3 / LPDDR4-2133). All are
+// programmed for the clock rate of AWBM_H616_DRAM_CLK, so a board that raises
+// that clock has to provide its own timing set.
 // ---------------------------------------------------------------------------
 
-#if !AWBM_H616_DRAM_LPDDR4
+#if !AWBM_H616_DRAM_LPDDR4 && !AWBM_H616_DRAM_LPDDR3
 static void mctl_set_timing_params(const struct dram_para* para) {
   uint32_t tccd = 2;            /* JEDEC: 4nCK */
   uint32_t tfaw = ns_to_t(50);  /* JEDEC: 30 ns w/ 1K pages */
@@ -1363,6 +1431,82 @@ static void mctl_set_timing_params(const struct dram_para* para) {
   clrsetbits_le32(&MCTL->rankctl, 0xff0, 0x660);
 
   // DFI timing: write/read latency and the read-data-enable window.
+  wr32(&MCTL->dfitmg0, t_wr_lat | 0x2000000 | (t_rdata_en << 16) | 0x808000);
+  wr32(&MCTL->dfitmg1, 0x100202);
+
+  // Refresh timing: tREFI in the upper half, tRFC in the lower one.
+  wr32(&MCTL->rfshtmg, (trefi << 16) | trfc);
+}
+
+#elif AWBM_H616_DRAM_LPDDR3
+
+static void mctl_set_timing_params(const struct dram_para* para) {
+  // LPDDR3 timings: u-boot's dram_timings/h616_lpddr3.c, the values Allwinner's
+  // boot0 programs for an H616 LPDDR3 part. trasmax is the only field that
+  // depends on the board's clock rate.
+  uint32_t tccd = 2;
+  uint32_t tfaw = ns_to_t(50);
+  uint32_t trrd = MAX(ns_to_t(6), 4);
+  uint32_t trcd = ns_to_t(24);
+  uint32_t trc = ns_to_t(70);
+  uint32_t txp = MAX(ns_to_t(8), 3);
+  uint32_t trtp = MAX(ns_to_t(8), 2);
+  uint32_t trp = ns_to_t(27);
+  uint32_t tras = ns_to_t(41);
+  uint32_t trefi = ns_to_t(7800) / 64;
+  uint32_t trfc = ns_to_t(210);
+  uint32_t txsr = 88;
+
+  uint32_t tmrw = 5;
+  uint32_t tmrd = 5;
+  uint32_t tmod = MAX(ns_to_t(15), 12);
+  uint32_t tcke = MAX(ns_to_t(6), 3);
+  uint32_t tcksrx = MAX(ns_to_t(12), 4);
+  uint32_t tcksre = MAX(ns_to_t(12), 4);
+  uint32_t tckesr = tcke + 2;
+  uint32_t trasmax = (para->clk / 2) / 16;
+  uint32_t txs = ns_to_t(360) / 32;
+  uint32_t txsdll = 16;
+  uint32_t txsabort = 4;
+  uint32_t txsfast = 4;
+  uint32_t tcl = 7;
+  uint32_t tcwl = 4;
+  uint32_t t_rdata_en = 12;
+  uint32_t t_wr_lat = 6;
+
+  uint32_t twtp = 16;
+  uint32_t twr2rd = trtp + 9;
+  uint32_t trd2wr = 13;
+
+  wr32(&MCTL->dramtmg[0], (twtp << 24) | (tfaw << 16) | (trasmax << 8) | tras);
+  wr32(&MCTL->dramtmg[1], (txp << 16) | (trtp << 8) | trc);
+  wr32(&MCTL->dramtmg[2], (tcwl << 24) | (tcl << 16) | (trd2wr << 8) | twr2rd);
+  wr32(&MCTL->dramtmg[3], (tmrw << 20) | (tmrd << 12) | tmod);
+  wr32(&MCTL->dramtmg[4], (trcd << 24) | (tccd << 16) | (trrd << 8) | trp);
+  wr32(&MCTL->dramtmg[5],
+       (tcksrx << 24) | (tcksre << 16) | (tckesr << 8) | tcke);
+  // txp + 2, and the two 8-bit fields libdram/ZynqMP program as 2.
+  wr32(&MCTL->dramtmg[6], (txp + 2) | 0x02020000);
+  wr32(&MCTL->dramtmg[8],
+       (txsfast << 24) | (txsabort << 16) | (txsdll << 8) | txs);
+  wr32(&MCTL->dramtmg[9], 0x00020208);
+  wr32(&MCTL->dramtmg[10], 0xE0C05);
+  wr32(&MCTL->dramtmg[11], 0x440C021C);
+  wr32(&MCTL->dramtmg[12], 8);
+  wr32(&MCTL->dramtmg[13], 0xA100002);
+  wr32(&MCTL->dramtmg[14], txsr);
+
+  // The SDRAM init command sequence of the LPDDR3 boot0.
+  wr32(&MCTL->init[0], 0x4f0112);
+  wr32(&MCTL->init[1], 0x420000);
+  wr32(&MCTL->init[2], 0xd05);
+  wr32(&MCTL->init[3], 0x83001c);
+  wr32(&MCTL->init[4], 0x00010000);
+  wr32(&MCTL->dfimisc, 0);
+
+  clrsetbits_le32(&MCTL->rankctl, 0xff0, 0x660);
+
+  // DFI timing: write latency and the read-data-enable window.
   wr32(&MCTL->dfitmg0, t_wr_lat | 0x2000000 | (t_rdata_en << 16) | 0x808000);
   wr32(&MCTL->dfitmg1, 0x100202);
 
@@ -1482,10 +1626,13 @@ static bool mctl_ctrl_init(const struct dram_para* para,
   setbits_le32(&MCTL_COM->unk_0x008, 0xff00);
 
   // Master register: active ranks, burst length, device type, bus width.
-  // LPDDR4 runs BL16 and has no 2T mode.
+  // LPDDR4 runs BL16 and has no 2T mode; LPDDR3 runs BL8 and has no 2T mode.
 #if AWBM_H616_DRAM_LPDDR4
   reg_val = MSTR_ACTIVE_RANKS(config->ranks) | MSTR_BURST_LENGTH(16) |
             MSTR_DEVICETYPE_LPDDR4;
+#elif AWBM_H616_DRAM_LPDDR3
+  reg_val = MSTR_ACTIVE_RANKS(config->ranks) | MSTR_BURST_LENGTH(8) |
+            MSTR_DEVICETYPE_LPDDR3;
 #else
   reg_val = MSTR_ACTIVE_RANKS(config->ranks) | MSTR_BURST_LENGTH(8) |
             MSTR_DEVICETYPE_DDR3 | MSTR_2TMODE;
@@ -1501,6 +1648,8 @@ static bool mctl_ctrl_init(const struct dram_para* para,
 
 #if AWBM_H616_DRAM_LPDDR4
   reg_val = 0x04000400; // LPDDR4
+#elif AWBM_H616_DRAM_LPDDR3
+  reg_val = 0x09020400; // LPDDR3
 #else
   reg_val = 0x06000400; // DDR3
 #endif
