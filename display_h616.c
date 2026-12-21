@@ -20,10 +20,6 @@
 //   -> DesignWare HDMI TX; its "HDMI 3D TX PHY" has no memory mapped
 //      registers and is written over the controller's internal i2c master.
 
-// PLL_VIDEO0: 4X = 1188 MHz, 1X = 4X / 4 = 297 MHz. The TCON-TV and the HDMI
-// transmitter divide 1X by (FACTOR_M + 1) (148.5 MHz for 1080p60).
-#define H616_PLL_VIDEO0_1X  297000000
-
 // PLL control register layout (H616 manual 5.1.2.6 "PLL_VIDEO0" and
 // "PLL_DE"): bit 31 EN, bit 29 LOCK_EN, bit 28 LOCK, bit 27 OUT_EN,
 // bits 15:8 N (N+1), bit 1 M1 (M1+1), bit 0 M0 (M0+1).
@@ -34,8 +30,6 @@
 // 0x08002301) has it set, which halves the rate, so a setting must not be
 // derived from the reset value by only changing N.
 // The enable sequence is off -> EN -> EN|LOCK_EN -> +OUT_EN.
-// N = 98, M1 = 1: 1188 MHz VCO ("4X"), 297 MHz on the "1X" output.
-#define H616_PLL_VIDEO0_1188MHZ 0x80006202
 // N = 24, M1 = 0, P = 0: 600 MHz, the rate the DE33 mixer requires, so de_clk
 // (CCU 0x600) has to keep its /1.
 #define H616_PLL_DE_600MHZ      0x80001800
@@ -63,6 +57,62 @@
              (unsigned long)(reg));                                    \
   } while (0)
 
+// The pixel clock is PLL_VIDEO0(1X) / (FACTOR_M + 1), and PLL_VIDEO0(1X) is
+// 6 MHz * N / M (4X = 24 MHz * N / M, 1X = 4X / 4). Pick N (12..255, the
+// manual requires PLL_FACTOR_N >= 11), M (1..2) and the TCON/HDMI divider D
+// (1..16) so that lands as close as possible to the mode's pixel clock,
+// keeping the VCO 24 MHz * N / M inside the manual's range (Table 3-2: 4X
+// stable from 252 MHz, operating up to 2.4 GHz). Returns D; *setting gets the
+// PLL_VIDEO0_CTRL_REG value with bit 0 (the "test only" output divider) clear,
+// as in the 1188 MHz VCO the board's 1080p60 default computes to
+// (0x80006202: N = 99, M = 2, D = 2 -> 148.5 MHz).
+static unsigned int h616_pixclk_config(uint32_t pixclk, uint32_t *setting)
+{
+  if (pixclk == 0)
+    pixclk = 148500000;
+  if (pixclk > 600000000)
+    pixclk = 600000000;
+
+  uint64_t best_err = ~0ULL;
+  unsigned int best_d = 2, best_n = 99, best_m = 2;
+
+  for (unsigned int d = 1; d <= 16; ++d) {
+    for (unsigned int m = 1; m <= 2; ++m) {
+      uint64_t n = ((uint64_t)pixclk * d * m + 3000000) / 6000000;
+      if (n < 12)
+        n = 12;
+      if (n > 255)
+        n = 255;
+      uint64_t vco = 24000000ULL * n / m;
+      if (vco < 252000000ULL || vco > 2400000000ULL)
+        continue;
+      uint64_t actual = 6000000ULL * n / m / d;
+      uint64_t err = actual > pixclk ? actual - pixclk : pixclk - actual;
+      if (err < best_err) {
+        best_err = err;
+        best_d = d;
+        best_n = n;
+        best_m = m;
+      }
+    }
+  }
+
+  *setting = BIT(31) | ((best_n - 1) << 8) | ((best_m - 1) << 1);
+  return best_d;
+}
+
+// h616_pixclk_compute() derives both from the current default_timing; the PLL
+// enable (h616_display_clocks_init) and the TCON-TV0 / HDMI0 dividers read
+// them, so it runs before any of those.
+static uint32_t h616_pll_video0_reg;
+static unsigned int h616_pixclk_m_field;
+
+static void h616_pixclk_compute(void)
+{
+  h616_pixclk_m_field =
+      h616_pixclk_config(default_timing.pixelclock.typ, &h616_pll_video0_reg) - 1;
+}
+
 // PLL_VIDEO0 (24 MHz * (N + 1) / M1, 4X output) and PLL_DE, then the module
 // gates of the DE and of the display interface top block.
 static void h616_display_clocks_init(void)
@@ -77,7 +127,8 @@ static void h616_display_clocks_init(void)
   // Display interface top block: bit 16 RST, bit 0 GATE.
   DISPLAY_IF_TOP_BGR_REG = BIT(16) | BIT(0);
 
-  h616_pll_enable(PLL_VIDEO0_CTRL_REG, H616_PLL_VIDEO0_1188MHZ, "PLL_VIDEO0");
+  h616_pixclk_compute();
+  h616_pll_enable(PLL_VIDEO0_CTRL_REG, h616_pll_video0_reg, "PLL_VIDEO0");
   h616_pll_enable(PLL_DE_CTRL_REG, H616_PLL_DE_600MHZ, "PLL_DE");
 
   // de_clk (CCU 0x600) = PLL_DE / 1 (bits 3:0 M, bit 24 parent, bit 31 GATE):
@@ -105,23 +156,6 @@ static void h616_tcon_top_init(void)
                     | TCON_TOP_HDMI_SRC(TCON_TOP_HDMI_SRC_TV0);
 }
 
-// Return the FACTOR_M field (bits 3:0) that divides PLL_VIDEO0(1X) by
-// pixclk as closely as possible (the divisor is FACTOR_M + 1).
-static uint32_t h616_pixclk_div(int pixclk)
-{
-  if (pixclk <= 0)
-    pixclk = 148500000;
-
-  int div = (H616_PLL_VIDEO0_1X + pixclk / 2) / pixclk;
-
-  if (div < 1)
-    div = 1;
-  if (div > 16)
-    div = 16;
-
-  return div - 1;
-}
-
 // TCON-TV0 generates the pixel clock and the sync/DE signals that are fed to
 // the HDMI transmitter. It is clocked by PLL_VIDEO0(1X) / (M + 1).
 static void h616_tcon_tv_init(void)
@@ -145,7 +179,7 @@ static void h616_tcon_tv_init(void)
   TCON_TV_BGR_REG  = 0;
   udelay(50);
 
-  TCON_TV0_CLK_REG = BIT(31) | h616_pixclk_div(default_timing.pixelclock.typ);
+  TCON_TV0_CLK_REG = BIT(31) | h616_pixclk_m_field;
   TCON_TV_BGR_REG  = BIT(16) | BIT(0);
   udelay(50);
 
@@ -213,11 +247,49 @@ static void h616_hdmi_phy_i2c_send(int addr, int data)
   printf("warning: HDMI PHY i2c write of register 0x%x timed out\n", addr);
 }
 
+// The DWC 3D TX PHY's analog words are tabulated per TMDS character rate
+// (Linux sun8i_hdmi_phy.c, the sun50i_h616_mpll_cfg / _cur_ctr / _phy_config
+// tables, which share these rate keys and are merged here). The lookup takes
+// the first row whose rate is >= the clock, like Linux's
+// hdmi_phy_configure_dwc_hdmi_3d_tx() loop; above the table the 594 MHz row
+// is the closest fit.
+struct h616_phy_row {
+  unsigned int tmds;
+  unsigned int cpce;   // HDMI_3D_TX_PHY_CPCE_CTRL
+  unsigned int gmp;    // HDMI_3D_TX_PHY_GMPCTRL
+  unsigned int curr;   // HDMI_3D_TX_PHY_CURRCTRL
+  unsigned int term;   // HDMI_3D_TX_PHY_TXTERM
+  unsigned int sym;    // HDMI_3D_TX_PHY_CKSYMTXCTRL
+  unsigned int vlev;   // HDMI_3D_TX_PHY_VLEVCTRL
+};
+
+static const struct h616_phy_row h616_phy_rows[] = {
+  {  27000000, 0x00b3, 0x0003, 0x0012, 0x0007, 0x8009, 0x02b0 },
+  {  74250000, 0x0072, 0x0003, 0x0013, 0x0004, 0x8019, 0x0290 },
+  { 148500000, 0x0051, 0x0003, 0x0019, 0x0004, 0x8019, 0x0290 },
+  { 297000000, 0x0040, 0x0003, 0x0019, 0x0004, 0x8039, 0x022b },
+  { 594000000, 0x1a40, 0x0003, 0x0010, 0x0000, 0x8029, 0x008a },
+};
+
+static const struct h616_phy_row *h616_phy_row_for(uint32_t clock)
+{
+  const unsigned n = sizeof(h616_phy_rows) / sizeof(h616_phy_rows[0]);
+
+  for (unsigned int i = 0; i < n; ++i)
+    if (clock <= h616_phy_rows[i].tmds)
+      return &h616_phy_rows[i];
+
+  return &h616_phy_rows[n - 1];
+}
+
 // Power-cycle the HDMI 3D TX PHY, reset it and write its configuration
 // through the HDMI controller's i2c master. Returns non-zero when the PHY
 // reported TX_PHY_LOCK.
 static int h616_hdmi_phy_setup(void)
 {
+  const struct h616_phy_row *row =
+      h616_phy_row_for(default_timing.pixelclock.typ);
+
   // Power the PHY down (assert GEN2_PDDQ, clear GEN2_TXPWRON) and wait until
   // its PLL reports "unlocked".
   HDMI_PHY_CONF0 = 0x26;
@@ -237,16 +309,19 @@ static int h616_hdmi_phy_setup(void)
   HDMI_PHY_I2CM_SLAVE_ADDR = HDMI_PHY_I2CM_SLAVE_ADDR_PHY_GEN2;  // 0x69
   HDMI_PHY_TST0 = 0;
 
-  // PHY configuration words for a 148.5 MHz TMDS character rate.
-  h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_CPCE_CTRL,     0x0051);
-  h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_GMPCTRL,       0x0003);
-  h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_CURRCTRL,      0x0019);
+  // PHY configuration words for the mode's TMDS character rate.
+  h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_CPCE_CTRL,     row->cpce);
+  h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_GMPCTRL,       row->gmp);
+  h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_CURRCTRL,      row->curr);
   h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_PLLPHBYCTRL,   0x0000);
-  h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_MSM_CTRL,      0x0006);
-  h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_TXTERM,        0x0004);
-  h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_CKSYMTXCTRL,   0x8019);
-  h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_VLEVCTRL,      0x0290);
+  h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_MSM_CTRL,      HDMI_3D_TX_PHY_MSM_CTRL_CKO_SEL_FB_CLK);
+  h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_TXTERM,        row->term);
+  h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_CKSYMTXCTRL,   row->sym);
+  h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_VLEVCTRL,      row->vlev);
   h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_CKCALCTRL,     0x8000);
+  // The 594 MHz row also switches the MSM clock source (Linux dw-hdmi.c).
+  if (row->tmds == 594000000)
+    h616_hdmi_phy_i2c_send(HDMI_3D_TX_PHY_MSM_CTRL,    0x8006);
 
   udelay(10000);
 
@@ -284,7 +359,7 @@ static int h616_hdmi_init(void)
   // TMDS character rate (RGB: 1 pixel per character) from PLL_VIDEO0(1X), the
   // 24 MHz "slow" clock, the CEC clock from PLL_PERI0(600M) / 30, then release
   // the resets (bits 17, 16) and enable the gate.
-  HDMI0_CLK_REG      = BIT(31) | h616_pixclk_div(default_timing.pixelclock.typ);
+  HDMI0_CLK_REG      = BIT(31) | h616_pixclk_m_field;
   HDMI0_SLOW_CLK_REG = BIT(31);
   HDMI_CEC_CLK_REG   = 0xc1000000;
   HDMI_BGR_REG       = 0x30001;
@@ -357,14 +432,10 @@ static int h616_hdmi_init(void)
                       | HDMI_MC_CLKDIS_CSCCLK_DISABLE
                       | HDMI_MC_CLKDIS_PREPCLK_DISABLE;
 
-  // The PHY words h616_hdmi_phy_setup() writes are only valid for the TMDS
-  // character rate of the board's default mode (148.5 MHz covers 720p120 and
-  // 1080p60). Every other rate needs its own mpll / current / symbol / level
-  // settings (the sun50i_hdmi_phy tables in patches.drm), which are not
-  // implemented here, so a board at another TMDS clock needs new PHY words.
-  if (default_timing.pixelclock.typ != AWBM_BOARD_DISPLAY_PIXCLK_HZ)
-    printf("warning: HDMI PHY is configured for %lu Hz TMDS, this mode needs %lu Hz\n",
-           (unsigned long)AWBM_BOARD_DISPLAY_PIXCLK_HZ,
+  // The PHY words follow the mode's TMDS character rate (the sun50i_h616
+  // tables, via h616_phy_row_for()); the 594 MHz row is the table's top rate.
+  if (default_timing.pixelclock.typ > 594000000)
+    printf("warning: %lu Hz TMDS exceeds the HDMI PHY table, using its 594 MHz setting\n",
            (unsigned long)default_timing.pixelclock.typ);
 
   // dw_hdmi.c dw_hdmi_phy_init() runs the PHY power-down / reset / configure /
@@ -487,8 +558,8 @@ int display_hw_init(void)
 void display_hw_default_mode(void)
 {
   // BOARD-SPECIFIC (board.h): the board file supplies the whole default
-  // mode. It has to match the TMDS rate that the HDMI PHY words in
-  // h616_hdmi_init() are written for, so changing it needs new PHY words.
+  // mode; display_hw_init() derives the PLL_VIDEO0 word, the TCON/HDMI
+  // dividers and the HDMI PHY words from its pixel clock.
   default_timing.hdmi_monitor     = true;
   default_timing.pixelclock.typ   = AWBM_BOARD_DISPLAY_PIXCLK_HZ;
   default_timing.hactive.typ      = AWBM_BOARD_DISPLAY_HACTIVE;

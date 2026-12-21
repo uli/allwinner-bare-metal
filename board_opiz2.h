@@ -282,11 +282,10 @@
 //    controller's own I2C master, so an application has to know its mode. The
 //    macros below are the mode display_init(NULL) selects.
 //
-//    KEEP THESE MACROS TOGETHER: the HDMI PHY's analog settings (bias current,
-//    symbol clock, output swing, programmed in h616_hdmi_init()) depend on the
-//    TMDS clock, and the words written are the 148.5 MHz (CEA-861 1080p60)
-//    set. Another fixed mode needs new PHY words; display.c warns when the
-//    mode's pixel clock is not AWBM_BOARD_DISPLAY_PIXCLK_HZ.
+//    The HDMI PHY's analog settings (bias current, symbol clock, output swing)
+//    depend on the TMDS clock; h616_hdmi_phy_setup() writes the sun50i_h616
+//    table row for the mode's pixel clock, so a board may come up in any mode
+//    the table covers. Keep the timing macros consistent with the pixel clock.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_HAS_HDMI 1
 // The HDMI TX's I2S audio input from the audio hub is wired to the connector.

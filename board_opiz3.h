@@ -228,8 +228,8 @@
 //    connector { compatible = "hdmi-connector"; type = "d"; } on &hdmi_out:
 //    a full-size HDMI Type-A socket, no panel, LVDS, CVBS or backlight. The
 //    pipeline (DE33 -> TCON TOP -> TCON-TV0 -> HDMI TX) and the mode are the
-//    reference board's, CEA-861 1080p60, so the timing macros below and the
-//    148.5 MHz HDMI PHY words h616_hdmi_phy_setup() writes stay together.
+//    reference board's, CEA-861 1080p60; h616_hdmi_phy_setup() writes the PHY
+//    table row for the timing macros below.
 //    Audio: the dts has no &codec node and the board wires no analog line
 //    output, so audio leaves over HDMI only. HAS_ANALOG_CODEC is 0 and the
 //    codec register block stays untouched (its gate is never opened: touching

@@ -240,9 +240,8 @@
 //    on &hdmi_out: a full-size HDMI Type-A socket, no panel, no LVDS, no
 //    CVBS, no backlight. The pipeline is the same as on the reference board,
 //    DE33 -> TCON TOP -> TCON-TV0 -> HDMI TX, and so is the mode: CEA-861
-//    1080p60. The HDMI PHY words that h616_hdmi_init() writes are the
-//    148.5 MHz set, so these macros stay together (board_opiz2.h
-//    section 6).
+//    1080p60. h616_hdmi_phy_setup() writes the PHY table row for these macros
+//    (board_opiz2.h section 6).
 //
 //    Audio: the dts's &codec has no "allwinner,audio-routing" property, the
 //    box has no analog line output - its audio goes out over the HDMI

@@ -202,8 +202,8 @@
 //
 // CEA-861 1080p60, the reference board's mode: 1920x1080 at a 148.5 MHz TMDS
 // clock, htotal = 1920+88+44+148 = 2200, vtotal = 1080+4+5+36 = 1125,
-// 148.5e6/(2200*1125) = 60 Hz, HSYNC and VSYNC active low. The HDMI PHY words
-// h616_hdmi_phy_setup() writes are this 148.5 MHz set (board_opiz2.h s6).
+// 148.5e6/(2200*1125) = 60 Hz, HSYNC and VSYNC active low. h616_hdmi_phy_setup()
+// writes the sun50i_h616 table row for this pixel clock (board_opiz2.h s6).
 #define AWBM_BOARD_DISPLAY_PIXCLK_HZ 148500000  // TMDS clock, 1080p60
 #define AWBM_BOARD_DISPLAY_HACTIVE 1920
 #define AWBM_BOARD_DISPLAY_HFRONT_PORCH 88
