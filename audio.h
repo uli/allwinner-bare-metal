@@ -17,10 +17,11 @@ void audio_i2s2_on(void);
 
 // Set once the platform's HDMI audio stream is up, and read by an
 // application to report it. On H616 that stream is fed by the DMA controller
-// (audio_hdmi_start()), not by audio_queue_samples(), which only feeds the
-// analog codec TX FIFO; the two paths therefore consume hook_audio_get_sample()
-// independently. On H3 the stream comes from the I2S2 controller, which
-// audio_start() brings up, so the flag stays 0 before that call.
+// (audio_hdmi_start()); while it is up, audio_queue_samples() reads the
+// analog codec's samples from the same DMA ring (audio_hdmi_codec_sample())
+// instead of calling hook_audio_get_sample() itself, so the producer stays
+// single. On H3 the stream comes from the I2S2 controller, which audio_start()
+// brings up, so the flag stays 0 before that call.
 extern int audio_hdmi_enabled;
 
 void audio_queue_samples(void);
@@ -258,6 +259,15 @@ void audio_hdmi_dma_service(void);
 // Re-run the HDMI controller audio config after a display_init() reset the
 // controller (H616); no-op unless a stream is up.
 void audio_hdmi_reinit(void);
+
+// The analog codec is a second consumer of the HDMI DMA ring: when the HDMI
+// stream is up, audio_queue_samples() pulls its frames from here instead of
+// calling hook_audio_get_sample(), so the producer stays single (audio.h's
+// audio_hdmi_enabled note). audio_hdmi_sync_codec_pos() points the codec's
+// read position at the DMA's current period so both outputs start in phase;
+// audio_start() calls it after audio_hdmi_start().
+void audio_hdmi_codec_sample(int16_t *l, int16_t *r);
+void audio_hdmi_sync_codec_pos(void);
 
 #define AC_BASE		0x5096000
 #define AC_DAC_TXDATA	MEM(AC_BASE + 0x20)

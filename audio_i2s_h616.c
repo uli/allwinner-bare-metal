@@ -31,9 +31,14 @@ void audio_queue_samples(void)
 	// The analog codec's DAC TX FIFO is fed by the CPU from its FIFO-empty
 	// interrupt (SPI 90): left channel sample first, then right, the 16 bit
 	// sample in the LSB half of AC_DAC_TXDATA
-	// (AC_DAC_FIFOC.FIFO_MODE = 01, manual 8.4.6.4). The HDMI stream is
-	// fed by the DMA controller (audio_hdmi.c), so it consumes samples
-	// independently of this loop.
+	// (AC_DAC_FIFOC.FIFO_MODE = 01, manual 8.4.6.4).
+	//
+	// Sample source: with the HDMI stream up the codec reads the HDMI DMA
+	// ring (audio_hdmi_codec_sample()), which the DMA producer fills from
+	// hook_audio_get_sample() - one producer, two consumers. Without an HDMI
+	// stream the codec pulls hook_audio_get_sample() directly. Calling the
+	// hook from both paths at once would advance its single position at the
+	// sum of two rates and garble both outputs.
 	//
 	// The FIFO-empty status bit is acknowledged by the handler before it
 	// calls this function (AC_DAC_FIFOS bits 3:1 are W1C); it clears itself
@@ -42,7 +47,10 @@ void audio_queue_samples(void)
 	while (audio_codec_has_room()) {
 		int16_t l, r;
 
-		hook_audio_get_sample(&l, &r);
+		if (audio_hdmi_enabled)
+			audio_hdmi_codec_sample(&l, &r);
+		else
+			hook_audio_get_sample(&l, &r);
 
 		AC_DAC_TXDATA = (uint32_t)(uint16_t)l;
 		AC_DAC_TXDATA = (uint32_t)(uint16_t)r;
@@ -134,11 +142,16 @@ void audio_pll_trim_wave_bot(int delta)
 //           audio hub stays out of the path (AC_DAC_DPC.HUB_EN = 0).
 static void audio_codec_init(void)
 {
-	audio_pll_init();
+	// PLL_AUDIO is shared with the HDMI stream. When that is up it already
+	// runs (and is rate-calibrated); audio_pll_init() clears PLL_AUDIO_ENABLE
+	// while it re-locks, which would glitch both outputs, so skip it.
+	if (!audio_hdmi_enabled)
+		audio_pll_init();
 
-	// Codec module clock: source PLL_AUDIO(1X), FACTOR_M = 0 -> M = 1, so
-	// 24.576 MHz; SCLK_GATING = 1 lets it through.
-	AUDIO_CODEC_1X_CLK_REG = 0x80000000;
+	// Codec module clock: the DAC divides it by 1024, so 48 kHz needs
+	// 49.152 MHz = PLL_AUDIO(2X) (CLK_SRC_SEL 01), M = 1, SCLK_GATING on.
+	// PLL_AUDIO(1X) = 24.576 MHz here would run the DAC at 24 kHz.
+	AUDIO_CODEC_1X_CLK_REG = BIT(31) | BIT(24);
 
 	// Bus clock and reset: the gate has to be open before the register
 	// file is touched (a gated Allwinner block can stall the bus).
@@ -177,10 +190,11 @@ static void audio_codec_init(void)
 
 	irq_enable(AUDIO_CODEC_DAC_IRQ);
 
-	// No FIFO prime here: audio_start() primes the codec and the audio hub
-	// FIFO with the same samples, which starts both outputs in phase. The
-	// codec's TXE_INT is set out of reset (AC_DAC_FIFOS resets to "empty"),
-	// so the SPI 90 handler refills the FIFO right after irq_enable().
+	// No FIFO prime here: the codec's TXE_INT is set out of reset (AC_DAC_FIFOS
+	// resets to "empty"), so the SPI 90 handler refills the FIFO right after
+	// irq_enable(). audio_start() points the codec's read position at the DMA
+	// controller's current period first (audio_hdmi_sync_codec_pos()), so the
+	// codec and the HDMI stream start in phase off the same ring.
 }
 #endif  // AUDIO_ANALOG_CODEC
 
@@ -190,20 +204,25 @@ void audio_start(int buf_len)
 	// fed from its FIFO-empty interrupt, so there is no buffer to configure.
 	(void)buf_len;
 
-	// The analog codec path (CPU-fed, SPI 90) and the HDMI path (DMA-fed,
-	// SPI 74) share the sample producer hook_audio_get_sample(), which has one
-	// position. Running both consumers advances that position at the sum of two
-	// unrelated rates, so each output gets a garbled stream - only one of them
-	// can run. BOARD-SPECIFIC (board.h): AWBM_BOARD_HAS_ANALOG_CODEC = 0 skips
-	// the codec; audio_hdmi_init() brings up PLL_AUDIO for the HDMI path.
+	// The analog codec (CPU-fed, SPI 90) and the HDMI stream (DMA-fed, SPI 74)
+	// share the single sample producer hook_audio_get_sample(). With both
+	// outputs up the codec becomes a second consumer of the HDMI DMA ring
+	// (audio_hdmi_codec_sample()), so the ring's producer stays the only caller
+	// of the hook. BOARD-SPECIFIC (board.h): AWBM_BOARD_HAS_ANALOG_CODEC = 0
+	// skips the codec; audio_hdmi_init() brought up PLL_AUDIO for the HDMI path.
+	if (audio_hdmi_enabled) {
+		// The audio hub and the HDMI frame composer are already up
+		// (audio_hdmi_init() ran during display setup): start streaming,
+		// which primes the DMA ring, then bring the codec up reading it.
+		audio_hdmi_start();
 #if AUDIO_ANALOG_CODEC
-	if (!audio_hdmi_enabled)
+		audio_hdmi_sync_codec_pos();
 		audio_codec_init();
 #endif
-
-	if (audio_hdmi_enabled)
-		// The audio hub and the HDMI frame composer are already up
-		// (audio_hdmi_init() ran during display setup): only start streaming,
-		// which also primes the DMA ring with the first samples.
-		audio_hdmi_start();
+	}
+#if AUDIO_ANALOG_CODEC
+	else
+		// No HDMI stream: the codec is the only output and pulls the hook.
+		audio_codec_init();
+#endif
 }

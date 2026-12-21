@@ -155,6 +155,13 @@ static int16_t hdma_ring[HDMI_AUDIO_PERIODS][HDMI_AUDIO_PERIOD_FRAMES][2]
 static volatile struct dma_desc hdma_desc[HDMI_AUDIO_PERIODS]
 	__attribute__((section("UNCACHED")));
 static int hdma_fill_next;
+// The analog codec's read position into this same ring, as a frame index.
+// With the HDMI stream up the codec is the ring's second consumer, and
+// hdma_fill_period() below stays the only caller of hook_audio_get_sample().
+static unsigned hdma_read_frame;
+// Frames the analog codec has pulled from the ring; printed by
+// audio_dump_status() to show the codec path is running alongside the HDMI.
+static unsigned hdma_codec_frames;
 // Stream progress, printed by audio_dump_status()
 static unsigned hdma_service_calls, hdma_periods_filled;
 
@@ -192,6 +199,38 @@ void audio_hdmi_dma_service(void)
 		hdma_fill_period(hdma_fill_next);
 		hdma_fill_next = (hdma_fill_next + 1) % HDMI_AUDIO_PERIODS;
 	}
+}
+
+// The analog codec is the HDMI ring's second consumer: audio_queue_samples()
+// pulls the frames it plays from here instead of calling
+// hook_audio_get_sample(), so hdma_fill_period() stays the single source.
+// Called from the codec FIFO-empty interrupt; the read position runs at the
+// codec DAC's 48 kHz, the same rate as the producer's write head, and
+// audio_hdmi_start() fills the whole ring before either consumer runs, so the
+// frame read is always one that has been filled and is not being refilled.
+void audio_hdmi_codec_sample(int16_t *l, int16_t *r)
+{
+	const unsigned frame = hdma_read_frame;
+	const unsigned period = frame / HDMI_AUDIO_PERIOD_FRAMES;
+	const unsigned sample = frame % HDMI_AUDIO_PERIOD_FRAMES;
+
+	*l = hdma_ring[period][sample][0];
+	*r = hdma_ring[period][sample][1];
+	hdma_read_frame = (frame + 1) %
+			  (HDMI_AUDIO_PERIODS * HDMI_AUDIO_PERIOD_FRAMES);
+	hdma_codec_frames++;
+}
+
+// Start the codec in phase with the HDMI stream: point its read position at
+// the period the DMA controller is transferring now. Called by audio_start()
+// after audio_hdmi_start().
+void audio_hdmi_sync_codec_pos(void)
+{
+	const int pos = dma_cyclic_pos(AHUB_HDMI_DMA_CHANNEL, hdma_desc,
+				       HDMI_AUDIO_PERIODS);
+
+	if (pos >= 0)
+		hdma_read_frame = (unsigned)pos * HDMI_AUDIO_PERIOD_FRAMES;
 }
 
 // Samples/s the TX FIFO drains in a window of win_us: APBIF_TXnFIFO_CNT counts
@@ -310,6 +349,12 @@ void audio_dump_status(void)
 			      HDMI_AUDIO_PERIODS),
 	       HDMI_AUDIO_PERIODS, hdma_fill_next, hdma_service_calls,
 	       hdma_periods_filled);
+	// The analog codec's consumption of the same ring: its rate must track the
+	// producer's (~48000 frames/s) for both outputs to run; 0 = the codec path
+	// is not consuming. read pos is the codec's frame index into the ring.
+	printf("audio codec: frames %u readpos %u/%u\n", hdma_codec_frames,
+	       hdma_read_frame,
+	       HDMI_AUDIO_PERIODS * HDMI_AUDIO_PERIOD_FRAMES);
 	// APBIF_TXnFIFO_CNT counts the samples written to the TX FIFO; the
 	// stream rate must be 96000/s (48 kHz x 2ch). 0 = the I2S transmitter
 	// has no BCLK, far above 96000 = the FIFO is never drained.

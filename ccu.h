@@ -282,8 +282,8 @@ extern "C" {
 // AUDIO_CODEC_1X/4X_CLK_REG: 31 SCLK_GATING, 25:24 CLK_SRC_SEL
 // (00 PLL_AUDIO(1X), 01 PLL_AUDIO(2X), 10 PLL_AUDIO(4X), 11 PLL_AUDIO(hs)),
 // 3:0 FACTOR_M (M = val + 1); SCLK = source / M.
-// The codec digital part is clocked by PLL_AUDIO(1X) (manual 8.4.3.2), so
-// 0x80000000 = 24.576 MHz = 512 * 48 kHz.
+// The codec DAC divides its module clock by 1024, so 48 kHz needs 49.152 MHz
+// = PLL_AUDIO(2X) (0x81000000); the 1X source (manual 8.4.3.2) gives 24 kHz.
 #define AUDIO_CODEC_1X_CLK_REG	MEM(CCU_BASE + 0xa50)
 #define AUDIO_CODEC_4X_CLK_REG	MEM(CCU_BASE + 0xa54)
 // AUDIO_CODEC_BGR_REG / AUDIO_HUB_BGR_REG: 16 RST (1 = de-assert),
