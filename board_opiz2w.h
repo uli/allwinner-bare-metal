@@ -186,10 +186,11 @@
 //    pipeline stays disabled and the board has no HDMI socket, so
 //    AWBM_BOARD_HAS_HDMI / _HAS_HDMI_AUDIO are 0 and startup.c leaves the
 //    audio hub feeding the HDMI TX down.
-//    The display ENGINE still comes up: startup.c calls display_init()
-//    unconditionally because on this SoC the DE vblank interrupt (LCD0_IRQ)
-//    drives the 60 Hz system tick, so the AWBM_BOARD_DISPLAY_* timing block
-//    below is live on every board - it is the mode the tick is generated at.
+//    startup.c still calls display_init() unconditionally: with no HDMI the
+//    H616 display_hw_init() refuses, the NTSC TVE fallback comes up instead,
+//    and HSTIMER0 - not a display vblank - drives the system tick. The
+//    AWBM_BOARD_DISPLAY_* block below is the HDMI boards' reference mode,
+//    inert here.
 //    Audio: dts &codec { allwinner,audio-routing = "Line Out", "LINEOUT" },
 //    the 3.5 mm output on the codec's LINEOUT pins: HAS_ANALOG_CODEC is 1 and
 //    the analog path of audio_i2s.c is this board's output.

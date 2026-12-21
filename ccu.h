@@ -372,7 +372,15 @@ extern "C" {
 #define TCON_TV_BGR_REG		MEM(CCU_BASE + 0xb9c)
 
 #define PLL_VIDEO0_CTRL_REG	MEM(CCU_BASE + 0x040)
+#define PLL_VIDEO1_CTRL_REG	MEM(CCU_BASE + 0x048)
 #define PLL_DE_CTRL_REG		MEM(CCU_BASE + 0x060)
+
+// TVE (TV encoder) clocks, manual 3.3.5.114/115. TVE0_CLK_REG has the same
+// source/N/M layout as TCON_TV0/1_CLK_REG; TVE_BGR_REG gates TVE0 (bit 1) and
+// the TVE_TOP block (bit 0) and resets each (bits 17/16). The TVE runs at
+// 216 MHz (manual Table 7-4), so TVE0 is clocked from PLL_VIDEO1(4X).
+#define TVE0_CLK_REG		MEM(CCU_BASE + 0xbb0)
+#define TVE_BGR_REG		MEM(CCU_BASE + 0xbbc)
 
 #define DE_CLK_REG		MEM(CCU_BASE + 0x600)
 #define DE_BGR_REG		MEM(CCU_BASE + 0x60c)

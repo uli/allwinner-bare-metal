@@ -533,6 +533,12 @@ void de_hw_channel_extra(void)
 
 int display_hw_init(void)
 {
+  // A board with no HDMI socket has no digital sink: report failure so
+  // startup() falls back to the TV encoder (CVBS) rather than bringing up an
+  // HDMI pipeline that nothing is connected to.
+  if (!AWBM_BOARD_HAS_HDMI)
+    return -1;
+
   // The clocks and the HDMI/TCON blocks are set up from the physical mode
   // here; the DE33 mixer needs the frame buffers, so it is initialized in
   // display_set_mode(), which startup() calls before it uses the vblank tick.

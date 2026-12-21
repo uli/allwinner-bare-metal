@@ -41,6 +41,19 @@
 #define LCD0_GCTL_ENABLE          BIT(31)
 #define LCD0_GCTL_PAD_SEL         BIT(1)
 #define LCD0_GCTL_IOMAP_TCON1     BIT(0)
+
+// TCON_TV1 (LCD1_BASE), the TCON that feeds the TV encoder instead of the
+// HDMI transmitter. Same register layout as TCON_TV0; display.h already has
+// the LCD1_GCTL / GINT0 / GINT1 / TCON1_CTL / TCON1_BASIC0..5 macros, the
+// ones below are the H616 additions (data source, pad polarity/enable and the
+// debug register). The TCON output goes to the TVE internally, so the pad
+// select / IOMAP bits of LCD0_GCTL do not apply here.
+#define LCD1_TCON1_SRC_CTL        MEM(LCD1_BASE + 0x040)
+#define LCD1_TCON1_IO_POL         MEM(LCD1_BASE + 0x088)
+#define LCD1_TCON1_IO_TRI         MEM(LCD1_BASE + 0x08C)
+#define LCD1_DEBUG_REG            MEM(LCD1_BASE + 0x0FC)
+#define LCD1_DEBUG_FIFO_UNDERFLOW BIT(30)
+#define LCD1_DEBUG_CURRENT_LINE   0xfff
 // TV_BASIC0/1/2 (manual 7.1.6.8..10): bits 27:16 XI/LS_XO/TV_XO "source width
 // is X+1", bits 11:0 YI/LS_YO/TV_YO "source height is Y+1". This is the mirror
 // image of the DE's size registers (DE_SIZE = linux's SUN8I_MIXER_SIZE, H in
