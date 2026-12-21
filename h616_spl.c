@@ -341,7 +341,7 @@ static void load_and_start(uint32_t dram_size) {
     spl_puts(" has no uImage (magic 0x");
     spl_puthex(magic);
     spl_puts(")\r\n");
-    spl_fatal("bad image magic", magic);
+    spl_sd_failed("bad image magic", magic);
   }
 
   size = header_u32(header, 12);
