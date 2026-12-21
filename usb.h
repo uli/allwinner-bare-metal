@@ -32,10 +32,6 @@ extern "C" {
 #define USB1_BASE 0x01C1B000
 #define USB2_BASE 0x01C1C000
 #define USB3_BASE 0x01C1D000
-
-// SYSCON USB_PHY_CFG register, H3 only (the H616 has no such register; its
-// per-port PHY/clock control lives in the CCU, see USB1_CLK_REG in ccu.h).
-#define USB_PHY_CFG                *(volatile uint32_t *)0x01c19410
 #elif defined(AWBM_PLATFORM_h616)
 #define USB0_BASE 0x05101000		// OTG controller; not used as a host
 #define USB1_BASE 0x05200000
@@ -104,14 +100,45 @@ extern "C" {
 #define USB3_HSIC_STATUS           *(volatile uint32_t *)(USB3_BASE + 0x804)
 #define USB3_HCI_UNK1              *(volatile uint32_t *)(USB3_BASE + 0x810)
 
+// Module base address of each host port, indexed by port number - 1. The H3
+// modules are uniformly spaced, the H616's (0x05200000, 0x05310000,
+// 0x05311000) are not, so the H3 formula "USB0_BASE + n * 0x1000" must not
+// be used; a table serves both SoCs.
+extern const uint32_t usb_port_base[3];
+
+// OHCI interrupt number of each host port, indexed by port number - 1; the
+// platform files define it.
+extern const uint8_t usb_ohci_irq[3];
+
+/*
+ * Clock, reset and PHY bring-up of the host ports is SoC-specific: the H3 has
+ * one bus gating register plus a SYSCON USBPHY_CFG, the H616 one clock
+ * register per port in the CCU (and the board's VBUS switches). usb_h3.c /
+ * usb_h616.c implement this hook; everything else in usb.c - tinyusb / diskio
+ * init, the interrupt plumbing, the class callbacks and the mass storage
+ * dispatch - is shared.
+ */
+void usb_hw_init();
+
+// Gates and clocks of one host port, the first line usb_dump_status() prints.
+void usb_hw_dump_ccu(int port);
+
+/*
+ * Cache maintenance around an MSC data transfer: usb_h616.c flushes the
+ * write-back D-cache (the USB master does not snoop it), the H3 has nothing
+ * to do. "count" counts 512-byte fatfs sectors.
+ */
+void usb_storage_flush_read(const void *buff, unsigned int count);
+void usb_storage_flush_write(const void *buff, unsigned int count);
+
 void usb_init();
 void usb_task();
 
 /*
  * VBUS of a host port is switched by a board-level regulator, usually a GPIO,
- * so the pin is board data, not SoC data. usb.c has a weak default (H616:
- * PC16 active high, the OrangePi Zero2 regulator; H3: the Type-A ports are
- * hard-wired on) which applications override.
+ * so the pin is board data, not SoC data. The platform files have a weak
+ * default (H616: PC16 active high, the OrangePi Zero2 regulator; H3: the
+ * Type-A ports are hard-wired on) which applications override.
  */
 void usb_vbus_enable(int port);
 

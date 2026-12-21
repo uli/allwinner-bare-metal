@@ -1,10 +1,8 @@
 #include "usb.h"
 #include "uart.h"
-#include "ccu.h"
-#include "ports.h"
-#include "board.h"  // BOARD-SPECIFIC: VBUS regulator of the host ports
+#include "util.h"
+#include "board.h"  // BOARD-SPECIFIC: number of the host ports
 #include "system.h"
-#include "mmu.h"
 
 #include <tusb.h>
 #include <host/usbh_hcd.h>
@@ -20,235 +18,39 @@ static uint8_t usb_hcd_of(uint8_t dev_addr)
   return _usbh_devices[dev_addr].core_id + 1;
 }
 
-// Module base address of each host port, indexed by port number - 1. The H3
-// modules are uniformly spaced, the H616's (0x05200000, 0x05310000,
-// 0x05311000) are not, so the H3 formula "USB0_BASE + n * 0x1000" must not
-// be used; a table serves both SoCs.
-static const uint32_t usb_port_base[3] = { USB1_BASE, USB2_BASE, USB3_BASE };
+const uint32_t usb_port_base[3] = { USB1_BASE, USB2_BASE, USB3_BASE };
 
 /*
  * HcControl.InterruptRouting (bit 8) tags the HC as owned by "SMM" software:
  * while it is set the core ignores HCD writes to HcControl, HcCommandStatus
  * and the HcInterrupt* registers, so an init that does not take ownership
  * leaves the controller in USBReset - no SOFs (HcFmNumber frozen), no
- * interrupts, no TD completion, and enumeration stalls. The H616's firmware
- * leaves IR set (HcControl read 0x101 after the init writes, and
- * HcInterruptEnable stayed 0). Ask for ownership like Linux's ohci_init():
- * HcCommandStatus bit 3 = OwnershipChangeRequest is one of the few writes the
- * core accepts while IR is set, and the H616 core has no OwnershipChange
- * interrupt-enable bit (HcInterruptEnable 30:7 is reserved), so poll.
- * Nothing acknowledges the request when no SMM is running, and a software
- * reset keeps IR while a hardware reset clears HcControl (manual 9.5.5.2 /
- * 9.5.5.3) - hence the module reset fallback (bgr_reset_bit, 0 = none).
+ * interrupts, no TD completion, and enumeration stalls. Ask for ownership
+ * like Linux's ohci_init(): HcCommandStatus bit 3 = OwnershipChangeRequest
+ * is one of the few writes the core accepts while IR is set, so poll.
+ * Nothing acknowledges the request when no SMM is running.
+ * Returns non-zero if HcControl.InterruptRouting is still set afterwards;
+ * the platform bring-up applies its fallback (the H616: a module reset,
+ * see usb_h616.c).
  */
-static void usb_ohci_take_ownership(uint32_t module_base, uint32_t bgr_reset_bit)
+bool usb_ohci_take_ownership(uint32_t module_base)
 {
   volatile uint32_t *hcontrol = (volatile uint32_t *)(module_base + 0x404);
   volatile uint32_t *hcommand = (volatile uint32_t *)(module_base + 0x408);
 
   if ((*hcontrol & BIT(8)) == 0)
-    return;
+    return false;
 
   *hcommand = BIT(3);			// OwnershipChangeRequest
   for (int i = 0; i < 30 && (*hcontrol & BIT(8)); i++)
     udelay(1000);
 
-#ifdef AWBM_PLATFORM_h616
-  if (bgr_reset_bit && (*hcontrol & BIT(8))) {
-    USB_BGR_REG &= ~bgr_reset_bit;	// hard reset, clears HcControl
-    udelay(10);
-    USB_BGR_REG |= bgr_reset_bit;
-    udelay(10);
-  }
-#else
-  (void)bgr_reset_bit;
-#endif
-
-  if (*hcontrol & BIT(8))
-    printf("usb: port at 0x%lx keeps HcControl.InterruptRouting set, HcControl 0x%08lx\n",
-           (unsigned long)module_base, (unsigned long)*hcontrol);
+  return (*hcontrol & BIT(8)) != 0;
 }
-
-// Clock, reset and PHY bring-up is SoC-specific: the H3 has one bus gating
-// register plus a SYSCON USBPHY_CFG, the H616 one clock register per port in
-// the CCU. Everything below - tinyusb / diskio init, the interrupt plumbing,
-// the class callbacks and the mass storage dispatch - is shared.
-#ifdef AWBM_PLATFORM_h3
-
-// BUS_CLK gating bits
-#define USBEHCI1_GATING (1 << 25)
-#define USBEHCI2_GATING (1 << 26)
-#define USBEHCI3_GATING (1 << 27)
-#define USBOHCI1_GATING (1 << 29)
-#define USBOHCI2_GATING (1 << 30)
-#define USBOHCI3_GATING (1 << 31)
-
-// USBPHY_CFG bits
-#define USBPHY1_RST (1 << 1)
-#define USBPHY2_RST (1 << 2)
-#define USBPHY3_RST (1 << 3)
-
-#define SCLK_GATING_USBPHY1 (1 << 9)
-#define SCLK_GATING_USBPHY2 (1 << 10)
-#define SCLK_GATING_USBPHY3 (1 << 11)
-
-#define SCLK_GATING_OHCI1 (1 << 17)
-#define SCLK_GATING_OHCI2 (1 << 18)
-#define SCLK_GATING_OHCI3 (1 << 19)
-
-// H3 shared PHY control block ("phy_ctrl" of the sun8i-h3-usb-phy node). The
-// per-PHY analogue registers are reached through an indirect window at +0x10:
-// bits 8:15 select the register, bit 7 is the data bit, bit 2*phy latches the
-// write into the chosen PHY. Values are the ones Linux and u-boot program.
-#define USB_PHY_CTRL_BASE 0x01C19400
-
-static void h3_phy_tune(int phy, unsigned addr, unsigned data, int len)
-{
-  volatile uint32_t *reg  = (volatile uint32_t *)(USB_PHY_CTRL_BASE + 0x10);
-  volatile uint8_t  *byte = (volatile uint8_t  *)(USB_PHY_CTRL_BASE + 0x10);
-  unsigned usbc = 1u << (2 * phy);
-
-  *reg = 0;
-  for (int i = 0; i < len; i++) {
-    unsigned v = *reg;
-    *reg = (v & ~(0xffu << 8)) | ((addr + i) << 8);
-    v = *byte;
-    *byte = (uint8_t)((data & 1u) ? (v | 0x80u) : (v & ~0x80u)) & (uint8_t)~usbc;
-    v = *byte;
-    *byte = (uint8_t)(v | usbc);
-    v = *byte;
-    *byte = (uint8_t)(v & ~usbc);
-    data >>= 1;
-  }
-}
-
-static void h3_usb_bringup(void) {
-  // Disable clocks and wait a moment. This helps with devices not connecting on boot.
-  BUS_CLK_GATING0 &= ~(USBOHCI3_GATING | USBOHCI2_GATING | USBOHCI1_GATING |
-                       USBEHCI3_GATING | USBEHCI2_GATING | USBEHCI1_GATING);
-  BUS_SOFT_RST0   &= ~(USBOHCI3_GATING | USBOHCI2_GATING | USBOHCI1_GATING |
-                       USBEHCI3_GATING | USBEHCI2_GATING | USBEHCI1_GATING);
-  USBPHY_CFG      &= ~(SCLK_GATING_OHCI3 | SCLK_GATING_OHCI2 | SCLK_GATING_OHCI1 |
-                       SCLK_GATING_USBPHY3 | SCLK_GATING_USBPHY2 | SCLK_GATING_USBPHY1 |
-                       USBPHY3_RST | USBPHY2_RST | USBPHY1_RST);
-  udelay(10000);
-
-  // Enable clocks
-  BUS_CLK_GATING0 |= USBOHCI3_GATING | USBOHCI2_GATING | USBOHCI1_GATING |
-                     USBEHCI3_GATING | USBEHCI2_GATING | USBEHCI1_GATING;
-  BUS_SOFT_RST0   |= USBOHCI3_GATING | USBOHCI2_GATING | USBOHCI1_GATING |
-                     USBEHCI3_GATING | USBEHCI2_GATING | USBEHCI1_GATING;
-  USBPHY_CFG      |= SCLK_GATING_OHCI3 | SCLK_GATING_OHCI2 | SCLK_GATING_OHCI1 |
-                     SCLK_GATING_USBPHY3 | SCLK_GATING_USBPHY2 | SCLK_GATING_USBPHY1 |
-                     USBPHY3_RST | USBPHY2_RST | USBPHY1_RST;
-  udelay(10000);	// let PHY/OHCI clocks and resets settle before first access, as H616 does
-
-  // Enable INCR16, INCR8, INCR4
-  USB1_HCI_ICR  = 0x00000701;
-  USB1_HCI_UNK1 = 0;
-  USB2_HCI_ICR  = 0x00000701;
-  USB2_HCI_UNK1 = 0;
-  USB3_HCI_ICR  = 0x00000701;
-  USB3_HCI_UNK1 = 0;
-
-  for (int phy = 1; phy <= 3; phy++) {
-    h3_phy_tune(phy, 0x20, 0x14, 5);	// TX amplitude / rate
-    h3_phy_tune(phy, 0x2a, 3, 2);		// disconnect threshold
-  }
-
-  // Give the PHY time to settle after tuning before OHCI checks port status
-  udelay(50000);
-
-  for (int i = 0; i < 3; i++)
-    usb_ohci_take_ownership(usb_port_base[i], 0);
-}
-
-#else	/* AWBM_PLATFORM_h616 */
-
-// Bring-up of one host port (port = 1..3); the H616 equivalent of the H3
-// sequence above:
-//  - open the bus gates and de-assert the resets of the port in
-//    USB_BGR_REG: OHCI gate bit port, EHCI gate bit 4+port, OHCI reset bit
-//    16+port, EHCI reset bit 20+port. The gate / reset index is the index of
-//    the controller, and host port n is controller n (port 1 is the module
-//    at 0x05200000, USB2.0_HOST1, IRQ 61); bit 0 and bit 4 belong to the
-//    OTG controller at 0x05101000, which no host port uses. Reading a gated
-//    block stalls the AHB, so this has to happen before any module register
-//    is touched.
-//    The EHCI block is opened although no EHCI driver is built (high-speed
-//    devices do not enumerate on either platform): the module's gates are
-//    interdependent (the EHCI block needs the OHCI bus clock) and the PHY /
-//    HCI control window at module +0x800 sits outside both the EHCI (0x000)
-//    and OHCI (0x400) register files. The H3 sequence likewise opens all
-//    six gates.
-//  - in USBn_CLK_REG: enable the PHY clock (bit 29, osc24M), de-assert the
-//    PHY reset (bit 30) and enable the 12 MHz OHCI function clock
-//    (bit 31, parent osc12M = OSC24M/2; the OHCI frame counter runs off
-//    it), and force OHCI_12M_SRC_SEL (bits 25:24) to 0 (= 12 MHz divided
-//    from the 48 MHz PHY clock).
-//  - power the PHY: bit 3 SIDDQ of the PHY control register (module
-//    +0x810) resets to 1. Clearing the whole register on *every* port also
-//    covers the case that the other ports need PHY2's SIDDQ cleared as
-//    well.
-//  - configure the AHB master (INCR8, INCR4, INCRX align) and select the
-//    UTMI (non-ULPI) PHY interface in the HCI interface register
-//    (module +0x800), exactly as the H3 code does.
-//  - take the OHCI core away from the "SMM" owner (HcControl.InterruptRouting).
-// The PHY has to be running before the OHCI core is reset, and tinyusb's
-// ohci init() performs that reset right after usb_init().
-static void h616_usb_port_init(int port)
-{
-  uint32_t base = usb_port_base[port - 1];
-  uint32_t clk;
-
-  USB_BGR_REG |= BIT(port) | BIT(4 + port) |
-                 BIT(16 + port) | BIT(20 + port);
-
-  clk = USBn_CLK_REG(port);
-  clk &= ~(BIT(24) | BIT(25));
-  clk |= BIT(29) | BIT(30) | BIT(31);
-  USBn_CLK_REG(port) = clk;
-
-  udelay(1000);
-
-  // Before the PHY / HCI window is set up: taking ownership may hard-reset the
-  // module, which also clears those registers.
-  usb_ohci_take_ownership(base, BIT(16 + port));
-
-  *(volatile uint32_t *)(base + 0x810) = 0;	// PHY control: clear SIDDQ
-  *(volatile uint32_t *)(base + 0x800) = 0x701;	// bursts + UTMI PHY
-
-  // A gated / unclocked Allwinner block reads 0: HcRevision 0x00 here means
-  // gates, resets or clocks are missing, and tinyusb's ohci_init() would
-  // then hang in its controller_reset loop. A live module reports the OHCI
-  // revision (reset value 0x10 = 1.0a, manual 9.5.5.1). HcControl must read 0
-  // at this point: a non-zero bit 8 means the ownership handover failed, and
-  // every write of the tinyusb init that follows is dropped.
-  // uint32_t is "unsigned long" in this newlib, so the 32 bit value needs
-  // the "l" length modifier (-Wall -Wextra build).
-  printf("usb%d: HcRevision 0x%02x HcControl 0x%08lx HcCommandStatus 0x%08lx\n", port,
-         *(volatile uint8_t *)(base + 0x400),
-         (unsigned long)*(volatile uint32_t *)(base + 0x404),
-         (unsigned long)*(volatile uint32_t *)(base + 0x408));
-}
-
-static void h616_usb_bringup(void)
-{
-  // BOARD-SPECIFIC (board.h): the number of host ports the board wires up.
-  for (int port = 1; port <= AWBM_BOARD_USB_HOST_PORTS; port++) {
-    h616_usb_port_init(port);
-    usb_vbus_enable(port);
-  }
-}
-#endif	/* AWBM_PLATFORM_h3 / AWBM_PLATFORM_h616 */
 
 void usb_init() {
-  // clock, reset, PHY power-up of the host ports
-#ifdef AWBM_PLATFORM_h3
-  h3_usb_bringup();
-#else
-  h616_usb_bringup();
-#endif
+  // clock, reset, PHY power-up and VBUS of the host ports
+  usb_hw_init();
 
   // tinyusb core, host stack and class drivers, compiled once for all ports
   tusb_init();
@@ -258,62 +60,16 @@ void usb_init() {
 #include <common/tusb_types.h>
 #include "interrupts.h"
 
-// OHCI interrupt number of each host port (H616: interrupts.h, manual
-// 3.8.1).
-#ifdef AWBM_PLATFORM_h616
-#define USB1_OHCI_INT USB1_OHCI_IRQ
-#define USB2_OHCI_INT USB2_OHCI_IRQ
-#define USB3_OHCI_INT USB3_OHCI_IRQ
-#else
-#define USB1_OHCI_INT 107
-#define USB2_OHCI_INT 109
-#define USB3_OHCI_INT 111
-#endif
-
-/*
- * Weak default: VBUS of a host port is switched by a board regulator, so the
- * port, the pin and the active level are board data (board.h). A board
- * without a switch sets AWBM_BOARD_USB_VBUS_ENABLED to 0, an application can
- * override this function.
- */
-void __attribute__((weak)) usb_vbus_enable(int port)
-{
-#ifdef AWBM_PLATFORM_h616
-#if AWBM_BOARD_USB_VBUS_ENABLED
-  // BOARD-SPECIFIC (board.h): port, pin and active level of the regulator.
-  if (port == AWBM_BOARD_USB_VBUS_PORT) {
-    set_pin_mode(AWBM_BOARD_USB_VBUS_PIN_PORT, AWBM_BOARD_USB_VBUS_PIN,
-                 1);                     // 1 = output
-    set_pin_drive(AWBM_BOARD_USB_VBUS_PIN_PORT, AWBM_BOARD_USB_VBUS_PIN, 1);
-    set_pin_data(AWBM_BOARD_USB_VBUS_PIN_PORT, AWBM_BOARD_USB_VBUS_PIN,
-                 !AWBM_BOARD_USB_VBUS_ACTIVE_LOW);
-  }
-#else
-  (void)port;   // no VBUS switching on this board
-#endif
-#else
-  (void)port;
-#endif
-}
-
 void hcd_int_enable(uint8_t controller)
 {
-  switch (controller) {
-    case 0: irq_enable(USB1_OHCI_INT);  break;
-    case 1: irq_enable(USB2_OHCI_INT);  break;
-    case 2: irq_enable(USB3_OHCI_INT);  break;
-    default: break;
-  }
+  if (controller < 3)
+    irq_enable(usb_ohci_irq[controller]);
 }
 
 void hcd_int_disable(uint8_t controller)
 {
-  switch (controller) {
-    case 0: irq_disable(USB1_OHCI_INT);  break;
-    case 1: irq_disable(USB2_OHCI_INT);  break;
-    case 2: irq_disable(USB3_OHCI_INT);  break;
-    default: break;
-  }
+  if (controller < 3)
+    irq_disable(usb_ohci_irq[controller]);
 }
 
 uint32_t tusb_hal_millis(void)
@@ -780,22 +536,6 @@ void tuh_msc_unmounted_cb(uint8_t dev_addr) { msc_unmounted_cb(usb_hcd_of(dev_ad
 
 #include "fatfs/diskio.h"
 
-// The OHCI data stage DMAs into / from the fatfs application buffer, and the
-// USB master does not snoop the write-back cache, so the range has to be
-// maintained by hand: clean + invalidate before a read (the clean keeps the
-// neighbours of the first and the last partial cache line), clean before a
-// write. "count" counts 512-byte fatfs sectors (FF_MIN_SS == FF_MAX_SS ==
-// 512 in fatfs/ffconf.h), which is also the MSC backend's block size.
-#ifdef AWBM_PLATFORM_h616
-#define USB_STORAGE_FLUSH_READ(buff, count) \
-  mmu_flush_dcache_range((void *)(buff), (count) * 512, MMU_DCACHE_CLEAN_INVALIDATE)
-#define USB_STORAGE_FLUSH_WRITE(buff, count) \
-  mmu_flush_dcache_range((void *)(buff), (count) * 512, MMU_DCACHE_CLEAN)
-#else
-#define USB_STORAGE_FLUSH_READ(buff, count)
-#define USB_STORAGE_FLUSH_WRITE(buff, count)
-#endif
-
 // The MSC read/write calls only queue the transfer; the OHCI data stage runs
 // to completion in ISR context. udelay() in the poll also stops GCC from
 // folding the loop into an endless empty loop.
@@ -812,7 +552,7 @@ DRESULT usb_disk_read ( BYTE pdrv, BYTE *buff, DWORD sector, UINT count )
   if (!dr->dev_addr)
     return RES_NOTRDY;
 
-  USB_STORAGE_FLUSH_READ(buff, count);
+  usb_storage_flush_read(buff, count);
 
   if (tuh_msc_read10(dr->dev_addr, 0, buff, sector, count) != TUSB_ERROR_NONE)
     return RES_ERROR;
@@ -828,7 +568,7 @@ DRESULT usb_disk_write ( BYTE pdrv, const BYTE *buff, DWORD sector, UINT count )
   if (!dr->dev_addr)
     return RES_NOTRDY;
 
-  USB_STORAGE_FLUSH_WRITE(buff, count);
+  usb_storage_flush_write(buff, count);
 
   if (tuh_msc_write10(dr->dev_addr, 0, buff, sector, count) != TUSB_ERROR_NONE)
     return RES_ERROR;
@@ -864,14 +604,7 @@ DRESULT usb_disk_ioctl ( BYTE pdrv, BYTE cmd, void *buff )
 void usb_dump_status(void)
 {
   for (int port = 1; port <= AWBM_BOARD_USB_HOST_PORTS; port++) {
-#ifdef AWBM_PLATFORM_h616
-    printf("usb%d: ccu bgr %08lx clk %08lx\n", port,
-           (unsigned long)USB_BGR_REG, (unsigned long)USBn_CLK_REG(port));
-#else
-    printf("usb%d: ccu gating %08lx rst %08lx phy_cfg %08lx\n", port,
-           (unsigned long)BUS_CLK_GATING0, (unsigned long)BUS_SOFT_RST0,
-           (unsigned long)USBPHY_CFG);
-#endif
+    usb_hw_dump_ccu(port);
     usb_dump_port(port);
     usb_dump_devices(port);
   }

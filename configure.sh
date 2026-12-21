@@ -242,7 +242,7 @@ SOURCES="boot.S startup.c uart.c ports.c mmu.c mmu_h3.c system.c display.c displ
 
 SOURCES="$SOURCES \
 	network.c ${COREFILES} ${CORE4FILES} ${NETIFFILES} ${HTTPFILES} ${TFTPFILES} $LWIPDIR/api/err.c \
-	usb.c fs.c \
+	usb.c usb_h3.c fs.c \
 	tinyusb/src/host/ohci/ohci.c tinyusb/src/host/usbh.c tinyusb/src/host/hub.c \
 	tinyusb/src/class/hid/hid_host.c tinyusb/src/class/msc/msc_host.c \
 	tinyusb/src/common/tusb_fifo.c \
@@ -264,7 +264,7 @@ if test "$PLATFORM" == h616; then
   SOURCES="boot.S startup.c uart.c ports.c mmu.c mmu_h616.c system.c display.c display_de.c display_h616.c \
       interrupts.c interrupts_h616.c \
       audio_hdmi.c audio_hdmi_h616.c audio_i2s.c audio_i2s_h616.c exceptions.c cache.S display_filter.c \
-      dma.c rtc.c smp.c smp_h616.c spinlock.c ubsan.c tve.c emac_h616.c fs.c usb.c \
+      dma.c rtc.c smp.c smp_h616.c spinlock.c ubsan.c tve.c emac_h616.c fs.c usb.c usb_h616.c \
       network.c ${COREFILES} ${CORE4FILES} ${NETIFFILES} ${HTTPFILES} \
       ${TFTPFILES} $LWIPDIR/api/err.c \
       tinyusb/src/tusb.c \
