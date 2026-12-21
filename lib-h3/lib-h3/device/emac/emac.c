@@ -134,6 +134,20 @@ void emac_shutdown(void) {
 #endif
 }
 
+// Link state for a polling network stack. The internal PHY is powered up and
+// given its MDIO address by _set_syscon_ephy(), which emac_start() runs; until
+// then it does not answer MDIO and the read may show a floating bus as link
+// up, so report no link while the PHY is in shutdown.
+bool emac_get_link_state(void) {
+	if (H3_SYSTEM->EMAC_CLK & H3_EPHY_SHUTDOWN)
+		return false;
+
+	// The link bit is latched low: the first read returns the state as of
+	// the previous read, so a second read is the current one.
+	phy_read(PHY_ADDR, MII_BMSR);
+	return (phy_read(PHY_ADDR, MII_BMSR) & BMSR_LSTATUS) != 0;
+}
+
 void _write_hwaddr(uint8_t *mac_id) {
 	const uint32_t macid_lo = mac_id[0] + ((uint32_t)mac_id[1] << 8) + ((uint32_t)mac_id[2] << 16) + ((uint32_t)mac_id[3] << 24);
 	const uint32_t macid_hi = mac_id[4] + ((uint32_t)mac_id[5] << 8);

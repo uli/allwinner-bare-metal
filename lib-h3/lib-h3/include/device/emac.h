@@ -36,6 +36,9 @@ extern "C" {
 extern void emac_init(void);
 extern void emac_start(bool reset_emac);
 extern void emac_shutdown(void);
+// Evaluate the PHY and return the link state, for a polling network stack.
+// Returns false until emac_start() has powered the PHY up.
+extern bool emac_get_link_state(void);
 
 #ifdef __cplusplus
 }
