@@ -452,6 +452,7 @@ static void sd_change_clock(DWORD div)
 // put it back.
 static DWORD sd_clock_reg;	// the SMHC0_CLK_REG value (source + dividers)
 static DWORD sd_clock_div;	// the SMHC_CLKDIV CCLK_DIV field value
+static DWORD sd_ctype;		// CTYPE value to restore after error reset
 
 // One "apply the card clock" step: the clock-update command (SMHC_CMD bit21)
 // is run with SMHC_CLKDIV bit31 MASK_DATA0 set and cleared again right
@@ -516,7 +517,7 @@ static void sd_error_reset (void)
 	// bus width, the timeout counters, the FIFO read threshold, then the
 	// clock (sd_set_clock() restores the sample delay and the divider and
 	// clears the status itself).
-	SUNXI_SD_CTYPE(0) = 0;
+	SUNXI_SD_CTYPE(0) = sd_ctype;
 	SUNXI_SD_TMOUT(0) = 0xffffffff;
 	SUNXI_SD_THLD(0) = SUNXI_SD_THLD_VALUE;
 	sd_set_clock(sd_clock_reg, sd_clock_div);
@@ -526,11 +527,9 @@ static void sd_error_reset (void)
 // with SMHC_CLKDIV divided by 0 = no division, which is the SD spec limit for
 // the identification commands (CMD0 ... CMD5).
 #define SD_CLK_INIT		SDMMC_CLK_INIT, 0
-// Operating clock once the card is known to respond: OSC24M / 1 / 1 / 2 =
-// 12 MHz, divided by SMHC_CLKDIV 2 (a factor of 4) -> 3 MHz, on a 1-bit bus.
-// Deliberately slow: no sample-delay tuning for the faster modes is
-// implemented.
-#define SD_CLK_FAST		0x80000000, 2
+// Operating clock: PLL_PERI0(2X) 1.2 GHz / 8 / 3 / 2 = 25 MHz (SD default
+// speed mode limit), SMHC_CLKDIV bypass.  4-bit bus via ACMD6 above.
+#define SD_CLK_FAST		0x81000302, 0
 #endif
 
 #ifdef AWBM_PLATFORM_h616
@@ -711,12 +710,14 @@ void sd_send_init(void)
 #define CMD41	(41)		/* SEND_OP_COND (ACMD) */
 #define CMD55	(55)		/* APP_CMD */
 #define CMD58	(58)		/* READ_OCR */
+#define ACMD6	(0x80+6)	/* SET_BUS_WIDTH */
 
 static
 DSTATUS Stat = STA_NOINIT;	/* Disk status */
 
 static
 BYTE CardType;			/* b0:MMC, b1:SDv1, b2:SDv2, b3:Block addressing */
+static DWORD sd_rca = 0;	/* RCA of the selected card, for the CMD55 prefix */
 
 
 /*-----------------------------------------------------------------------*/
@@ -766,7 +767,7 @@ BYTE send_cmd_data (		/* Returns command response (bit7==1:Send failed)*/
 
 	if (cmd & 0x80) {	/* ACMD<n> is the command sequense of CMD55-CMD<n> */
 		cmd &= 0x7F;
-		n = send_cmd(CMD55, 0);
+		n = send_cmd(CMD55, sd_rca ? (sd_rca << 16) : 0);
 		if (n) return n;
 	}
 
@@ -917,6 +918,7 @@ DSTATUS mmc_disk_initialize (
 
 	udelay(1000);
 	init_port();
+	sd_rca = 0;
 
 	sd_send_init();
 
@@ -954,20 +956,23 @@ DSTATUS mmc_disk_initialize (
 			udelay(1000);
 			if (send_cmd(CMD3, 0) == 0) {
 				rca = SUNXI_SD_RESP0(0) >> 16;
+				sd_rca = rca;
 				if (send_cmd(CMD7, rca << 16) != 0)
 					ty = 0;
 			}
 		} else
 			ty = 0;
 	}
+	// Switch SD cards to 4-bit bus width (ACMD6 arg 2).
+	sd_ctype = 0;
+	if (ty && (ty & CT_SDC)) {
+		if (send_cmd(ACMD6, 2) == 0) {
+			SUNXI_SD_CTYPE(0) = 1;
+			sd_ctype = 1;
+		}
+	}
 #ifdef AWBM_PLATFORM_h616
 	if (ty) {
-		// The identification commands ran at 400 kHz; the card is
-		// alive, so switch to the operating clock (3 MHz).
-		// The 1-bit bus (SMHC_CTYPE = 0) is kept on purpose: ACMD6
-		// (4-bit mode), the SD high-speed mode and the SDR/DDR modes of
-		// the H616 SMHC need sample-delay tuning (SMHC_SAMP_DL 0x144,
-		// SMHC_NTSR 0x5c), which this driver does not implement.
 		sd_set_clock(SD_CLK_FAST);
 	}
 #endif

@@ -411,9 +411,9 @@ static void load_and_start(uint32_t dram_size) {
       if (load + head_bytes + sectors * UIMAGE_SECTOR_SIZE > dram_top)
         spl_fatal("image (rounded to a sector) exceeds DRAM",
                   load + head_bytes + sectors * UIMAGE_SECTOR_SIZE);
-      // One MMC read of the whole payload. The card runs at 3 MHz on a 1-bit
-      // bus (see fatfs/mmc_sunxi.c's SD_CLK_FAST), i.e. 0.375 MB/s, so a
-      // ~400 KB payload costs about a second. Feeding the watchdog (if armed)
+      // One MMC read of the whole payload. The card runs at 25 MHz on a 4-bit
+      // bus (see fatfs/mmc_sunxi.c's SD_CLK_FAST), i.e. ~12.5 MB/s, so a
+      // ~400 KB payload costs about 32 ms. Feeding the watchdog (if armed)
       // on the way in and on the way out bounds a single read at ~5 MiB
       // against spl_wdt_guard()'s 16 s interval; a larger payload needs a read
       // loop with a feed per chunk.
