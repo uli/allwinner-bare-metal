@@ -2,9 +2,9 @@
  * test.c -- system test program for the Allwinner bare-metal framework.
  *
  * It uses the portable driver API only (system.h, uart.h, display.h,
- * audio.h, rtc.h, usb.h, network.h) plus lwIP's raw API for the DHCP client,
- * contains no SoC-specific code and behaves the same on every supported
- * platform:
+ * audio.h, rtc.h, usb.h, network.h, fs.h) plus lwIP's raw API for the DHCP
+ * client, contains no SoC-specific code and behaves the same on every
+ * supported platform:
  *
  *  - startup() (the framework's entry point, called by the loader) brings
  *    up the MMU, interrupts, the timer, the framebuffer, the serial
@@ -39,6 +39,10 @@
  *    until the end. Core 0 states the verdict, shows "core up" and "beating"
  *    on the screen and prints the beat count in every cycle. The task
  *    publishes state instead of printing, because the console is unlocked.
+ *  - the MMC test brings up the SD controller with fs_init() and lists the
+ *    root directory of the FAT volume "/sd": the disk layer reports an empty
+ *    slot as a non-zero status, so a board without a card ends in a "NO CARD"
+ *    verdict instead of a wait.
  *
  * configure.sh generates the build rules from examples/test/sources; the
  * object lands in build/examples/test/, the artifacts in build/ and the
@@ -81,6 +85,8 @@
 #include "lwip/prot/dhcp.h"
 #include "network.h"
 #include "smp.h"
+#include "fs.h"
+#include "fatfs/ff.h"
 
 #define BEEP_DURATION_MS	500
 #define BEEP_PAUSE_MS		2000
@@ -837,6 +843,64 @@ static void cpu_test(void)
 	fflush(stdout);
 }
 
+/* --------------------------------------------------------------------- MMC
+ *
+ * fs_init() (fs.c) initializes the SD controller and registers the FAT
+ * volume "/sd"; its non-zero return is the disk layer reporting that no
+ * card came up, so an empty slot ends here with a verdict instead of a
+ * wait. With a card the root directory is listed; a card without a FAT
+ * filesystem fails f_opendir() and is reported with the FatFs error.
+ */
+static void mmc_test(void)
+{
+	FILINFO fno;
+	DIR dir;
+	FRESULT res;
+	int status;
+	unsigned int entries = 0;
+
+	printf("[%8llu ms] MMC: initializing the SD controller\n",
+	       (unsigned long long)sys_get_msec());
+	fflush(stdout);
+
+	status = fs_init();
+	if (status != 0) {
+		printf("[%8llu ms] MMC test: NO CARD, disk status 0x%02x\n",
+		       (unsigned long long)sys_get_msec(), status);
+		fflush(stdout);
+		return;
+	}
+
+	res = f_opendir(&dir, "/sd");
+	if (res != FR_OK) {
+		printf("[%8llu ms] MMC test: FAIL, cannot open /sd, FatFs"
+		       " error %d%s\n", (unsigned long long)sys_get_msec(),
+		       (int)res,
+		       res == FR_NO_FILESYSTEM ? " (no FAT filesystem)" : "");
+		fflush(stdout);
+		return;
+	}
+
+	for (;;) {
+		res = f_readdir(&dir, &fno);
+		if (res != FR_OK || fno.fname[0] == 0)
+			break;
+		if (fno.fattrib & AM_DIR)
+			printf("[%8llu ms] MMC: /sd/%s <DIR>\n",
+			       (unsigned long long)sys_get_msec(), fno.fname);
+		else
+			printf("[%8llu ms] MMC: /sd/%s %lu bytes\n",
+			       (unsigned long long)sys_get_msec(), fno.fname,
+			       (unsigned long)fno.fsize);
+		entries++;
+	}
+	f_closedir(&dir);
+
+	printf("[%8llu ms] MMC test: PASS, %u entry(ies) in /sd\n",
+	       (unsigned long long)sys_get_msec(), entries);
+	fflush(stdout);
+}
+
 /* ---------------------------------------------------------------- drawing */
 
 /*
@@ -1047,7 +1111,8 @@ static void print_system_report(void)
 
 	uart_print("----------------------------------------------\n");
 	uart_print(" Allwinner bare-metal framework: system test\n");
-	uart_print(" UART, display test pattern, beep, USB, Ethernet, CPU\n");
+	uart_print(" UART, display test pattern, beep, USB, Ethernet, CPU,"
+		   " MMC\n");
 	uart_print("----------------------------------------------\n");
 	printf("Built on %s %s\n", __DATE__, __TIME__);
 	printf("Heap: %lu KiB free\n", (unsigned long)sys_mem_free() / 1024);
@@ -1072,6 +1137,8 @@ static void print_system_report(void)
 #endif
 	printf("CPU: core %d runs a task of its own, screen indicators: core"
 	       " up, beating\n", SMP_SECONDARY_CPUID);
+	printf("MMC: FAT volume \"/sd\" on the SD socket, the test lists its"
+	       " root directory\n");
 	if (year > 0 && month > 0 && day > 0)
 		printf("RTC: %04d-%02d-%02d, weekday %d, "
 		       "%02d:%02d:%02d\n", year, month, day, weekday, hour,
@@ -1125,6 +1192,9 @@ void main(void)
 	/* Can a second core run a task? The released core prints its own boot
 	 * markers (boot.S, smp.c), so it comes up while core 0 only pumps. */
 	cpu_test();
+
+	/* Does the SD controller see a card, and can its files be listed? */
+	mmc_test();
 
 	/*
 	 * Beep forever; the status panel is refreshed at about 10 Hz, and
