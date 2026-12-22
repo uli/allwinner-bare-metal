@@ -16,6 +16,14 @@ test -z "$SYSROOT" && SYSROOT=~/x-tools/arm-unknown-eabihf/arm-unknown-eabihf
 test -z "$CROSS_COMPILE" && CROSS_COMPILE=~/x-tools/arm-unknown-eabihf/bin/arm-unknown-eabihf-
 test -z "$OBJDIR" && OBJDIR=$OSDIR/build
 
+# The lib-h3 SD backend (lib-h3/lib-hal/src/h3/sdcard/diskio.c, added to
+# SOURCES below when LIBH3_MMC is on) is H3-only: on the H616 the fatfs
+# disk_* entry points are provided by fs.c plus fatfs/mmc_sunxi.c, so the
+# lib-h3 file would add five duplicate symbols and an application link
+# against libos.a would fail. The H616 build therefore always uses the
+# built-in SMHC driver, and -DLIBH3_MMC stays off (it also guards the
+# lib-h3 pin setup in fs.c).
+test "$PLATFORM" == h616 && LIBH3_MMC=0
 test "$LIBH3_MMC" == 1 && LIBH3_MMC_FLAGS="-DLIBH3_MMC -DSD_WRITE_SUPPORT"
 test "$PLATFORM" == h3 && LIBH3_LDFLAGS="-lh3" || LIBH3_LDFLAGS=""
 
