@@ -1,3 +1,9 @@
+// Include guard: this header is reached from several places (the drivers,
+// the board header, the applications), and without it the struct definitions
+// below are a hard error on the second inclusion.
+#ifndef __PORTS_H__
+#define __PORTS_H__
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -105,3 +111,5 @@ void gpio_init();
 #ifdef __cplusplus
 }
 #endif
+
+#endif // __PORTS_H__
