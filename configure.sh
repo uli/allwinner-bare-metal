@@ -67,7 +67,15 @@ else
   LINKER_LD="linker.ld"
 fi
 
-OPT_FLAGS="$STACK_PROT_FLAGS $UBSAN_FLAGS $GDB_FLAGS $LIBH3_MMC_FLAGS $JAILHOUSE_FLAGS -DAWBM_PLATFORM_${PLATFORM}"
+# Board-specific settings (pins, MDIO address, RGMII delays, VBUS, LEDs, ...).
+# The framework's reference board is the OrangePi Zero2, whose values are the
+# defaults in board.h. BOARD=<file> selects another board file for
+# board.h's -DAWBM_BOARD_HEADER include; the single quotes keep the inner
+# quotes intact for the compiler (so "#include AWBM_BOARD_HEADER" expands to
+# a quoted file name).
+test -n "$BOARD" && BOARD_FLAGS="-DAWBM_BOARD_HEADER='\"${BOARD}\"'"
+
+OPT_FLAGS="$STACK_PROT_FLAGS $UBSAN_FLAGS $GDB_FLAGS $LIBH3_MMC_FLAGS $JAILHOUSE_FLAGS $BOARD_FLAGS -DAWBM_PLATFORM_${PLATFORM}"
 
 test -z "$MAKE" && MAKE=make
 
