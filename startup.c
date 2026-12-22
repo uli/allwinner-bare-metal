@@ -1,5 +1,6 @@
 #include "audio.h"
 #include "ccu.h"
+#include "board.h"  // BOARD-SPECIFIC: LED / SD card-detect pins (H616)
 #include "display.h"
 #include "dma.h"
 #include "fixed_addr.h"
@@ -89,11 +90,16 @@ void startup()
   uart_print("Booting!\r\n");
 
 #ifdef AWBM_PLATFORM_h3
+  // BOARD-SPECIFIC (H3): the H3 board signals are hard-wired here (OrangePi
+  // PC / NanoPi family); they are not centralised in board.h, whose H3
+  // branch is documentation only, so that the H3 build stays as it always
+  // behaved. Grep for "BOARD-SPECIFIC" to find every such site.
   // Illuminate the power LED
   set_pin_mode(PORTL, 10, 1);  // PORT L10 output
   set_pin_data(PORTL, 10, 1);  // PORT L10 high
 
-  // reset button
+  // BOARD-SPECIFIC (H3): reset button on PL3, edge-triggered interrupt
+  // (R_PL_EINT, GIC 77)
   set_pin_mode(PORTL, 3, GPIO_MODE_EINT);
   gpio_irq_set_trigger(PORTL, 3, GPIO_EINT_NEGEDGE);
   gpio_irq_enable(PORTL, 3, 1);
@@ -108,6 +114,16 @@ void startup()
 #endif	// AWBM_PLATFORM_h3
 
 #ifdef AWBM_PLATFORM_h616
+  // BOARD-SPECIFIC (board.h): light the board's status LED as the
+  // "firmware is running" indicator, the same role the power LED plays in the
+  // H3 branch above. On the OrangePi Zero2 this is the green LED on PC13,
+  // active high (AWBM_BOARD_LED_STATUS_PORT / _PIN / AWBM_BOARD_LED_ACTIVE_
+  // LOW); the pins are configured by led_status_setup(). The red "mmc0" LED
+  // (AWBM_BOARD_LED_MMC_*, PC12) is left to an application, which can drive
+  // it with led_mmc() e.g. from the SD card activity.
+  led_status_setup();
+  led_status(1);
+
   // DMA controller: the clock/reset gate has to be opened before any driver
   // touches the register file (a gated Allwinner block can stall the AHB), so
   // this is done here once for the whole life of the program. dma.c's
