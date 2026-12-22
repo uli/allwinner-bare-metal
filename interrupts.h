@@ -20,6 +20,11 @@ extern "C" {
 // audio.h / display.h.
 #ifdef AWBM_PLATFORM_h616
   #define UART0_IRQ    32
+  // EMAC0: the manual's table entry 46 is the dts' GIC_SPI 14 + 32
+  // (sun50i-h616.dtsi: emac0 interrupts = <GIC_SPI 14>, emac1 <GIC_SPI 15>
+  // -> 47). It is documentation here: emac_h616.c is a polled driver and
+  // enables no EMAC interrupt, so a stack that wants interrupts has to
+  // irq_enable(EMAC0_IRQ) and acknowledge it in interrupt() itself.
   #define EMAC0_IRQ    46
   #define DMA_IRQ      74
   #define HSTIMER0_IRQ 77

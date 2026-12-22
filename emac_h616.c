@@ -30,6 +30,7 @@
 
 #include "ccu.h"
 #include "ports.h"
+#include "board.h"  // BOARD-SPECIFIC: PHY address, RGMII delays, MAC address
 #include "emac_h616.h"
 
 // The CCU clock and reset control of the EMAC block (manual 3.3.5.151 and
@@ -56,21 +57,68 @@
 #define EMAC_BUFSZ 2048
 #define EMAC_MAX_FRAME 2048
 
-// RGMII clock delay taps on the Allwinner side, in 100 ps steps. The H616
-// boards in the wild use PHYs with internal delays ("rgmii-id"), so the
-// default is to not add a delay here; a board whose PHY has no delays needs
-// values like EMAC_RGMII_TX_DELAY_TAPS 1 and EMAC_RGMII_RX_DELAY_TAPS 31.
-#ifndef EMAC_RGMII_TX_DELAY_TAPS
-#define EMAC_RGMII_TX_DELAY_TAPS 0
+// BOARD-SPECIFIC (board.h). The OrangePi Zero2 wires an external Realtek
+// RTL8211FS behind RGMII at MDIO address 1, and its dts asks the MAC for
+// allwinner,tx-delay-ps = <700> (7 taps, the field is 3 bits wide) and
+// allwinner,rx-delay-ps = <3100> (31 taps, 5 bits). Linux's
+// dwmac-sun8i.c computes exactly these two values from the same dts, so
+// they are the reference.
+#define EMAC_RGMII_TX_DELAY_TAPS AWBM_BOARD_EMAC_TX_DELAY_TAPS
+#define EMAC_RGMII_RX_DELAY_TAPS AWBM_BOARD_EMAC_RX_DELAY_TAPS
+#if EMAC_RGMII_TX_DELAY_TAPS > EMAC_ETXDC_MAX
+#error "AWBM_BOARD_EMAC_TX_DELAY_TAPS exceeds the 3 bit TX delay field"
 #endif
-#ifndef EMAC_RGMII_RX_DELAY_TAPS
-#define EMAC_RGMII_RX_DELAY_TAPS 0
+#if EMAC_RGMII_RX_DELAY_TAPS > EMAC_ERXDC_MAX
+#error "AWBM_BOARD_EMAC_RX_DELAY_TAPS exceeds the 5 bit RX delay field"
 #endif
-// Some PHYs (Realtek RTL8211E / RTL8211F) need a write to a paged register
-// to switch their internal RGMII clock delays on.
-#ifndef EMAC_ENABLE_PHY_RGMII_DELAYS
-#define EMAC_ENABLE_PHY_RGMII_DELAYS 1
+// The MDIO address the PHY is expected on; -1 means "scan the whole bus".
+#define EMAC_PHY_ADDRESS AWBM_BOARD_EMAC_PHY_ADDRESS
+// BOARD-SPECIFIC (board.h): the RGMII clock delay is added *either* by the
+// MAC (the taps above) *or* by the PHY's internal delay cells, and the dts
+// "phy-mode" property decides which - enabling both puts the link out of
+// spec at 1 GBit/s. AWBM_BOARD_EMAC_PHY_RGMII_DELAYS = -1 takes the answer
+// from the same property Linux uses (realtek.c rtl8211f_config_init()),
+// 0 and 1 force it.
+#if AWBM_BOARD_EMAC_PHY_RGMII_DELAYS == 0
+#define EMAC_PHY_DELAY_TX 0
+#define EMAC_PHY_DELAY_RX 0
+#elif AWBM_BOARD_EMAC_PHY_RGMII_DELAYS == 1
+#define EMAC_PHY_DELAY_TX 1
+#define EMAC_PHY_DELAY_RX 1
+#elif AWBM_BOARD_EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_RGMII
+#define EMAC_PHY_DELAY_TX 0  // "rgmii": the MAC delays, the PHY does not
+#define EMAC_PHY_DELAY_RX 0
+#elif AWBM_BOARD_EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_RGMII_ID
+#define EMAC_PHY_DELAY_TX 1
+#define EMAC_PHY_DELAY_RX 1
+#elif AWBM_BOARD_EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_RGMII_TXID
+#define EMAC_PHY_DELAY_TX 1
+#define EMAC_PHY_DELAY_RX 0
+#elif AWBM_BOARD_EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_RGMII_RXID
+#define EMAC_PHY_DELAY_TX 0
+#define EMAC_PHY_DELAY_RX 1
+#else
+#error \
+    "AWBM_BOARD_EMAC_PHY_MODE must be one of the AWBM_BOARD_EMAC_PHY_MODE_* values"
 #endif
+// BOARD-SPECIFIC (board.h): the syscon clock inverters (bits 4 / 3), the
+// reference clock the PHY is fed with, the XMII_SEL bit and the layout of
+// the PHY's delay registers. See the comments in board.h.
+#define EMAC_INVERT_TX_CLOCK AWBM_BOARD_EMAC_INVERT_TX_CLOCK
+#define EMAC_INVERT_RX_CLOCK AWBM_BOARD_EMAC_INVERT_RX_CLOCK
+#define EMAC_SUPPLY_25MHZ AWBM_BOARD_EMAC_SUPPLY_25MHZ
+#define EMAC_REF_IS_24MHZ AWBM_BOARD_EMAC_REF_IS_24MHZ
+#define EMAC_XMII_EXTERNAL AWBM_BOARD_EMAC_XMII_EXTERNAL
+#define EMAC_PHY_DELAY_REGS AWBM_BOARD_EMAC_PHY_DELAY_REGS
+// EMAC instance: 0 = the RGMII/GMII pins on Port I (the Zero2), 1 = the
+// instance wired to the SoC's internal 100 MBit PHY.
+#define EMAC_INSTANCE AWBM_BOARD_EMAC_INSTANCE
+// Fall back to the internal PHY when no PHY answers on MDIO. The H616
+// manual documents a "PHY_SELECT" bit, but mainline's emac_variant_h6 (the
+// variant its "allwinner,sun50i-h616-emac" binding maps to) has
+// soc_has_internal_phy = false: the "internal PHY" is a co-packaged part on
+// the H6 and not present on a plain H616, so the fallback is off by default.
+#define EMAC_FALL_BACK_TO_INTERNAL_PHY AWBM_BOARD_EMAC_USE_INTERNAL_PHY
 
 // No MDIO for the internal PHY.
 #define PHY_NO_MDIO 0xff
@@ -113,10 +161,13 @@ static void emac_init_pins(void)
   // be skipped, as the H3 driver does for its RXD3.
   for (int i = 0; i <= 15; i++)
     set_pin_mode(PORTI, i, 2);
-  // PI16 is the 25 MHz reference clock output for an external PHY. The
-  // internal PHY does not need it, and the pin is unconnected on boards that
-  // use the internal PHY, so it is safe to configure it in any case.
+#if EMAC_SUPPLY_25MHZ
+  // BOARD-SPECIFIC (board.h): PI16 is the 25 MHz reference clock output
+  // that feeds the PHY on the OrangePi Zero2. A board whose PHY has its own
+  // crystal leaves the pin alone (AWBM_BOARD_EMAC_SUPPLY_25MHZ = 0); the
+  // internal PHY never needs it either.
   set_pin_mode(PORTI, 16, 2);
+#endif
 }
 
 // -----------------------------------------------------------------------------
@@ -127,30 +178,71 @@ static void emac_init_syscon(bool internal, int phy_address)
 {
   uint32_t clear = EMAC_XMII_SEL | EMAC_EPHY_CLK_24MHZ | EMAC_EPHY_SHUTDOWN |
                    EMAC_PHY_SELECT | EMAC_RMII_EN | EMAC_ERXIE | EMAC_ETXIE |
-                   EMAC_EPIT_RGMII | 3U;  // "3U" is the ETCS field
+                   EMAC_EPIT_RGMII | EMAC_ETCS_MASK;
   uint32_t set = 0;
+
+  // BOARD-SPECIFIC (board.h): the RX / TX clock invertors (manual 3.5.4.2,
+  // bits 4 and 3). No dts property and no dwmac-sun8i.c code touches them,
+  // so the board default is "off", which keeps their reset value 0.
+  if (EMAC_INVERT_RX_CLOCK)
+    set |= EMAC_ERXIE;
+  if (EMAC_INVERT_TX_CLOCK)
+    set |= EMAC_ETXIE;
 
   if (internal)
   {
     // The built-in PHY needs no RGMII delay taps, no SMI connection and no
-    // 25 MHz output, and its "phy address" field is unused (there is no
-    // MDIO), so it is left at the reset value.
-    set = EMAC_PHY_SELECT;
+    // 25 MHz output. Linux programs the PHY address field (bits 24:20) with
+    // the internal PHY's MDIO address and forces the crystal selection to
+    // 24 MHz (dwmac-sun8i.c: "reg |= 1 << H3_EPHY_ADDR_SHIFT", "Force EPHY
+    // xtal frequency to 24MHz"), so the same is done here.
+    set = EMAC_PHY_SELECT | EMAC_EPHY_CLK_24MHZ |
+          ((uint32_t)phy_address << EMAC_PHY_ADDR_CFG_SHIFT);
   }
   else
   {
-    // RGMII to an external PHY: the SMI (MDC/MDIO) connection is external,
-    // the 25 MHz reference is fed to the PHY, and the TX clock is supplied
-    // by the PHY (ETCS = 01), which is what RGMII and GMII need.
-    clear |= (0x1fU << EMAC_PHY_ADDR_CFG_SHIFT) | (0x1fU << EMAC_ETXDC_SHIFT) |
-             (0x1fU << EMAC_ERXDC_SHIFT);
-    set = EMAC_XMII_SEL | EMAC_EPIT_RGMII | EMAC_ETCS_EXTERNAL_CLK |
-          ((uint32_t)phy_address << EMAC_PHY_ADDR_CFG_SHIFT) |
-          ((uint32_t)EMAC_RGMII_TX_DELAY_TAPS << EMAC_ETXDC_SHIFT) |
-          ((uint32_t)EMAC_RGMII_RX_DELAY_TAPS << EMAC_ERXDC_SHIFT);
+    // RGMII to an external PHY (the OrangePi Zero2, board.h):
+    //  - XMII_SEL (bit 27) selects the internal or the external SMI (MDC /
+    //    MDIO on PI14 / PI15) and MII / RGMII pads; board.h decides. Linux
+    //    starts from emac_variant_h6's default_syscon_value 0x50000 and
+    //    writes the whole 32 bit register, so on a Zero2 that runs Linux
+    //    this bit is 0 - a plain H616 has no internal PHY to switch away
+    //    from, which makes the bit a no-op there. The manual's wording
+    //    ("1: External SMI and MII") is why the knob exists at all and why
+    //    trying 1 is the first thing to do on a board that shows no MDIO
+    //    activity.
+    //  - ETCS = 10 "internal transmit clock source for GMII and RGMII":
+    //    with RGMII the MAC is the source of the 125 MHz TX clock
+    //    (GTX_CLK), which the PHY forwards together with the data. Value
+    //    01 ("external") is for a PHY that supplies the TX clock, which is
+    //    the RMII / GMII case - Linux's driver picks 10 for every
+    //    "phy-mode = rgmii" board, and that is what makes the Zero2's TX
+    //    work.
+    //  - the delay chains take the board's taps, which is exactly what
+    //    dwmac-sun8i.c does with allwinner,tx-delay-ps / rx-delay-ps.
+    //  - CLK_SEL (bit 18) tells the EPHY block which crystal feeds it; the
+    //    Zero2 is fed from the 24 MHz oscillator (emac_enable_clocks()), and
+    //    Linux forces the same value ("Force EPHY xtal frequency to 24MHz").
+    // The PHY address field (bits 24:20) belongs to the *internal* PHY, so
+    // it stays 0 for an external one, as dwmac-sun8i.c leaves it. With the
+    // Zero2's board.h values the result is 0x00051fe4 - the very value
+    // Linux programs (0x50000 | 7 << 10 | 31 << 5 | EPIT | ETCS_INT_GMII),
+    // which the printf below allows to compare.
+    clear |= (0x1fU << EMAC_ETXDC_SHIFT) | (0x1fU << EMAC_ERXDC_SHIFT);
+    set |= EMAC_EPIT_RGMII | EMAC_ETCS_INTERNAL_CLK |
+           ((uint32_t)EMAC_RGMII_TX_DELAY_TAPS << EMAC_ETXDC_SHIFT) |
+           ((uint32_t)EMAC_RGMII_RX_DELAY_TAPS << EMAC_ERXDC_SHIFT);
+#if EMAC_REF_IS_24MHZ
+    set |= EMAC_EPHY_CLK_24MHZ;
+#endif
+#if EMAC_XMII_EXTERNAL
+    set |= EMAC_XMII_SEL;
+#endif
   }
 
   EMAC_EPHY_CLK_REG0 = (EMAC_EPHY_CLK_REG0 & ~clear) | set;
+  // The value to compare against Linux's "wrote syscon register 0x30: ..."
+  printf("emac: syscon 0x30 = 0x%08lx\n", (unsigned long)EMAC_EPHY_CLK_REG0);
 }
 
 static void emac_enable_clocks(void)
@@ -224,25 +316,52 @@ static int mdio_write(int addr, int reg, uint16_t value)
   return 0;
 }
 
-// Realtek's "extended page 2" is reached by writing 0x0d20 to the page
-// register 0x1f; register 0x1e on that page is the RGMII configuration
-// register, whose bits 11 (RGIGA1) and 10 (RGIGA2) switch the internal
-// RX and TX clock delays on. This is the sequence the vendor boot code uses
-// on the boards with a Realtek RTL8211E / RTL8211F.
-static void phy_enable_rgmii_delays(void)
+// Program the PHY's internal RGMII clock delay cells. The addressing is the
+// same for every Realtek Gigabit PHY: linux-6.1.55 realtek.c's
+// phy_select_page() writes RTL821x_PAGE_SELECT, register 0x1f, then the
+// extended register of that page is accessed directly, and
+// phy_restore_page() writes the old page back. Only page, register and bits
+// differ between the PHY families, and board.h selects them:
+//   RTL8211F / RTL8211FS (the OrangePi Zero2's PHY): page 0xd08, extended
+//     register 0x11 bit 8 = TX, extended register 0x15 bit 3 = RX - the
+//     registers and bits of realtek.c's RTL8211F_TX_DELAY / _RX_DELAY,
+//   RTL8211E and the Allwinner vendor boot code: page 0xd20, extended
+//     register 0x1e, bits 11 (RX) and 10 (TX), "11" = 2 ns on both.
+// Both cells are always written, so a board switching from "rgmii-id" to
+// "rgmii" turns them off instead of leaving them on.
+static void phy_set_rgmii_delays(void)
 {
-#if EMAC_ENABLE_PHY_RGMII_DELAYS
   // PHYID1 of every Realtek Gigabit PHY is 0x001c.
   if (phy_addr == PHY_NO_MDIO || (phy_id >> 16) != 0x001c)
     return;
 
-  if (mdio_write(phy_addr, 0x1f, 0x0d20) < 0)
+#if EMAC_PHY_DELAY_REGS == 0
+  if (mdio_write(phy_addr, MII_RTL821x_PAGE_SELECT, RTL8211F_DELAY_PAGE) < 0)
     return;
-  int val = mdio_read(phy_addr, 0x1e);
+  int val = mdio_read(phy_addr, RTL8211F_DELAY_TX_REG);
   if (val >= 0)
-    mdio_write(phy_addr, 0x1e, val | BIT(11) | BIT(10));
-  mdio_write(phy_addr, 0x1f, 0);
+    mdio_write(phy_addr, RTL8211F_DELAY_TX_REG,
+               (uint16_t)((val & ~RTL8211F_DELAY_TX_BIT) |
+                          (EMAC_PHY_DELAY_TX ? RTL8211F_DELAY_TX_BIT : 0)));
+  val = mdio_read(phy_addr, RTL8211F_DELAY_RX_REG);
+  if (val >= 0)
+    mdio_write(phy_addr, RTL8211F_DELAY_RX_REG,
+               (uint16_t)((val & ~RTL8211F_DELAY_RX_BIT) |
+                          (EMAC_PHY_DELAY_RX ? RTL8211F_DELAY_RX_BIT : 0)));
+#else
+  if (mdio_write(phy_addr, MII_RTL821x_PAGE_SELECT, RTL8211E_DELAY_PAGE) < 0)
+    return;
+  int val = mdio_read(phy_addr, RTL8211E_DELAY_REG);
+  if (val >= 0)
+    mdio_write(phy_addr, RTL8211E_DELAY_REG,
+               (uint16_t)((val & ~(RTL8211E_DELAY_TX_BIT | RTL8211E_DELAY_RX_BIT)) |
+                          (EMAC_PHY_DELAY_TX ? RTL8211E_DELAY_TX_BIT : 0) |
+                          (EMAC_PHY_DELAY_RX ? RTL8211E_DELAY_RX_BIT : 0)));
 #endif
+  mdio_write(phy_addr, MII_RTL821x_PAGE_SELECT, 0);
+
+  printf("emac: PHY RGMII delay cells: TX %s, RX %s\n",
+         EMAC_PHY_DELAY_TX ? "on" : "off", EMAC_PHY_DELAY_RX ? "on" : "off");
 }
 
 // Reset the PHY and enable auto-negotiation.
@@ -261,27 +380,44 @@ static void phy_init(void)
     bmcr = mdio_read(phy_addr, MII_BMCR);
   }
 
-  phy_enable_rgmii_delays();
+  phy_set_rgmii_delays();
 
   mdio_write(phy_addr, MII_BMCR, MII_BMCR_AUTOEN | MII_BMCR_ANRESTART);
 }
 
-// Scan the MDIO bus for a PHY that answers with a usable PHYID1.
+// Read the ID registers of one MDIO address. Returns true if a PHY answered.
+static bool phy_probe_address(int addr)
+{
+  int id1 = mdio_read(addr, MII_PHYID1);
+  if (id1 <= 0 || id1 == 0xffff)
+    return false;
+  int id2 = mdio_read(addr, MII_PHYID2);
+  phy_addr = addr;
+  phy_id = ((uint32_t)id1 << 16) | (uint32_t)(id2 & 0xffff);
+  // uint32_t is "unsigned long" in this newlib, so the printf length
+  // modifier has to be "l" (this is a -Wall -Wextra build).
+  printf("emac: PHY at MDIO address %d, id %08lx\n", addr,
+         (unsigned long)phy_id);
+  return true;
+}
+
+// Find the PHY. An address that is not populated makes mdio_read() run into
+// its 50 ms timeout, so a full scan costs about 3 s - the board's known
+// address (BOARD-SPECIFIC, board.h: the Zero2's RTL8211FS sits on MDIO
+// address 1, as in its dts) is probed first and the scan only runs if that
+// did not answer.
 static void phy_probe(void)
 {
+  if (EMAC_PHY_ADDRESS >= 0 && EMAC_PHY_ADDRESS < 32 &&
+      phy_probe_address(EMAC_PHY_ADDRESS))
+    return;
+
   for (int addr = 0; addr < 32; addr++)
   {
-    int id1 = mdio_read(addr, MII_PHYID1);
-    if (id1 <= 0 || id1 == 0xffff)
-      continue;
-    int id2 = mdio_read(addr, MII_PHYID2);
-    phy_addr = addr;
-    phy_id = ((uint32_t)id1 << 16) | (uint32_t)(id2 & 0xffff);
-    // uint32_t is "unsigned long" in this newlib, so the printf length
-    // modifier has to be "l" (this is a -Wall -Wextra build).
-    printf("emac: PHY at MDIO address %d, id %08lx\n", addr,
-           (unsigned long)phy_id);
-    return;
+    if (addr == EMAC_PHY_ADDRESS)
+      continue;  // already tried
+    if (phy_probe_address(addr))
+      return;
   }
   printf("emac: no PHY on the MDIO bus\n");
 }
@@ -300,6 +436,10 @@ static void emac_update_link(void)
     return;
   }
 
+  // BMSR's link bit is LATCHED LOW, so the first read returns the state as
+  // of the previous read and only the second one is current; Linux' and
+  // U-Boot's genphy_update_link() do the same dummy read first.
+  mdio_read(phy_addr, MII_BMSR);
   int bmsr = mdio_read(phy_addr, MII_BMSR);
   if (bmsr < 0)
   {
@@ -309,57 +449,76 @@ static void emac_update_link(void)
 
   link_up = (bmsr & MII_BMSR_LINK) != 0;
   if (!link_up)
+  {
+    link_speed = 0;  // so that the next link up reports its speed again
     return;
+  }
 
   int speed = 10;
   bool duplex = false;
 
   if (bmsr & MII_BMSR_ANCOMPL)
   {
+    // Clause 22 decoding, following include/uapi/linux/mii.h and the
+    // genphy_decode() order of linux-6.1.55: the 10 and 100 MBit results
+    // come from the copper base-page bits of the link partner's ANLPAR, and
+    // the 1000BASE-T result comes from the 1000BASE-T *status* register 10.
+    // The previous version read register 9 ("1000BASE-T status", in fact the
+    // 1000BASE-T *control* register), register 10 as a "general purpose
+    // register" and the ANLPAR bits of the 1000BASE-X (fibre) layout, none of
+    // which a copper PHY such as the Zero2's RTL8211FS drives that way: a
+    // 100 MBit full-duplex link was decoded as 10 MBit half duplex, and a
+    // Gigabit link was guessed from bits that are reserved on Realtek.
     int anlp = mdio_read(phy_addr, MII_ANLPAR);
-    int gpcs = (bmsr & MII_BMSR_EXTSTATUS) ? mdio_read(phy_addr, MII_GPCS) : 0;
-    int gig = mdio_read(phy_addr, MII_ANSTATUS);
+    // Register 10 only exists on a PHY that sets BMSR_ESTATEN, i.e. on a
+    // Gigabit PHY. A 100 MBit PHY reads 0 there, and the tests below then
+    // fall through to the 100 / 10 MBit abilities.
+    int stat1000 = (bmsr & MII_BMSR_EXTSTATUS)
+                       ? mdio_read(phy_addr, MII_STAT1000)
+                       : 0;
     if (anlp < 0)
       anlp = 0;
-    if (gpcs < 0)
-      gpcs = 0;
-    if (gig < 0)
-      gig = 0;
+    if (stat1000 < 0)
+      stat1000 = 0;
 
-    if ((anlp & MII_ANLPAR_EXT_STATUS) && (gpcs & MII_GPCS_1000BASE_T_FD) &&
-        (gig & MII_ANSTATUS_1000_FD))
+    if ((stat1000 & (MII_STAT1000_LOCAL_RX_OK | MII_STAT1000_REMOTE_RX_OK)) ==
+            (MII_STAT1000_LOCAL_RX_OK | MII_STAT1000_REMOTE_RX_OK) &&
+        !(stat1000 & MII_STAT1000_MSFAIL))
     {
       speed = 1000;
-      duplex = true;
+      duplex = (stat1000 & MII_STAT1000_FULL) != 0;
     }
-    else if ((anlp & MII_ANLPAR_EXT_STATUS) &&
-             (gpcs & MII_GPCS_1000BASE_T_HD) && (gig & MII_ANSTATUS_1000_HD))
-    {
-      speed = 1000;
-    }
-    else if (anlp & MII_ANLPAR_100BASE_X_FD)
+    else if (anlp & MII_ANLPAR_100FULL)
     {
       speed = 100;
       duplex = true;
     }
-    else if (anlp & MII_ANLPAR_100BASE_X_HD)
+    else if (anlp & MII_ANLPAR_100HALF)
     {
       speed = 100;
     }
-    else if (anlp & MII_ANLPAR_10BASE_T_FD)
+    else if (anlp & MII_ANLPAR_10FULL)
     {
       duplex = true;
     }
   }
   else
   {
-    // No auto-negotiation: fall back to the PHY's forced settings.
+    // No auto-negotiation: the PHY is in forced mode, so read the settings
+    // back. 100 MBit is BMCR bit 13, on a Realtek Gigabit PHY 1000 MBit is
+    // MII_MSCR bit 3 with BMCR bit 13 cleared.
     int bmcr = mdio_read(phy_addr, MII_BMCR);
     if (bmcr < 0)
       bmcr = 0;
+    duplex = (bmcr & MII_BMCR_FULLDUPLEX) != 0;
     if (bmcr & MII_BMCR_SPEED100)
       speed = 100;
-    duplex = (bmcr & MII_BMCR_FULLDUPLEX) != 0;
+    else if (bmsr & MII_BMSR_EXTSTATUS)
+    {
+      int mscr = mdio_read(phy_addr, MII_MSCR);
+      if (mscr > 0 && (mscr & MII_MSCR_1000MBPS))
+        speed = 1000;
+    }
   }
 
   if (speed != link_speed || duplex != link_duplex)
@@ -413,6 +572,18 @@ static int sid_read_word(int index)
 // address is derived from the SID contents.
 int32_t hardware_get_mac_address(uint8_t *mac_address)
 {
+#if AWBM_BOARD_EMAC_FORCE_MAC0 >= 0
+  // BOARD-SPECIFIC (board.h): a fixed address for a board whose SID holds
+  // nothing usable (the OrangePi Zero2 has no MAC programmed) or for
+  // testing. All six octets have to be given.
+  mac_address[0] = AWBM_BOARD_EMAC_FORCE_MAC0;
+  mac_address[1] = AWBM_BOARD_EMAC_FORCE_MAC1;
+  mac_address[2] = AWBM_BOARD_EMAC_FORCE_MAC2;
+  mac_address[3] = AWBM_BOARD_EMAC_FORCE_MAC3;
+  mac_address[4] = AWBM_BOARD_EMAC_FORCE_MAC4;
+  mac_address[5] = AWBM_BOARD_EMAC_FORCE_MAC5;
+  return 0;
+#else
   uint32_t hi = EMAC_REG(0x50);
   uint32_t lo = EMAC_REG(0x54);
 
@@ -459,6 +630,7 @@ int32_t hardware_get_mac_address(uint8_t *mac_address)
   mac_address[4] = seed;
   mac_address[5] = 0x23;
   return 0;
+#endif
 }
 
 static void emac_set_mac_address(const uint8_t *mac)
@@ -515,23 +687,41 @@ static void emac_rx_rearm(int index)
 void emac_init(void)
 {
   emac_enable_clocks();
-  emac_init_pins();
 
-  // Start with the external RGMII PHY on EMAC0 and see whether one answers.
-  emac_base = EMAC0_BASE;
+  // BOARD-SPECIFIC (board.h): which EMAC instance the board's PHY hangs on.
+  // EMAC0 = the RGMII/GMII pads on Port I (the OrangePi Zero2's external
+  // RTL8211FS), EMAC1 = the instance on the SoC's internal PHY, which has
+  // no pins of its own.
+  if (EMAC_INSTANCE == 1)
+    emac_base = EMAC1_BASE;
+  else
+    emac_base = EMAC0_BASE;
   phy_is_internal = false;
-  emac_init_syscon(false, 5);
+
+  if (EMAC_INSTANCE == 0)
+    emac_init_pins();
+
+  emac_init_syscon(false, EMAC_PHY_ADDRESS >= 0 ? EMAC_PHY_ADDRESS : 5);
   emac_soft_reset();
 
   phy_probe();
+#if EMAC_FALL_BACK_TO_INTERNAL_PHY
   if (phy_addr == PHY_NO_MDIO)
   {
     // No external PHY: the built-in 100 MBit PHY hangs off EMAC1.
     phy_is_internal = true;
     emac_base = EMAC1_BASE;
-    emac_init_syscon(true, 0);
+    // Address 1: that is where Linux puts the internal PHY too
+    // (dwmac-sun8i.c: "reg |= 1 << H3_EPHY_ADDR_SHIFT").
+    emac_init_syscon(true, 1);
     emac_soft_reset();
   }
+#else
+  if (phy_addr == PHY_NO_MDIO)
+    printf("emac: no PHY on MDIO - check AWBM_BOARD_EMAC_PHY_ADDRESS and the "
+           "board wiring (AWBM_BOARD_EMAC_USE_INTERNAL_PHY enables the "
+           "SoC-internal PHY)\n");
+#endif
 
   phy_init();
 
