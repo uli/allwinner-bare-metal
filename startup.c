@@ -189,7 +189,16 @@ void startup()
   uart_print("Ready!\r\n");
 
 #ifndef JAILHOUSE
+#ifdef AWBM_PLATFORM_h616
+  // BOARD-SPECIFIC (board.h): the SD socket's card-detect pin
+  // (AWBM_BOARD_SDMMC_CD_PORT / _PIN, PF6 on the OrangePi Zero2). Every PF
+  // pin comes up with mux 7 "IO Disable" on the H616, so the line is
+  // unreadable until it is made a pull-up input; sd_detect() and the fatfs
+  // driver repeat this, the writes are idempotent.
+  sd_cd_pin_init();
+#else
   set_pin_mode(PORTF, 6, 0);  // SD CD pin
+#endif
 #endif
 
 //  __libc_init_array();
