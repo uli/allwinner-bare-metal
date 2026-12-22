@@ -2,6 +2,7 @@
 #include "uart.h"
 #include "ccu.h"
 #include "ports.h"
+#include "board.h"  // BOARD-SPECIFIC: VBUS regulator of the host ports
 #include "system.h"
 #include "mmu.h"
 
@@ -164,19 +165,22 @@ static void h616_usb_port_init(int port)
   // manual 9.5.5.1) and the host-controller functional state in
   // HcCommandStatus bits 2:0 (0 = suspended, 2 = operational; tinyusb's
   // reset sequence puts it into the reset state 6 first).
-  printf("usb%d: HcRevision 0x%02x HcCommandStatus 0x%08x\n", port,
+  // uint32_t is "unsigned long" in this newlib, so the 32 bit value needs
+  // the "l" length modifier (this is a -Wall -Wextra build).
+  printf("usb%d: HcRevision 0x%02x HcCommandStatus 0x%08lx\n", port,
          *(volatile uint8_t *)(base + 0x400),
-         *(volatile uint32_t *)(base + 0x408));
+         (unsigned long)*(volatile uint32_t *)(base + 0x408));
 }
 
 static void h616_usb_bringup(void)
 {
-  for (int port = 1; port <= 3; port++) {
+  // BOARD-SPECIFIC (board.h): the number of host ports the board has. The
+  // H616 has three OHCI/EHCI modules (USB1..3); a board that wires only some
+  // of them to connectors can reduce this and save the bring-up time.
+  for (int port = 1; port <= AWBM_BOARD_USB_HOST_PORTS; port++) {
     h616_usb_port_init(port);
-    // VBUS of a host port is a board regulator. The weak default below
-    // drives PC16 (active high) for port 1, which is the only port wired
-    // to a socket on the H616 boards supported here (OrangePi Zero2 and
-    // friends); applications on other boards override it.
+    // VBUS of a host port is a board regulator (board.h): on the OrangePi
+    // Zero2 only port 1 has a socket with a switched supply.
     usb_vbus_enable(port);
   }
 }
@@ -220,21 +224,31 @@ void usb_init() {
 
 /*
  * VBUS of a host port is switched by a board regulator, so the pin is board
- * data. This is the weak default: on the H616 it drives PC16 high, the
- * "usb1-vbus" enable gpio of mainline's sun50i-h616-orangepi-zero2.dts (and
- * of the other H616 boards), which is the only port wired to a USB-A socket
- * there. On the H3 the Type-A ports of the supported boards are hard-wired
- * on, so the default is a no-op. An application on a different board
- * overrides it by defining its own usb_vbus_enable().
+ * data. This is the weak default and it comes from board.h: on the OrangePi
+ * Zero2 the only port wired to a USB-A socket is port 1, whose regulator is
+ * enabled by PC16 ("reg_usb1_vbus: regulator@0 { ... }, gpio = <&pio 2 16
+ * GPIO_ACTIVE_HIGH>, enable-active-high" in its dts); ports 2 and 3 expose
+ * D+/D- on the expansion header and have no VBUS switch. A board whose VBUS
+ * is active low sets AWBM_BOARD_USB_VBUS_ACTIVE_LOW, a board without a
+ * switch sets AWBM_BOARD_USB_VBUS_ENABLED to 0, and an application can
+ * override this weak function entirely.
  */
 void __attribute__((weak)) usb_vbus_enable(int port)
 {
 #ifdef AWBM_PLATFORM_h616
-  if (port == 1) {
-    set_pin_mode(PORTC, 16, 1);		// 1 = output
-    set_pin_drive(PORTC, 16, 1);
-    set_pin_data(PORTC, 16, 1);		// active-high regulator enable
+#if AWBM_BOARD_USB_VBUS_ENABLED
+  // BOARD-SPECIFIC (board.h): port, port base and pin of the regulator, and
+  // the level that switches it on.
+  if (port == AWBM_BOARD_USB_VBUS_PORT) {
+    set_pin_mode(AWBM_BOARD_USB_VBUS_PIN_PORT, AWBM_BOARD_USB_VBUS_PIN,
+                 1);                     // 1 = output
+    set_pin_drive(AWBM_BOARD_USB_VBUS_PIN_PORT, AWBM_BOARD_USB_VBUS_PIN, 1);
+    set_pin_data(AWBM_BOARD_USB_VBUS_PIN_PORT, AWBM_BOARD_USB_VBUS_PIN,
+                 !AWBM_BOARD_USB_VBUS_ACTIVE_LOW);
   }
+#else
+  (void)port;   // no VBUS switching on this board
+#endif
 #else
   (void)port;
 #endif
