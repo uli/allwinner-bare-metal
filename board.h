@@ -1,6 +1,18 @@
 // ============================================================================
-//  BOARD-SPECIFIC SETTINGS - OrangePi Zero2 (Allwinner H616)
+//  BOARD-SPECIFIC SETTINGS - one board per file
 // ============================================================================
+//
+// This file is the built-in description of the framework's reference board,
+// the OrangePi Zero2 (Allwinner H616). Every other board is a file of its own
+// that board.h includes in place of the block below; this tree has
+//
+//   board.h          OrangePi Zero2 (Allwinner H616)  - built-in, the
+//                    reference every new board file is written against
+//   board_x96q.h     X96Q TV box (Allwinner H313, the H616 BGA variant with
+//                    the EMAC1/RMII pads on Port A bonded out)
+//
+// selected with "BOARD=x96q PLATFORM=h616 ./configure.sh" (HOW TO ADD A BOARD
+// below).
 //
 // Everything in this file describes the BOARD, not the SoC: which pin a
 // peripheral signal is wired to, which polarity a regulator has, which MDIO
@@ -14,18 +26,64 @@
 //   grep -rn "AWBM_BOARD_" *            // the knobs and every use site
 //   grep -rn "BOARD-SPECIFIC" *         // the use sites, with a comment
 //
-// HOW TO ADAPT THE FRAMEWORK TO ANOTHER BOARD
-//   1. copy this file to board_<myboard>.h (the OrangePi Zero2 values are the
-//      reference, they are documented below with their source),
-//   2. adjust the AWBM_BOARD_* macros that differ,
-//   3. select it: "PLATFORM=h616 BOARD=<file> ./configure.sh" adds
-//      -DAWBM_BOARD_HEADER="<file>" to every compile,
-//      without that option this file (the Zero2) is used.
-//   Every knob below is an "#ifndef" default, so a single knob can also be
+// HOW TO ADD A BOARD
+//   1. copy board_x96q.h to board_<myboard>.h (it is a complete board
+//      description; this file, the Zero2, documents every value with the dts
+//      or defconfig line it came from, which is how a board file is written
+//      in the first place),
+//   2. describe the board: state every knob of the sections below, with the
+//      source of the value. A board file REPLACES the built-in block of this
+//      file (see the "#ifdef AWBM_BOARD_HEADER" split), so a knob the file
+//      does not name has no value at all: in an "#if" an undefined macro
+//      silently reads as 0, and where a number is expected it is a syntax
+//      error. Only the fallback section at the very end applies to every
+//      board, and only for the few knobs that are the same on all boards of
+//      this SoC,
+//   3. keep it assembly-safe: boot.S and aarch64_shim.S include this file, so
+//      a board file contains #define directives only - no code, no #include,
+//      no #error, and no C types. The PORTx names and the
+//      AWBM_BOARD_EMAC_PHY_MODE_* constants are available to it (this file
+//      includes ports.h for C, and defines the PHY mode constants before it
+//      includes the board file),
+//   4. select it: "BOARD=x96q PLATFORM=h616 ./configure.sh" - configure.sh
+//      accepts a short name, a file name or a path, refuses a name that
+//      resolves to no file, and prints which board a configuration describes.
+//      It adds -DAWBM_BOARD_HEADER="<file>" to every compile; without that
+//      option the built-in Zero2 description is used.
+//   5. build, and read the DRAM parameters of the board's u-boot defconfig
+//      first (CONFIG_DRAM_CLK and the CONFIG_DRAM_SUNXI_* / TPR* values): a
+//      board file whose DRAM parameters are the reference board's does not
+//      boot, and says nothing while doing so.
+//
+//   Every knob is an "#ifndef" default, so a single knob can also be
 //   overridden from the command line, e.g.
 //      -DAWBM_BOARD_EMAC_PHY_ADDRESS=0 -DAWBM_BOARD_LED_STATUS_PIN=13
-//   in CFLAGS, in a Makefile, or in an IDE. A board file only has to redefine
-//   what differs; anything it leaves out keeps the value from here.
+//   in CFLAGS, in a Makefile, or in an IDE.
+//
+//   WHAT A BOARD FILE HAS TO DESCRIBE (section numbers below, and the code
+//   that reads them):
+//     1  console pins, baud rate      uart.c/uart.h, h616_spl_sys.c, boot.S,
+//                                     aarch64_shim.S
+//     2  LEDs, per LED                led.h, startup.c, h616_spl_sys.c
+//     3  SD card slot, WiFi slot      fatfs/mmc_sunxi.c, fs.c, h616_spl.c
+//     4  EMAC instance, pads, MDIO    emac_h616.c, emac_h616.h, network.c
+//        address, phy-mode, taps
+//     5  USB host ports, VBUS pin     usb.c, usb.h
+//     6  HDMI / panel / codec / IR,   display.c, tve.c, audio_i2s.c,
+//        video mode and timing         audio_hdmi.c, startup.c
+//     7  DRAM base, load, shim        h616_spl.c, linker_h616.ld,
+//                                     aarch64_shim.S
+//     7b SD-card boot layout, SPL     h616_spl_head.S, h616_spl.c, h616_spl.h
+//        addresses, CPU frequency
+//     7c the AWBM_H616_DRAM_* DDR3    h616_dram.c (h616_dram.h includes this
+//        parameters the SPL programs     file, which is how a board sets them;
+//                                     board_x96q.h section 7c is an example)
+//   A board that has no LED, no HDMI, no panel, no Ethernet PHY, no VBUS
+//   switch or no analog codec says so with the HAS_* / _ENABLED knobs, so a
+//   driver never has to ask. The only knobs that have a value without a board
+//   file naming them are those of the fallback section at the end (the
+//   console base address, the early-boot trace, the HAS_* flags); every knob
+//   a driver reads as a number has to come from the board file.
 //
 // BOARD SUMMARY (OrangePi Zero2; source:
 // linux-6.1.55/arch/arm64/boot/dts/allwinner/sun50i-h616-orangepi-zero2.dts
@@ -64,6 +122,28 @@
 #ifndef __BOARD_H__
 #define __BOARD_H__
 
+// ---------------------------------------------------------------------------
+// What every board header needs, prepared here, before the AWBM_BOARD_HEADER
+// split, so that a board file is a plain data file:
+//
+// AWBM_BOARD_ASSEMBLY_TRANSLATION - 1 when this header is compiled as
+//   assembly (boot.S includes it for the console knobs, and that translation
+//   must see plain #define's only: ports.h pulls in <stdint.h>, and the
+//   static inline helpers of led.h are C). gcc defines __ASSEMBLER__ for .S
+//   files, the Linux convention is __ASSEMBLY__, so accept both spellings.
+//
+// ports.h - the PORTx macros that the pin knobs of every board file name.
+//   Used by C code only, because of its <stdint.h>.
+// ---------------------------------------------------------------------------
+#if defined(__ASSEMBLY__) || defined(__ASSEMBLER__)
+#define AWBM_BOARD_ASSEMBLY_TRANSLATION 1
+#else
+#define AWBM_BOARD_ASSEMBLY_TRANSLATION 0
+#endif
+#if !AWBM_BOARD_ASSEMBLY_TRANSLATION
+#include "ports.h"  // PORTA, PORTC, PORTF, PORTG, PORTH, PORTI, ...
+#endif
+
 #ifdef AWBM_BOARD_HEADER
 #include AWBM_BOARD_HEADER  // -DAWBM_BOARD_HEADER="<board_myboard.h>"
 #else
@@ -71,22 +151,6 @@
 #ifdef AWBM_PLATFORM_h616
 #ifndef AWBM_BOARD_NAME
 #define AWBM_BOARD_NAME "OrangePi Zero2 (Allwinner H616)"
-#endif
-// ports.h is included for C only: it pulls in <stdint.h>, which is not
-// assembly safe, and boot.S includes this header to read the console knobs.
-// Assembly translation of this header (boot.S includes it for the console
-// knobs) must see the plain #define's only: ports.h pulls in <stdint.h>, and
-// the static inline LED helpers below are C. gcc defines __ASSEMBLER__ for .S
-// files, the Linux convention is __ASSEMBLY__, so accept both spellings.
-#if defined(__ASSEMBLY__) || defined(__ASSEMBLER__)
-#define AWBM_BOARD_ASSEMBLY_TRANSLATION 1
-#else
-#define AWBM_BOARD_ASSEMBLY_TRANSLATION 0
-#endif
-// The PORTx macros are used by C code (and by the inline helpers below) only,
-// so the assembly translation of this file does not need them.
-#if !AWBM_BOARD_ASSEMBLY_TRANSLATION
-#include "ports.h"  // PORTC, PORTF, PORTH, ... for the pin macros below
 #endif
 
 // ---------------------------------------------------------------------------
@@ -153,8 +217,17 @@
 // ---------------------------------------------------------------------------
 // 2. LEDs.  dts: led-0 = PC12 red, trigger "mmc0"; led-1 = PC13 green,
 //    trigger "heartbeat"; both GPIO_ACTIVE_HIGH.
-//    Use led_status_on()/off()/toggle() and led_mmc_blink() from an
-//    application; they configure the pins on first use.
+//    The framework drives two logical LEDs, a "status" LED and an "mmc"
+//    (activity) LED, and the knobs below say which pin each of them is on
+//    and how it is wired. A board with a single LED maps both logical ones
+//    to that pin; a board with more LEDs uses these two and leaves the rest
+//    to an application, which can drive any pin with set_pin_*().
+//    The code is led.h (static inline helpers driven by the macros below, so
+//    a board file contains no code at all):
+//      led_status_setup() / led_status(1 | 0) / led_status_toggle()
+//      led_mmc_setup()    / led_mmc(1 | 0)    / led_mmc_toggle()
+//    A LED that is never set up never lights, and the argument is logical:
+//    led_status(1) means "lit", whatever the polarity of the board.
 // ---------------------------------------------------------------------------
 #ifndef AWBM_BOARD_LED_STATUS_PORT
 #define AWBM_BOARD_LED_STATUS_PORT PORTC
@@ -168,37 +241,25 @@
 #ifndef AWBM_BOARD_LED_MMC_PIN
 #define AWBM_BOARD_LED_MMC_PIN 12
 #endif
-// 0 = a written 1 lights the LED (Zero2), 1 = active low.
+// 0 = a written 1 lights the LED (the Zero2's LEDs are GPIO_ACTIVE_HIGH),
+// 1 = active low, a written 0 lights it. This is the default of both LEDs;
+// the two per-LED knobs below are for a board whose LEDs are not wired the
+// same way, which a single knob cannot express (the X96Q has an
+// ACTIVE_HIGH status LED and an ACTIVE_LOW power LED).
 #ifndef AWBM_BOARD_LED_ACTIVE_LOW
 #define AWBM_BOARD_LED_ACTIVE_LOW 0
 #endif
-
-#if !AWBM_BOARD_ASSEMBLY_TRANSLATION
-// ports.h is already included above; the helpers below need set_pin_*().
-
-static inline void led_status_setup(void)
-{
-  set_pin_mode(AWBM_BOARD_LED_STATUS_PORT, AWBM_BOARD_LED_STATUS_PIN, 1);
-  set_pin_data(AWBM_BOARD_LED_STATUS_PORT, AWBM_BOARD_LED_STATUS_PIN,
-               AWBM_BOARD_LED_ACTIVE_LOW);
-}
-static inline void led_status(int on)
-{
-  set_pin_data(AWBM_BOARD_LED_STATUS_PORT, AWBM_BOARD_LED_STATUS_PIN,
-               on ^ !!AWBM_BOARD_LED_ACTIVE_LOW);
-}
-static inline void led_mmc_setup(void)
-{
-  set_pin_mode(AWBM_BOARD_LED_MMC_PORT, AWBM_BOARD_LED_MMC_PIN, 1);
-  set_pin_data(AWBM_BOARD_LED_MMC_PORT, AWBM_BOARD_LED_MMC_PIN,
-               AWBM_BOARD_LED_ACTIVE_LOW);
-}
-static inline void led_mmc(int on)
-{
-  set_pin_data(AWBM_BOARD_LED_MMC_PORT, AWBM_BOARD_LED_MMC_PIN,
-               on ^ !!AWBM_BOARD_LED_ACTIVE_LOW);
-}
-#endif  // !AWBM_BOARD_ASSEMBLY_TRANSLATION
+#ifndef AWBM_BOARD_LED_STATUS_ACTIVE_LOW
+#define AWBM_BOARD_LED_STATUS_ACTIVE_LOW AWBM_BOARD_LED_ACTIVE_LOW
+#endif
+#ifndef AWBM_BOARD_LED_MMC_ACTIVE_LOW
+#define AWBM_BOARD_LED_MMC_ACTIVE_LOW AWBM_BOARD_LED_ACTIVE_LOW
+#endif
+// 0 = the board has no controllable LED: led.h then turns every helper into
+// a no-op, so an application can blink an LED unconditionally.
+#ifndef AWBM_BOARD_HAS_LEDS
+#define AWBM_BOARD_HAS_LEDS 1
+#endif
 
 // ---------------------------------------------------------------------------
 // 3. SD card slot (mmc0 = SMHC0)
@@ -256,20 +317,55 @@ static inline void led_mmc(int on)
 #endif
 
 // ---------------------------------------------------------------------------
-// 4. Ethernet (EMAC0 + external RGMII PHY)
-//    dts: &emac0 { phy-mode = "rgmii"; phy-handle = <&ext_rgmii_phy>;
-//                   allwinner,rx-delay-ps = <3100>;
-//                   allwinner,tx-delay-ps = <700>; }
-//         &mdio0 { ext_rgmii_phy: ethernet-phy@1 { reg = <1>; }; }
-//    The PHY is a Realtek RTL8211FS (PHYID1 0x001c) at MDIO address 1.
-//    All RGMII signals are on PI0..PI16, function select 2, and PI16 is the
-//    SoC's 25 MHz reference output to the PHY.
+// 4. Ethernet (one EMAC instance and the PHY behind it)
+//    Reference board, OrangePi Zero2:
+//      dts: &emac0 { phy-mode = "rgmii"; phy-handle = <&ext_rgmii_phy>;
+//                    allwinner,rx-delay-ps = <3100>;
+//                    allwinner,tx-delay-ps = <700>; }
+//          &mdio0 { ext_rgmii_phy: ethernet-phy@1 { reg = <1>; }; }
+//      Its PHY is a Realtek RTL8211FS (PHYID1 0x001c) at MDIO address 1, all
+//      RGMII signals are on PI0..PI16 function select 2, and PI16 is the
+//      SoC's 25 MHz reference output to the PHY.
+//    Second board, X96Q (an H313 TV box): the same MAC driver, a completely
+//      different wiring - &emac1, phy-mode "rmii" on PA0..PA9, a 100 MBit PHY
+//      at MDIO address 1, and its own 25 MHz crystal, so the SoC feeds no
+//      reference clock. Everything that differs is a knob below.
 // ---------------------------------------------------------------------------
+// Which EMAC instance the board's PHY hangs on. It selects the MAC register
+// block, the SYS_CFG register carrying the interface settings (0x30 for
+// instance 0, 0x34 for instance 1) and the MDIO bus:
+//   0 = EMAC0 at 0x05020000, the pads on Port I (the Zero2)
+//   1 = EMAC1 at 0x05030000, the pads on Port A (the X96Q, and the H6's
+//       AC200 "internal PHY" connection)
 #ifndef AWBM_BOARD_EMAC_INSTANCE
-#define AWBM_BOARD_EMAC_INSTANCE 0  // 0 = EMAC0 (RGMII pins), 1 = EMAC1
+#define AWBM_BOARD_EMAC_INSTANCE 0
 #endif
+// The MDIO address the PHY answers on; -1 = scan the whole bus.
 #ifndef AWBM_BOARD_EMAC_PHY_ADDRESS
 #define AWBM_BOARD_EMAC_PHY_ADDRESS 1
+#endif
+//
+// The pad group of the MAC's MII / RMII / RGMII signals: the port, the first
+// and the last pin of the group, the function-select value, and the drive
+// strength (0 = keep the pin's reset value, 1 / 2 / 3 = 20 / 30 / 40 mA).
+// The MDIO signals (EMDC / EMDIO) are part of the group - PI14 / PI15 on the
+// Zero2, PA8 / PA9 on the X96Q - so there is no separate MDIO pin setting.
+//   Zero2: the dts's emac0_pins group, PI0..PI15 at function 2.
+//   X96Q:  its rmii_pins group, PA0..PA9 at function 2, drive-strength 40 mA.
+#ifndef AWBM_BOARD_EMAC_PIN_PORT
+#define AWBM_BOARD_EMAC_PIN_PORT PORTI
+#endif
+#ifndef AWBM_BOARD_EMAC_PIN_FIRST
+#define AWBM_BOARD_EMAC_PIN_FIRST 0
+#endif
+#ifndef AWBM_BOARD_EMAC_PIN_LAST
+#define AWBM_BOARD_EMAC_PIN_LAST 15
+#endif
+#ifndef AWBM_BOARD_EMAC_PIN_MUX
+#define AWBM_BOARD_EMAC_PIN_MUX 2
+#endif
+#ifndef AWBM_BOARD_EMAC_PIN_DRIVE
+#define AWBM_BOARD_EMAC_PIN_DRIVE 0
 #endif
 //
 // RGMII CLOCK DELAYS - the next settings belong together and have to stay
@@ -287,11 +383,18 @@ static inline void led_mmc(int on)
 //
 // The Zero2 has "phy-mode = rgmii" with allwinner,tx-delay-ps = <700> and
 // allwinner,rx-delay-ps = <3100>, i.e. the MAC adds everything.
-// These four are the encoding of "phy-mode", they are not per-board knobs:
+// These are the encoding of the dts "phy-mode" property; they are not
+// per-board tuning knobs. The last two have no RGMII delay cells at all:
+//   "rmii"  100 MBit, one 25 MHz REF_CLK from the PHY to the MAC, no
+//           clock/data delay is specified, and the PHY chips of that class
+//           have no delay cells (the X96Q).
+//   "mii"   the plain 100 MBit MII bus, everything at its reset value.
 #define AWBM_BOARD_EMAC_PHY_MODE_RGMII 0
 #define AWBM_BOARD_EMAC_PHY_MODE_RGMII_ID 1
 #define AWBM_BOARD_EMAC_PHY_MODE_RGMII_TXID 2
 #define AWBM_BOARD_EMAC_PHY_MODE_RGMII_RXID 3
+#define AWBM_BOARD_EMAC_PHY_MODE_RMII 4
+#define AWBM_BOARD_EMAC_PHY_MODE_MII 5
 #ifndef AWBM_BOARD_EMAC_PHY_MODE
 #define AWBM_BOARD_EMAC_PHY_MODE AWBM_BOARD_EMAC_PHY_MODE_RGMII
 #endif
@@ -332,24 +435,40 @@ static inline void led_mmc(int on)
 #endif
 // The Zero2's PHY takes its 25 MHz reference from the SoC (PI16 =
 // EMAC0_EPHY_CLK output), which the CCU derives from the 24 MHz oscillator -
-// that is why the syscon CLK_SEL bit says "24 MHz". A board with its own
-// crystal at the PHY sets both to 0, which also leaves PI16 alone.
+// that is why the syscon CLK_SEL bit says "24 MHz". A board whose PHY has its
+// own crystal - the X96Q, an RMII PHY with a 25 MHz crystal, which is the
+// classic RMII wiring because the REF_CLK goes from the PHY to the MAC - sets
+// AWBM_BOARD_EMAC_SUPPLY_25MHZ to 0: no reference pin is muxed, no 25 MHz
+// clock is enabled, and AWBM_BOARD_EMAC_REF_IS_24MHZ becomes irrelevant (it
+// only labels the syscon CLK_SEL bit for the case that the SoC feeds the PHY).
+// The reference output is a pin of its own, outside the data group above:
+// EMAC0_EPHY_CLK is PI16.
 #ifndef AWBM_BOARD_EMAC_SUPPLY_25MHZ
 #define AWBM_BOARD_EMAC_SUPPLY_25MHZ 1
+#endif
+#ifndef AWBM_BOARD_EMAC_REF_CLK_PIN_PORT
+#define AWBM_BOARD_EMAC_REF_CLK_PIN_PORT PORTI
+#endif
+#ifndef AWBM_BOARD_EMAC_REF_CLK_PIN
+#define AWBM_BOARD_EMAC_REF_CLK_PIN 16
 #endif
 #ifndef AWBM_BOARD_EMAC_REF_IS_24MHZ
 #define AWBM_BOARD_EMAC_REF_IS_24MHZ 1
 #endif
-// The H616 has an internal 100 MBit PHY behind EMAC1 (syscon bit 15 selects
-// it); the Zero2 does not use it. On a board whose PHY is the internal one,
-// set AWBM_BOARD_EMAC_INSTANCE to 1.
+// 1 = the board's PHY is the SoC's "internal" 100 MBit PHY: syscon bit 15
+// PHY_SELECT routes EMAC1 to it, it has no MDIO access of its own, and on the
+// H6 it is the co-packaged AC200 chip (a plain H616 has nothing behind that
+// bit, and the X96Q's PHY is an external RMII chip on EMAC1). Setting enables
+// the driver's run-time fallback - if no PHY answers on MDIO, EMAC1 and that
+// PHY are used - which costs nothing on a board with an external PHY, so it
+// stays 0 by default.
 #ifndef AWBM_BOARD_EMAC_USE_INTERNAL_PHY
 #define AWBM_BOARD_EMAC_USE_INTERNAL_PHY 0
 #endif
-// EMAC_EPHY_CLK_REG0 bit 27 "XMII_SEL": 0 = the SoC's internal SMI and MII
-// pads, 1 = the external ones (MDC / MDIO on PI14 / PI15 plus the RGMII
-// pads). Linux leaves it 0 on this board; set it to 1 on a board that shows
-// no MDIO activity at all.
+// Bit 27 "XMII_SEL" of the instance's SYS_CFG register: 0 = the SoC's
+// internal SMI and MII pads, 1 = the external ones (MDC / MDIO on
+// PI14 / PI15 plus the RGMII pads of EMAC0). Linux leaves it 0 on both
+// boards; set it to 1 on a board that shows no MDIO activity at all.
 #ifndef AWBM_BOARD_EMAC_XMII_EXTERNAL
 #define AWBM_BOARD_EMAC_XMII_EXTERNAL 0
 #endif
@@ -637,13 +756,30 @@ static inline void led_mmc(int on)
 #define AWBM_BOARD_NAME "generic Allwinner H3 board"
 
 #endif  // AWBM_PLATFORM_h616
+#endif  // AWBM_BOARD_HEADER
 
 // ---------------------------------------------------------------------------
-// Fallbacks for the two console knobs the earliest boot code reads
-// (aarch64_shim.S / boot.S). They are defined here - after the
-// "#ifdef AWBM_BOARD_HEADER" split - so that a board file which supplies its
-// own AWBM_BOARD_* set but says nothing about them still leaves boot.S
-// assemblable. The Zero2 defaults are in section 1 above.
+// Fallbacks for the knobs the earliest boot code and the board-neutral
+// framework code read (aarch64_shim.S / boot.S, startup.c, h616_spl_sys.c,
+// audio_i2s.c, ...). They follow the "#ifdef AWBM_BOARD_HEADER" split, so
+// they apply to the built-in reference board and to a board file alike; every
+// one is #ifndef-guarded, so a board file that names a value of its own keeps
+// it. Without this section a board file that says nothing about one of these
+// knobs would leave boot.S / aarch64_shim.S unassemblable (an undefined macro
+// reads as 0 in an "#if" and is a syntax error where a number is expected).
+//
+// This section is the exception, not the rule: it is only there for knobs that
+// are the same for every board of this SoC. A board file has to describe the
+// whole board - the console, the LEDs, the SD card, the Ethernet, the USB
+// ports, the display, the memory map and the SPL - because a board file
+// REPLACES the built-in OrangePi Zero2 block above, so none of its
+// #ifndef-defaults is visible to a board any more. board_x96q.h is written
+// that way and is the template for a new board.
+//
+// The console knobs are the reason the section exists at all: boot.S and
+// aarch64_shim.S run before any driver, so AWBM_BOARD_UART_BASE_ADDR is
+// derived from AWBM_BOARD_UART_INDEX, and AWBM_BOARD_EARLY_DEBUG gates the
+// whole early trace.
 // ---------------------------------------------------------------------------
 #ifdef AWBM_PLATFORM_h616
 #ifndef AWBM_BOARD_UART_INDEX
@@ -656,8 +792,29 @@ static inline void led_mmc(int on)
 #ifndef AWBM_BOARD_EARLY_DEBUG
 #define AWBM_BOARD_EARLY_DEBUG 1
 #endif
+// What this SoC drives by default: the HDMI TX with its audio input (startup.c
+// brings the HDMI audio stream up only when AWBM_BOARD_HAS_HDMI_AUDIO is 1),
+// no panel, the SoC's analog codec as the second audio output, no IR, and at
+// least one LED.
+#ifndef AWBM_BOARD_HAS_HDMI
+#define AWBM_BOARD_HAS_HDMI 1
+#endif
+#ifndef AWBM_BOARD_HAS_HDMI_AUDIO
+#define AWBM_BOARD_HAS_HDMI_AUDIO 1
+#endif
+#ifndef AWBM_BOARD_HAS_PANEL
+#define AWBM_BOARD_HAS_PANEL 0
+#endif
+#ifndef AWBM_BOARD_HAS_ANALOG_CODEC
+#define AWBM_BOARD_HAS_ANALOG_CODEC 1
+#endif
+#ifndef AWBM_BOARD_HAS_IR
+#define AWBM_BOARD_HAS_IR 0
+#endif
+#ifndef AWBM_BOARD_HAS_LEDS
+#define AWBM_BOARD_HAS_LEDS 1
+#endif
 #endif  // AWBM_PLATFORM_h616
 
-#endif  // AWBM_BOARD_HEADER
 #endif  // __BOARD_H__
 

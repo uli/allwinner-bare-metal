@@ -18,6 +18,28 @@ has, and startup() prints the revision it found. Building and flashing:
   ninja examples/<name>/<name>
   dd if=build/<name>.sdimg of=/dev/sdX bs=1M
 
+Boards are described one per file, and the board is part of the configuration.
+This tree has the OrangePi Zero2 (Allwinner H616), whose description is the
+built-in block of board.h, and the X96Q TV box (Allwinner H313, the H616 BGA
+variant that bonds out the EMAC1 pads on Port A): board_x96q.h describes its
+RMII 100 MBit PHY at MDIO address 1, its two LEDs on PH6/PH7 (wired with
+opposite polarity), its HDMI-only audio (no analog codec), its CPU frequency
+and its own DDR3 parameters, which is why it needs a file of its own:
+
+  BOARD=x96q PLATFORM=h616 ./configure.sh
+
+configure.sh accepts a short name, a file name or a path, refuses a name that
+resolves to no board file, and prints which board the configuration describes.
+Everything board-specific - console and SD pins, LED pins and polarity, EMAC
+instance, pads, MDIO address and phy-mode, USB VBUS, HDMI, panel, the SD-card
+boot layout, the CPU frequency and the SPL's DDR3 parameters - is an
+AWBM_BOARD_* macro; board.h documents each of them, lists the subsystems a new
+board file has to describe, and board_x96q.h is the example of a complete
+description. The X96Q runs the application at 600 MHz instead of the Zero2's
+1008 MHz because its CPU rail (the AXP305's reg_dcdca) is not programmed by
+any boot loader of this framework, and 600 MHz at 820 mV is the operating
+point the board's own devicetree documents for the H313.
+
 The card written that way carries the SPL at byte 8 KiB, the application
 (mkimage header, load address 0x49000000) at byte 40 KiB and a FAT32 partition
 from 4 MiB. The console is the board's UART at 115200 (see board.h); the SPL

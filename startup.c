@@ -206,11 +206,14 @@ void startup()
 #endif	// AWBM_PLATFORM_h3
 
 #ifdef AWBM_PLATFORM_h616
-  // BOARD-SPECIFIC (board.h): light the board's status LED (green LED on
-  // PC13, active high: AWBM_BOARD_LED_STATUS_PORT / _PIN /
-  // AWBM_BOARD_LED_ACTIVE_LOW), configured by led_status_setup(). The red
-  // "mmc0" LED (AWBM_BOARD_LED_MMC_*, PC12) is left to an application, which
-  // can drive it with led_mmc().
+  // BOARD-SPECIFIC (board.h): light the board's status LED, whatever pin and
+  // polarity it has (AWBM_BOARD_LED_STATUS_PORT / _PIN /
+  // AWBM_BOARD_LED_STATUS_ACTIVE_LOW); led_status_setup() configures the pin
+  // as an output and writes the "off" level first, so a board whose LED is
+  // active-low never sees a lit->dark glitch. The activity LED
+  // (AWBM_BOARD_LED_MMC_*) is left to an application, which drives it with
+  // led_mmc() / led_mmc_toggle(). A board with AWBM_BOARD_HAS_LEDS = 0 gets
+  // no-ops here (led.h).
   led_status_setup();
   led_status(1);
   boot_progress("LED on (status LED lit)");

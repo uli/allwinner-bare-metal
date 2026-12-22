@@ -34,6 +34,12 @@ extern "C" {
 #ifdef AWBM_PLATFORM_h616
 
 #include <stdint.h>
+// The DDR3 parameters below are board settings, and board.h is the file a
+// board defines them in (one board per header, selected with BOARD=..., see
+// board.h). Including it here is what makes the AWBM_H616_DRAM_* knobs of a
+// board file reachable; this header is C-only (h616_dram.c, h616_spl.c) and
+// board.h's assembly-safety rules apply to it unchanged.
+#include "board.h"
 
 // Module base addresses - u-boot arch/arm/include/asm/arch-sunxi/cpu_sun50i_h6.h.
 #define H616_CCM_BASE 0x03001000 // CCU (manual 3.3.4)
@@ -45,8 +51,10 @@ extern "C" {
 
 // DDR3-1333 boot0 parameters. The values below are u-boot's
 // orangepi_zero2_defconfig (OrangePi Zero2, 512 MB DDR3), which is the
-// board family this framework targets; override them in board.h for a
-// board with different DRAM.
+// reference board of this framework; a board file overrides them with its
+// own AWBM_H616_DRAM_* definitions, so the DRAM of that board runs at the
+// frequency and with the bit-delay/ODT settings its wiring needs (see
+// board_x96q.h, which takes its set from u-boot's x96q_defconfig).
 #ifndef AWBM_H616_DRAM_CLK
 #define AWBM_H616_DRAM_CLK 720 // DRAM clock in MHz (PLL5 = 2x this)
 #endif

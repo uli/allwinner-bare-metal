@@ -60,13 +60,43 @@ else
   LINKER_LD="linker.ld"
 fi
 
-# Board-specific settings (pins, MDIO address, RGMII delays, VBUS, LEDs, ...).
-# The framework's reference board is the OrangePi Zero2, whose values are the
-# defaults in board.h. BOARD=<file> selects another board file for
-# board.h's -DAWBM_BOARD_HEADER include; the single quotes keep the inner
-# quotes intact for the compiler (so "#include AWBM_BOARD_HEADER" expands to
-# a quoted file name).
-test -n "$BOARD" && BOARD_FLAGS="-DAWBM_BOARD_HEADER='\"${BOARD}\"'"
+# Board-specific settings (console and SD pins, MDIO address, RGMII/RMII mode
+# and delays, VBUS, LEDs, DRAM parameters, CPU frequency, ...). The
+# framework's reference board is the OrangePi Zero2, whose description is the
+# built-in block of board.h. BOARD=<board> selects a board file, which board.h
+# includes as AWBM_BOARD_HEADER and which then replaces that block - a board
+# file describes a whole board, it is not a diff against the reference board
+# (board.h explains why, and board_x96q.h is the example). Spellings:
+#
+#   BOARD=x96q                 short name  -> $OSDIR/board_x96q.h
+#   BOARD=board_x96q.h         file name   -> $OSDIR/board_x96q.h
+#   BOARD=../mybox/board_foo.h path, quoted include, resolved as written
+#
+# A name that resolves to no readable file is an error: silently keeping the
+# reference board would build a description of the wrong hardware. The single
+# quotes keep the inner quotes intact for the compiler, so
+# "#include AWBM_BOARD_HEADER" expands to a quoted file name.
+if test -n "$BOARD"; then
+  case "$BOARD" in
+  */*) BOARD_FILE="$BOARD" ;;
+  *.h) BOARD_FILE="$OSDIR/$BOARD" ;;
+  *) BOARD_FILE="$OSDIR/board_${BOARD}.h" ;;
+  esac
+  if ! test -r "$BOARD_FILE"; then
+    echo "configure.sh: BOARD=$BOARD: no board file \"$BOARD_FILE\"" >&2
+    echo -n "configure.sh: boards this tree has:" >&2
+    for f in "$OSDIR"/board_*.h; do
+      test -f "$f" && echo -n " ${f#"$OSDIR"/board_}"
+    done
+    echo -n " (as .h files in $OSDIR)" >&2
+    echo >&2
+    exit 1
+  fi
+  BOARD_FLAGS="-DAWBM_BOARD_HEADER='\"$BOARD_FILE\"'"
+  BOARD_SELECTED="$BOARD_FILE"
+else
+  BOARD_SELECTED="built-in reference board (OrangePi Zero2, board.h)"
+fi
 
 OPT_FLAGS="$STACK_PROT_FLAGS $UBSAN_FLAGS $GDB_FLAGS $LIBH3_MMC_FLAGS $JAILHOUSE_FLAGS $BOARD_FLAGS -DAWBM_PLATFORM_${PLATFORM}"
 
@@ -590,9 +620,11 @@ fi
 
 
 # ---------------------------------------------------------------------------
-# H616: describe the two ways to boot an application of this configuration.
+# H616: which board this configuration describes, and the two ways to boot an
+# application of this configuration.
 # ---------------------------------------------------------------------------
 if test "$PLATFORM" == h616; then
+  echo "configure.sh: PLATFORM=$PLATFORM board: $BOARD_SELECTED - BOARD=<short name | file | path> selects one of the board_*.h files of this tree (board.h's built-in OrangePi Zero2 block is replaced by it; board_x96q.h is the example of a complete board description)."
   echo "configure.sh: PLATFORM=$PLATFORM - the SD-card boot stage is part of \"all\" ($OBJDIR/h616_spl.bin: the eGON head, clocks, DRAM, SD card, EL3 -> EL1 hand-off). Write a complete card with: ninja examples/<name>/<name> ; dd if=$OBJDIR/<name>.sdimg of=/dev/sdX bs=1M  - the SPL sits at byte 8 KiB, the .uimg the SPL loads at byte 40 KiB. The U-Boot path of aarch64_shim.S is unaffected: fatload mmc 0 $AWBM_LOAD_ADDR <name>.bin; fatload mmc 0 0x4ff00000 aarch64_shim.bin; go 0x4ff00000."
 fi
 
