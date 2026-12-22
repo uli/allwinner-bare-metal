@@ -4,6 +4,7 @@
 #include "fatfs/ff.h"
 #include "fatfs/diskio.h"
 #include "ports.h"
+#include "board.h"  // BOARD-SPECIFIC: SD card-detect pin and polarity
 #include "rtc.h"
 
 /* The fatfs disk dispatch splits the drives between the SD/MMC backend
@@ -17,17 +18,35 @@
 FATFS Fatfs;
 
 #ifdef AWBM_PLATFORM_h616
-// The card-detect line of the H616 SD socket is PF6 (input, active low -
-// same convention as on the H3, see the get_pin_data(PORTF, 6) below).
+// BOARD-SPECIFIC (board.h): the card-detect line of the SD socket. On the
+// OrangePi Zero2 it is PF6 and active low - card in = pin low, from the dts's
+// "cd-gpios = <&pio 5 6 GPIO_ACTIVE_LOW>"; the polarity is
+// AWBM_BOARD_SDMMC_CD_ACTIVE_LOW. A slot without a detect switch sets
+// AWBM_BOARD_SDMMC_CD_ENABLED to 0, and then "a card is always in".
 // All PF pins come up with mux 7 ("IO Disable", PF_CFG0 reset value
 // 0x07777777), so the pin must be turned into a pull-up input before it can
 // be read at all. The SD function pins themselves (PF0..PF5 = SDC0_D1, D0,
 // CLK, CMD, D3, D2, function 2) are configured by the SMHC driver
 // (fatfs/mmc_sunxi.c, init_port()), which runs from disk_initialize().
-static void sd_cd_pin_init (void)
+void sd_cd_pin_init (void)
 {
-  set_pin_mode (PORTF, 6, 0);           // 0 = input
-  set_pin_pull (PORTF, 6, PIO_PULL_UP);
+#if AWBM_BOARD_SDMMC_CD_ENABLED
+  set_pin_mode (AWBM_BOARD_SDMMC_CD_PORT, AWBM_BOARD_SDMMC_CD_PIN,
+		0);                     // 0 = input
+  set_pin_pull (AWBM_BOARD_SDMMC_CD_PORT, AWBM_BOARD_SDMMC_CD_PIN,
+		PIO_PULL_UP);
+#endif
+}
+
+// 1 = a card is in the slot (board polarity taken into account).
+static int sd_cd_card_in (void)
+{
+#if AWBM_BOARD_SDMMC_CD_ENABLED
+  int level = get_pin_data (AWBM_BOARD_SDMMC_CD_PORT, AWBM_BOARD_SDMMC_CD_PIN);
+  return AWBM_BOARD_SDMMC_CD_ACTIVE_LOW ? (level == 0) : (level != 0);
+#else
+  return 1;
+#endif
 }
 #else
 static void sd_cd_pin_init (void)
@@ -96,11 +115,20 @@ int sd_detect(void)
     cd_pin_ready = 1;
   }
 
-  if (!detected && !get_pin_data(PORTF, 6)) {
+  // "cd_high" is the raw sense line: 1 = switch open = no card. On the H616
+  // it comes from the board's detect pin and polarity (BOARD-SPECIFIC,
+  // board.h); on the H3 it is the same PF6 line the code has always used.
+#ifdef AWBM_PLATFORM_h616
+  int cd_high = !sd_cd_card_in();
+#else
+  int cd_high = get_pin_data(PORTF, 6);
+#endif
+
+  if (!detected && !cd_high) {
     printf("card in\n");
     if (!fs_init())
       detected = 1;
-  } else if (detected && get_pin_data(PORTF, 6)) {
+  } else if (detected && cd_high) {
     printf("card out\n");
     fs_deinit();
     detected = 0;

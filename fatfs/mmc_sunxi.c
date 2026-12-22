@@ -33,6 +33,11 @@
 #include "../ccu.h"
 #include "../util.h"
 #include <stdio.h>
+#ifdef AWBM_PLATFORM_h616
+// BOARD-SPECIFIC: which SMHC instance carries the SD slot, which pins it
+// uses, and where the card-detect switch is.
+#include "../board.h"
+#endif
 
 #ifdef DEBUG_SDMMC
 #define debug printf
@@ -61,6 +66,23 @@
 #endif
 // Base address of SDMMC controller n
 #define SUNXI_SD_BASE(n)	(SUNXI_SD_BASE_BASE + 0x1000 * (n))
+
+// Which SMHC instance the board's SD slot is wired to. BOARD-SPECIFIC
+// (board.h): the OrangePi Zero2 has it on mmc0 = SMHC0 (dts "&mmc0", pins
+// PF0..PF5, clock SMHC0_CLK_REG at CCU+0x830, gate SMHC_BGR_REG bit0/bit16).
+// Everything below - the register macros (called with the controller
+// number), SDMMC_CLK_REG = SMHC0_CLK_REG and the gate writes in init_port()
+// - is SMHC0, so a board whose slot is mmc1/mmc2 has to adapt the pins
+// (PG/PC groups), the clock register and the gate bits as well; the #error
+// below stops the build before that silently goes wrong.
+#ifdef AWBM_PLATFORM_h616
+#define SDMMC_CONTROLLER	AWBM_BOARD_SDMMC_CONTROLLER
+#if AWBM_BOARD_SDMMC_CONTROLLER != 0
+#error "This driver drives SMHC0 only: move the slot to mmc0 on the board, or adapt the pins, SMHC0_CLK_REG and the SMHC_BGR_REG gate bits."
+#endif
+#else
+#define SDMMC_CONTROLLER	0
+#endif
 
 #define SUNXI_SD_CTRL(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x000)
 #define SUNXI_SD_CLKDIV(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x004)
@@ -122,8 +144,13 @@
 #define CCU_MMC_CLK_SRC(n)		((n) << 24)
 #define CCU_MMC_CLK_DIV_N(n)		((n) << 8)
 #define CCU_MMC_CLK_DIV_M(n)		((n) << 0)
-// 24 MHz / 15 / 4 = 400 kHz
-#define SDMMC_CLK_INIT		0x8000020e
+// The newer SoCs put N at bits 9:8 and M at bits 3:0, and the mmc clock has a
+// *fixed* post-divider of 2 that software cannot change: the kernel describes
+// this clock as SUNXI_CCU_MP_WITH_MUX_GATE_POSTDIV(mmc0_clk, ..., 0x830,
+// M 0:4, P 8:2, mux 24:2, gate 31, fixed_post_div = 2) (ccu-sun50i-h616.c),
+// and ccu_mp.c computes  rate = parent / 2^P / M / fixed_post_div.
+// OSC24M / 2^1 / 15 / 2 = 400 kHz, the SD identification-mode limit
+#define SDMMC_CLK_INIT		0x8000010e
 #endif
 
 static void sd_change_clock(DWORD div)
@@ -197,6 +224,47 @@ static void sd_set_clock(DWORD clkreg, DWORD div)
 #define SD_CLK_FAST		0x80000000, 2
 #endif
 
+#ifdef AWBM_PLATFORM_h616
+// BOARD-SPECIFIC (board.h): the card-detect switch of the SD slot. On the
+// OrangePi Zero2 it is PF6, active low ("cd-gpios = <&pio 5 6
+// GPIO_ACTIVE_LOW>" in the dts), i.e. a low level means "card inserted".
+// Two things make this pin special on the H616: the Port F muxes come up as
+// 7 ("IO Disable", PF_CFG0 reset 0x07777777), so an unconfigured pin is not
+// readable at all, and the board has no external pull resistor, so the
+// internal pull-up has to be enabled. fs.c's sd_cd_pin_init() does the same
+// for its hot-plug polling; it is repeated here to keep this driver
+// self-contained (the writes are idempotent).
+static void sd_cd_pin_setup (void)
+{
+#if AWBM_BOARD_SDMMC_CD_ENABLED
+	set_pin_mode (AWBM_BOARD_SDMMC_CD_PORT, AWBM_BOARD_SDMMC_CD_PIN,
+				  0);			// 0 = input
+	set_pin_pull (AWBM_BOARD_SDMMC_CD_PORT, AWBM_BOARD_SDMMC_CD_PIN,
+				  PIO_PULL_UP);
+#endif
+}
+
+// 1 = a card is in the slot. A slot without a detect switch
+// (AWBM_BOARD_SDMMC_CD_ENABLED = 0, e.g. a soldered-down eMMC) always says
+// yes, which is the old behaviour of this driver.
+static int sd_card_present (void)
+{
+#if AWBM_BOARD_SDMMC_CD_ENABLED
+	static int cd_ready;
+	int level;
+
+	if (!cd_ready) {
+		sd_cd_pin_setup();
+		cd_ready = 1;
+	}
+	level = get_pin_data (AWBM_BOARD_SDMMC_CD_PORT, AWBM_BOARD_SDMMC_CD_PIN);
+	return AWBM_BOARD_SDMMC_CD_ACTIVE_LOW ? (level == 0) : (level != 0);
+#else
+	return 1;
+#endif
+}
+#endif
+
 void init_port(void) {
 	debug("%s\n", __FUNCTION__);
 #ifdef AWBM_PLATFORM_h3
@@ -215,18 +283,24 @@ void init_port(void) {
 	SMHC_BGR_REG |= BIT(16);
 	udelay(10);
 #endif
+#ifdef AWBM_PLATFORM_h616
+	// BOARD-SPECIFIC (board.h): the SD slot's pins. PF0..PF5 function 2 =
+	// SDC0_D1, D0, CLK, CMD, D3, D2 (the kernel's pinctrl-sun50i-h616.c,
+	// and the Zero2's "&mmc0" pinctrl-0); the 1-bit bus this driver runs
+	// only needs PF1 = D0, all six are muxed so that a 4-bit bus only
+	// needs the ACMD6 / sample-delay work (see SD_CLK_FAST).
+	for (int i = AWBM_BOARD_SDMMC_FIRST_PIN; i <= AWBM_BOARD_SDMMC_LAST_PIN; ++i) {
+		set_pin_mode(AWBM_BOARD_SDMMC_PIN_PORT, i, AWBM_BOARD_SDMMC_PIN_MUX);
+		set_pin_pull(AWBM_BOARD_SDMMC_PIN_PORT, i, PIO_PULL_UP);
+		set_pin_drive(AWBM_BOARD_SDMMC_PIN_PORT, i, 2);
+	}
+	sd_cd_pin_setup();
+#else
 	for (int i = 0; i <= 5; ++i) {
 		set_pin_mode(PORTF, i, 2);
 		set_pin_pull(PORTF, i, PIO_PULL_UP);
 		set_pin_drive(PORTF, i, 2);
 	}
-#ifdef AWBM_PLATFORM_h616
-	// PF0..PF5 function 2 = SDC0_D1, D0, CLK, CMD, D3, D2 (H616 manual
-	// 9.6.5.9). PF6 is the card-detect line, which fs.c sd_detect()
-	// reads: the PF muxes come up as 7 ("IO Disable"), so it has to be
-	// turned into a pull-up input here to be readable at all.
-	set_pin_mode(PORTF, 6, 0);		// 0 = input
-	set_pin_pull(PORTF, 6, PIO_PULL_UP);
 #endif
 
 	// FIFO access via the AHB bus (no IDMAC), SDR, interrupts off,
@@ -421,6 +495,17 @@ DSTATUS mmc_disk_status (
 
 	if (pdrv) return STA_NOINIT;
 
+#ifdef AWBM_PLATFORM_h616
+	// BOARD-SPECIFIC (board.h): the slot's card-detect switch answers in
+	// one pin read, so an empty slot is reported without running CMD13
+	// below - that command times out (and re-runs the controller's
+	// timeout counters) on every poll of a board with no card.
+	if (!sd_card_present()) {
+		Stat = STA_NOINIT;
+		return Stat;
+	}
+#endif
+
 	/* Check if the card is kept initialized */
 	s = Stat;
 	if (!(s & STA_NOINIT)) {
@@ -447,6 +532,14 @@ DSTATUS mmc_disk_initialize (
 	DSTATUS s;
 
 	if (pdrv) return RES_NOTRDY;
+
+#ifdef AWBM_PLATFORM_h616
+	// BOARD-SPECIFIC (board.h): with the card-detect switch saying "no
+	// card" the identification sequence below cannot succeed, and it costs
+	// seconds of command timeouts - leave immediately.
+	if (!sd_card_present())
+		return STA_NOINIT;
+#endif
 
 	udelay(1000);
 	init_port();
