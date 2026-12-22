@@ -5,6 +5,7 @@
 #include "fixed_addr.h"
 #include "fs.h"
 #include "interrupts.h"
+#include "led.h"  // BOARD-SPECIFIC: the LED helpers of the board.h LED knobs
 #include "mmu.h"
 #include "network.h"
 #include "ports.h"
