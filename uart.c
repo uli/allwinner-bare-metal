@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "ccu.h"
+#include "board.h"  // BOARD-SPECIFIC: console UART pins, clock and baud rate
 #include "interrupts.h"
 #include "ports.h"
 #include "uart.h"
@@ -16,10 +17,16 @@ void uart_init(int n)
     set_pin_mode(PORTA, 4, 2);
     set_pin_mode(PORTA, 5, 2);
 #elif defined(AWBM_PLATFORM_h616)
-    // UART0: PH0 = TX, PH1 = RX, mux 2 (H616 has no port A)
-    set_pin_mode(PORTH, 0, 2);
-    set_pin_mode(PORTH, 1, 2);
-    set_pin_pull(PORTH, 1, PIO_PULL_UP);
+    // BOARD-SPECIFIC (board.h): the console pins of the board. On the
+    // OrangePi Zero2 uart0 is on PH0 = TX and PH1 = RX, function select 2,
+    // which is what the dts's "stdout-path = serial0:115200n8" uses.
+    set_pin_mode(AWBM_BOARD_UART_TX_PORT, AWBM_BOARD_UART_TX_PIN,
+                 AWBM_BOARD_UART_PIN_MUX);
+    set_pin_mode(AWBM_BOARD_UART_RX_PORT, AWBM_BOARD_UART_RX_PIN,
+                 AWBM_BOARD_UART_PIN_MUX);
+#if AWBM_BOARD_UART_RX_PULL_UP
+    set_pin_pull(AWBM_BOARD_UART_RX_PORT, AWBM_BOARD_UART_RX_PIN, PIO_PULL_UP);
+#endif
 #else
 #error unknown platform
 #endif
@@ -40,8 +47,17 @@ void uart_init(int n)
   }
 
   // Configure baud rate
+  // BOARD-SPECIFIC (board.h): the divisor follows the board's console UART
+  // clock and the wanted baud rate. On the H616 the UART0 peripheral clock
+  // is the 24 MHz oscillator (its clock mux is left at the reset default),
+  // on the H3 it is APB2, also 24 MHz.
+#ifdef AWBM_PLATFORM_h616
+  const uint32_t divisor = AWBM_BOARD_UART_DIVISOR;
+#else
+  const uint32_t divisor = 13;
+#endif
   UART_LCR(n) = (1 << 7) | 3;
-  UART_DLL(n) = 13;
+  UART_DLL(n) = divisor;
   UART_LCR(n) = 3;
 
   // Enable FIFO
