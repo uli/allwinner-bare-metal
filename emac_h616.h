@@ -2,12 +2,19 @@
 // Offsets and bit positions are from Allwinner H616 User Manual V1.0,
 // chapter 6 ("EMAC"); the clock and syscon bits are from chapter 3.
 //
-// The H616 has two EMAC instances:
-//   EMAC0 at 0x05020000 - RGMII/GMII/MII/RMII pins on Port I, for an
-//                         external PHY (e.g. Realtek RTL8211F).
-//   EMAC1 at 0x05030000 - connected to the built-in 100 MBit PHY.
-// The driver picks the instance at run time, so all register access goes
-// through emac_base.
+// The H616 has two EMAC instances, each with its own SYS_CFG register that
+// programs the interface (EMAC_EPHY_CLK_REG0 / _REG1 below):
+//   EMAC0 at 0x05020000 - the RGMII/GMII/MII/RMII pads on Port I
+//                         (PI0..PI16, function select 2), for an external
+//                         PHY, e.g. the OrangePi Zero2's Realtek RTL8211FS.
+//   EMAC1 at 0x05030000 - the pads on Port A (PA0..PA9, function select 2,
+//                         the dts group "rmii_pins"): the RMII bus of the
+//                         H313 packages, e.g. the X96Q's 100 MBit PHY, and on
+//                         the H6 the internal connection to the AC200 chip
+//                         that holds its "built-in 100 MBit PHY".
+// Which instance a board uses is a board decision (AWBM_BOARD_EMAC_INSTANCE),
+// so every MAC register access goes through emac_base and every SYS_CFG
+// access through the instance's syscon register (both emac_h616.c).
 
 #ifndef __EMAC_H616_H__
 #define __EMAC_H616_H__
@@ -159,11 +166,18 @@ struct emac_desc {
 #define EMAC_RX_INT_CTL BIT(31)
 #define EMAC_RX_BUF_SIZE_MASK 0x7ff
 
-// EMAC_EPHY_CLK_REG0 in the SYS_CFG block (base 0x03000000, offset 0x0030,
-// reset value 0x00058000, i.e. PHY address 5 and the 24 MHz reference
-// selected).
+// EMAC_EPHY_CLK_REG0 / _REG1 in the SYS_CFG block (base 0x03000000).
+// EMAC0's register is at offset 0x0030 (reset value 0x00058000, i.e. PHY
+// address 5 and the 24 MHz reference selected), EMAC1's at offset 0x0034,
+// with the same layout. The H616 manual documents 0x30 only; the offset of
+// EMAC1's register comes from mainline, which passes the index in the second
+// phandle cell of the "syscon" property - sun50i-h616.dtsi:
+//   emac0: syscon = <&syscon>;     emac1: syscon = <&syscon 1>;
+// and dwmac-sun8i.c: sun8i_syscon_reg_field.reg = 0x30 with
+//   syscon_field.reg += syscon_idx * sizeof(u32);   -> 0x30 and 0x34.
 #define SYS_CFG_BASE 0x03000000
 #define EMAC_EPHY_CLK_REG0 MEM(SYS_CFG_BASE + 0x0030)
+#define EMAC_EPHY_CLK_REG1 MEM(SYS_CFG_BASE + 0x0034)
 #define EMAC_XMII_SEL BIT(27)     // 1: use the external SMI/MII interface
 #define EMAC_EPHY_MODE_SHIFT 25
 #define EMAC_PHY_ADDR_CFG_SHIFT 20
@@ -176,14 +190,21 @@ struct emac_desc {
 #define EMAC_ERXDC_SHIFT 5       // RX RGMII delay in 100 ps steps
 #define EMAC_ERXIE BIT(4)
 #define EMAC_ETXIE BIT(3)
-#define EMAC_EPIT_RGMII BIT(2)  // 1: RGMII (0: MII)
+// The MAC's pad interface is the combination of RMII_EN, EPIT and ETCS; this
+// is the encoding mainline writes in dwmac-sun8i.c's sun8i_dwmac_set_syscon()
+//   RGMII: EPIT = 1, ETCS = 10, RMII_EN = 0
+//   RMII:  EPIT = 0, ETCS = 01, RMII_EN = 1   (the manual: "RMII enable,
+//          overrides EPIT", so the clock source bit says "external")
+//   MII:   EPIT = 0, ETCS = 00, RMII_EN = 0   (all three at their reset value)
+#define EMAC_EPIT_RGMII BIT(2)  // 1: RGMII/GMII (0: MII/RMII)
 #define EMAC_ETCS_MASK 3U
 // EMAC Transmit Clock Source (bits 1:0, manual 3.5.4.2):
 //   00 MII, 01 the PHY drives the TX clock (GMII with an external clock),
 //   10 the MAC generates the TX clock, 11 reserved.
 // RGMII needs value 10: the MAC supplies the 125 MHz TX clock (GTX_CLK) that
 // the PHY forwards with the data; 01 is only correct for a PHY that drives
-// the TX clock itself.
+// the TX clock itself, which is the case mainline selects for RMII (the RMII
+// REF_CLK, 25 MHz, comes from the PHY).
 #define EMAC_ETCS_EXTERNAL_CLK (1U << 0)
 #define EMAC_ETCS_INTERNAL_CLK (2U << 0)
 // TX / RX delay chain field widths (manual 3.5.4.2: bits 12:10 and 9:5),

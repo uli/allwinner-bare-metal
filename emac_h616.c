@@ -4,14 +4,19 @@
 // that is driven through a descriptor ring, plus a "SYS_CFG" syscon register
 // that selects how the MAC is wired to a PHY. This driver supports
 //
-//  - EMAC0 + external PHY behind the RGMII interface (the pins are on Port I,
-//    function select 2, PI0..PI16), and
+//  - EMAC0 + an external PHY behind the RGMII interface (the pads are on
+//    Port I, function select 2, PI0..PI16 - the OrangePi Zero2),
+//  - EMAC1 + an external PHY behind the RMII interface (the pads are on
+//    Port A, function select 2, PA0..PA9 - the X96Q), and
 //  - EMAC1 + the SoC's built-in 100 MBit PHY, which is completely
-//    non-programmable (there is no MDIO access to it).
+//    non-programmable (there is no MDIO access to it) and has no pads.
 //
-// Which of the two is used is decided at run time: the syscon register is
-// programmed for an external PHY, the MDIO bus is scanned, and if no PHY
-// answers, EMAC1 and the internal PHY are used.
+// The instance, its pads and the interface are board data (board.h), so the
+// MDIO scan only ever runs on the bus the board wires up. The fallback to the
+// internal PHY (AWBM_BOARD_EMAC_USE_INTERNAL_PHY, off by default) is the only
+// run-time decision left: the syscon register is programmed for an external
+// PHY, the MDIO bus is scanned, and if no PHY answers, EMAC1 and the internal
+// PHY are used.
 //
 // This driver is written for a polling loop, i.e. interrupts are not used.
 //
@@ -56,10 +61,14 @@
 #define EMAC_BUFSZ 2048
 #define EMAC_MAX_FRAME 2048
 
-// BOARD-SPECIFIC (board.h). The OrangePi Zero2 wires an external Realtek
-// RTL8211FS behind RGMII at MDIO address 1, and its board data asks the MAC
-// for 700 ps of TX delay (7 taps, the field is 3 bits wide) and 3100 ps of
-// RX delay (31 taps, 5 bits).
+// BOARD-SPECIFIC (board.h). The delay chains of the MAC, in 100 ps taps: the
+// OrangePi Zero2's board data asks for 700 ps of TX delay (7 taps, the field
+// is 3 bits wide) and 3100 ps of RX delay (31 taps, 5 bits), which is what
+// its dts's allwinner,tx-delay-ps / rx-delay-ps say. The driver writes these
+// fields for every interface, as mainline's sun8i_dwmac_set_syscon() does -
+// on an RMII link (the X96Q, 700 / 3100 ps in its dts too) they are far
+// below the resolution that matters at 25 MHz, and on an MII link a board
+// leaves them at 0.
 #define EMAC_RGMII_TX_DELAY_TAPS AWBM_BOARD_EMAC_TX_DELAY_TAPS
 #define EMAC_RGMII_RX_DELAY_TAPS AWBM_BOARD_EMAC_RX_DELAY_TAPS
 #if EMAC_RGMII_TX_DELAY_TAPS > EMAC_ETXDC_MAX
@@ -70,6 +79,26 @@
 #endif
 // The MDIO address the PHY is expected on; -1 means "scan the whole bus".
 #define EMAC_PHY_ADDRESS AWBM_BOARD_EMAC_PHY_ADDRESS
+// The dts "phy-mode" of the board, one of AWBM_BOARD_EMAC_PHY_MODE_*. It
+// decides how the SYS_CFG register describes the interface to the MAC, and
+// for RGMII also whether the PHY has to add the clock/data delay itself.
+#define EMAC_PHY_MODE AWBM_BOARD_EMAC_PHY_MODE
+#if (EMAC_PHY_MODE != AWBM_BOARD_EMAC_PHY_MODE_RGMII) &&     \
+    (EMAC_PHY_MODE != AWBM_BOARD_EMAC_PHY_MODE_RGMII_ID) &&  \
+    (EMAC_PHY_MODE != AWBM_BOARD_EMAC_PHY_MODE_RGMII_TXID) &&\
+    (EMAC_PHY_MODE != AWBM_BOARD_EMAC_PHY_MODE_RGMII_RXID) &&\
+    (EMAC_PHY_MODE != AWBM_BOARD_EMAC_PHY_MODE_RMII) &&      \
+    (EMAC_PHY_MODE != AWBM_BOARD_EMAC_PHY_MODE_MII)
+#error "AWBM_BOARD_EMAC_PHY_MODE must be one of the AWBM_BOARD_EMAC_PHY_MODE_* values"
+#endif
+// RGMII in any of its four flavours is the only interface with delay cells
+// at either end, so the PHY-mode-based decision below applies to it only.
+#define EMAC_IS_RGMII                                          \
+  ((EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_RGMII) ||        \
+   (EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_RGMII_ID) ||     \
+   (EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_RGMII_TXID) ||   \
+   (EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_RGMII_RXID))
+
 // BOARD-SPECIFIC (board.h): the RGMII clock delay is added *either* by the
 // MAC (the taps above) *or* by the PHY's internal delay cells, and the
 // board's PHY mode decides which - enabling both puts the link out of
@@ -94,8 +123,12 @@
 #define EMAC_PHY_DELAY_TX 0
 #define EMAC_PHY_DELAY_RX 1
 #else
-#error \
-    "AWBM_BOARD_EMAC_PHY_MODE must be one of the AWBM_BOARD_EMAC_PHY_MODE_* values"
+// "rmii" and "mii" have no RGMII delay cells at either end - a 100 MBit PHY
+// behind an RMII bus has no such vendor registers at all - so both cells
+// stay off. An AWBM_BOARD_EMAC_PHY_MODE that is not one of the listed
+// values is already a hard error in the check above.
+#define EMAC_PHY_DELAY_TX 0
+#define EMAC_PHY_DELAY_RX 0
 #endif
 // BOARD-SPECIFIC (board.h): the syscon clock inverters (bits 4 / 3), the
 // reference clock the PHY is fed with, the XMII_SEL bit and the layout of
@@ -106,9 +139,30 @@
 #define EMAC_REF_IS_24MHZ AWBM_BOARD_EMAC_REF_IS_24MHZ
 #define EMAC_XMII_EXTERNAL AWBM_BOARD_EMAC_XMII_EXTERNAL
 #define EMAC_PHY_DELAY_REGS AWBM_BOARD_EMAC_PHY_DELAY_REGS
-// EMAC instance: 0 = the RGMII/GMII pins on Port I (the Zero2), 1 = the
-// instance wired to the SoC's internal 100 MBit PHY.
+// EMAC instance (board.h): 0 = the pads on Port I (the Zero2's RGMII), 1 =
+// the pads on Port A (the X96Q's RMII, and the H6's AC200 link). The instance
+// also picks the SYS_CFG register that carries its interface settings:
+// mainline's emac0 / emac1 nodes pass "syscon = <&syscon>" and
+// "syscon = <&syscon 1>", and dwmac-sun8i.c adds index * 4 to the base offset
+// 0x30, which is where EMAC1's register is.
 #define EMAC_INSTANCE AWBM_BOARD_EMAC_INSTANCE
+#if EMAC_INSTANCE == 1
+#define EMAC_SYSCON_REG EMAC_EPHY_CLK_REG1
+#define EMAC_SYSCON_OFFSET 0x34
+#else
+#define EMAC_SYSCON_REG EMAC_EPHY_CLK_REG0
+#define EMAC_SYSCON_OFFSET 0x30
+#endif
+// BOARD-SPECIFIC (board.h): the pad group of the MAC's data / MDIO signals
+// and its drive strength, and the reference clock output pin, which is muxed
+// only when the board is supplied from the SoC (EMAC_SUPPLY_25MHZ below).
+#define EMAC_PIN_PORT AWBM_BOARD_EMAC_PIN_PORT
+#define EMAC_PIN_FIRST AWBM_BOARD_EMAC_PIN_FIRST
+#define EMAC_PIN_LAST AWBM_BOARD_EMAC_PIN_LAST
+#define EMAC_PIN_MUX AWBM_BOARD_EMAC_PIN_MUX
+#define EMAC_PIN_DRIVE AWBM_BOARD_EMAC_PIN_DRIVE
+#define EMAC_REF_CLK_PIN_PORT AWBM_BOARD_EMAC_REF_CLK_PIN_PORT
+#define EMAC_REF_CLK_PIN AWBM_BOARD_EMAC_REF_CLK_PIN
 // Fall back to the internal PHY when no PHY answers on MDIO. The H616
 // manual documents a "PHY_SELECT" bit, but the "internal PHY" is a
 // co-packaged part on the H6 and is not present on a plain H616, so the
@@ -151,17 +205,27 @@ static bool link_duplex;
 
 static void emac_init_pins(void)
 {
-  // All EMAC0 signals use Port I function select 2 (manual 9.6.2.9). PI0 is
-  // "RXD3", which carries the receive data clock on this SoC, so it must not
-  // be skipped, as the H3 driver does for its RXD3.
-  for (int i = 0; i <= 15; i++)
-    set_pin_mode(PORTI, i, 2);
+  // BOARD-SPECIFIC (board.h): the pad group of the MAC's interface, as the
+  // dts's pin-control group names it. On the OrangePi Zero2 that is EMAC0's
+  // group on Port I: PI0 is "RXD3", which carries the receive data clock on
+  // this SoC, so it must not be skipped, as the H3 driver does for its RXD3.
+  // On the X96Q it is EMAC1's "rmii_pins" group, PA0..PA9, whose last two
+  // pins are EMDC / EMDIO.
+  for (int pin = EMAC_PIN_FIRST; pin <= EMAC_PIN_LAST; pin++)
+  {
+    set_pin_mode(EMAC_PIN_PORT, pin, EMAC_PIN_MUX);
+#if EMAC_PIN_DRIVE
+    // The dts's drive-strength (the X96Q asks for 40 mA on its RMII pads).
+    // 0 leaves the reset value, which is what the Zero2's board data uses.
+    set_pin_drive(EMAC_PIN_PORT, pin, EMAC_PIN_DRIVE);
+#endif
+  }
 #if EMAC_SUPPLY_25MHZ
-  // BOARD-SPECIFIC (board.h): PI16 is the 25 MHz reference clock output
-  // that feeds the PHY on the OrangePi Zero2. A board whose PHY has its own
-  // crystal leaves the pin alone (AWBM_BOARD_EMAC_SUPPLY_25MHZ = 0); the
-  // internal PHY never needs it either.
-  set_pin_mode(PORTI, 16, 2);
+  // BOARD-SPECIFIC (board.h): the 25 MHz reference clock output that feeds
+  // the PHY on the OrangePi Zero2, EMAC0_EPHY_CLK on PI16. A board whose PHY
+  // has its own crystal (the X96Q) leaves that pin alone, and the internal
+  // PHY never needs it either.
+  set_pin_mode(EMAC_REF_CLK_PIN_PORT, EMAC_REF_CLK_PIN, EMAC_PIN_MUX);
 #endif
 }
 
@@ -195,7 +259,8 @@ static void emac_init_syscon(bool internal, int phy_address)
   }
   else
   {
-    // RGMII to an external PHY (the OrangePi Zero2, board.h):
+    // An external PHY behind the board's "phy-mode" (the OrangePi Zero2's
+    // RGMII on EMAC0, the X96Q's RMII on EMAC1, board.h):
     //  - XMII_SEL (bit 27) selects the internal or the external SMI (MDC /
     //    MDIO on PI14 / PI15) and MII / RGMII pads; board.h decides. A plain
     //    H616 has no internal PHY to switch away from, which makes the bit
@@ -216,8 +281,25 @@ static void emac_init_syscon(bool internal, int phy_address)
     // result is 0x00051fe4 (0x50000 | 7 << 10 | 31 << 5 | EPIT |
     // ETCS_INT_GMII), which the printf below allows to compare.
     clear |= (0x1fU << EMAC_ETXDC_SHIFT) | (0x1fU << EMAC_ERXDC_SHIFT);
-    set |= EMAC_EPIT_RGMII | EMAC_ETCS_INTERNAL_CLK |
-           ((uint32_t)EMAC_RGMII_TX_DELAY_TAPS << EMAC_ETXDC_SHIFT) |
+    // The interface encoding of the board's "phy-mode". mainline's
+    // sun8i_dwmac_set_syscon() (dwmac-sun8i.c) is the only description of
+    // these bits that has ever driven this IP, and it writes
+    //   rmii  -> RMII_EN (bit 13) + ETCS = 01, EPIT cleared
+    //   rgmii -> EPIT (bit 17)   + ETCS = 10, RMII_EN cleared
+    //   mii   -> all three cleared
+    // The H616 variant of its compatible has soc_has_internal_phy = false,
+    // i.e. all three interfaces are legal there.
+#if EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_RMII
+    set |= EMAC_RMII_EN | EMAC_ETCS_EXTERNAL_CLK;
+#elif EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_MII
+    // "mii": mainline leaves all three fields at their reset value 0.
+#elif EMAC_IS_RGMII
+    set |= EMAC_EPIT_RGMII | EMAC_ETCS_INTERNAL_CLK;
+#endif
+    // The delay taps are written for every interface, as mainline does; at
+    // 25 MHz (RMII / MII) they are far below the signal's resolution, and a
+    // board without delay chains sets the taps to 0 (see above).
+    set |= ((uint32_t)EMAC_RGMII_TX_DELAY_TAPS << EMAC_ETXDC_SHIFT) |
            ((uint32_t)EMAC_RGMII_RX_DELAY_TAPS << EMAC_ERXDC_SHIFT);
 #if EMAC_REF_IS_24MHZ
     set |= EMAC_EPHY_CLK_24MHZ;
@@ -227,9 +309,12 @@ static void emac_init_syscon(bool internal, int phy_address)
 #endif
   }
 
-  EMAC_EPHY_CLK_REG0 = (EMAC_EPHY_CLK_REG0 & ~clear) | set;
+  // BOARD-SPECIFIC (board.h): EMAC_INSTANCE picks the register - EMAC0 uses
+  // SYS_CFG + 0x30, EMAC1 + 0x34 (mainline's "syscon = <&syscon 1>").
+  EMAC_SYSCON_REG = (EMAC_SYSCON_REG & ~clear) | set;
   // Debug printout of the syscon register's new value.
-  printf("emac: syscon 0x30 = 0x%08lx\n", (unsigned long)EMAC_EPHY_CLK_REG0);
+  printf("emac: syscon 0x%x = 0x%08lx\n", EMAC_SYSCON_OFFSET,
+         (unsigned long)EMAC_SYSCON_REG);
 }
 
 static void emac_enable_clocks(void)
@@ -665,17 +750,18 @@ void emac_init(void)
   emac_enable_clocks();
 
   // BOARD-SPECIFIC (board.h): which EMAC instance the board's PHY hangs on.
-  // EMAC0 = the RGMII/GMII pads on Port I (the OrangePi Zero2's external
-  // RTL8211FS), EMAC1 = the instance on the SoC's internal PHY, which has
-  // no pins of its own.
+  // EMAC0 = the pads on Port I (the OrangePi Zero2's external RGMII PHY),
+  // EMAC1 = the pads on Port A (the X96Q's external RMII PHY; on the H6 this
+  // instance is the pad-less link to the AC200's internal PHY).
   if (EMAC_INSTANCE == 1)
     emac_base = EMAC1_BASE;
   else
     emac_base = EMAC0_BASE;
   phy_is_internal = false;
 
-  if (EMAC_INSTANCE == 0)
-    emac_init_pins();
+  // The pad group of the instance the board data names: both instances have
+  // pads of their own (Port I / Port A), so this runs for either of them.
+  emac_init_pins();
 
   emac_init_syscon(false, EMAC_PHY_ADDRESS >= 0 ? EMAC_PHY_ADDRESS : 5);
   emac_soft_reset();

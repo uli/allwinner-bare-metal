@@ -44,9 +44,14 @@ struct port_irq_registers {
 // Port indices (Pn_xxx = index * 0x24):
 //   H3:   PA=0 PB=1 PC=2 PD=3 PE=4 PF=5 PG=6 PH=7 PI=8 PJ=9 PK=10 PL=11
 //         (PL is in the R_PIO block at 0x01F02C00)
-//   H616: PC=2 PF=5 PG=6 PH=7 PI=8 (no PA/PB/PD/PE/PJ/PK), PL is in the
-//         R_PIO block at 0x07022000. The pin interrupt registers use the
-//         same indices: PC_EINT_CFG0 = 0x0240 = 0x200 + 2*0x20,
+//   H616: PA=0 PC=2 PF=5 PG=6 PH=7 PI=8 (u-boot's sun50i_h616_pinctrl_desc:
+//         first_bank = SUNXI_GPIO_A, num_banks = 9 => the block has PA..PI,
+//         PA12 is its last pin, see linux-6.1.55's pinctrl-sun50i-h616.c).
+//         PA is an on-die-only bus on the H616 (it is the H6's internal
+//         AC200 connection), but the H313 package bonds PA0..PA9 out as the
+//         EMAC1 RMII pins, so PORTA is reachable. PJ/PK do not exist, PL is
+//         in the R_PIO block at 0x07022000. The pin interrupt registers use
+//         the same indices: PC_EINT_CFG0 = 0x0240 = 0x200 + 2*0x20,
 //         PI_EINT_CFG0 = 0x0300 = 0x200 + 8*0x20.
 #ifdef AWBM_PLATFORM_h3
 #define PORTA             PIO_BASE + 0 * 0x24
@@ -59,6 +64,7 @@ struct port_irq_registers {
 #define PORTG             PIO_BASE + 6 * 0x24
 #define PORTH             PIO_BASE + 7 * 0x24
 #ifdef AWBM_PLATFORM_h616
+#define PORTA             PIO_BASE + 0 * 0x24
 #define PORTI             PIO_BASE + 8 * 0x24
 #endif
 
