@@ -105,6 +105,25 @@ extern "C" {
 #define HSTIMER_BGR_REG		MEM(CCU_BASE + 0x73c)
 #define DMA_BGR_REG		MEM(CCU_BASE + 0x70c)
 
+// MBUS (the main DRAM interconnect) clock control; its registers live in the
+// CCU register file (mainline Linux has a "mbus@3001000" node in
+// arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi that covers 0x03001000 +
+// 0x800, and the clock gates below in drivers/clk/sunxi-ng/
+// ccu-sun50i-h616.c).
+//   MBUS_CFG_REG (manual 3.3.5.50, reset value 0xC000_0000): bit31
+//     CLK_GATING (1 = clock on), bit30 MBUS_RST (1 = de-asserted),
+//     bits25:24 CLK_SRC_SEL (0 = OSC24M, 1 = PLL_PERI0(2X), 2 = PLL_DDR0,
+//     3 = PLL_DDR1), bits2:0 FACTOR_M (M = value + 1); MBUS CLK = source/M.
+//   MBUS_MAT_CLK_GATING_REG (manual 3.3.5.72, reset value 0 = the MBUS
+//     clock of *every* master is masked!): bit10 G2D, bit5 NAND0, bit3 TS0,
+//     bit2 CE, bit1 VE, bit0 DMA (1 = "pass"). A master whose bit is 0
+//     cannot access the DRAM through the MBUS: e.g. a DMA transfer started
+//     with bit0 = 0 is started but never completes. Linux' DMA driver
+//     (drivers/dma/sun6i-dma.c) therefore enables CLK_MBUS_DMA, which is
+//     exactly this gate at 0x804 bit0 ("mbus-dma").
+#define MBUS_CFG_REG			MEM(CCU_BASE + 0x540)
+#define MBUS_MAT_CLK_GATING_REG		MEM(CCU_BASE + 0x804)
+
 // Audio - manual 3.3.5.12 (PLL_AUDIO), 3.3.5.31 (PLL_AUDIO_PAT0),
 // 3.3.5.95..99 (codec / hub clocks and resets). All offsets are from CCU_BASE
 // (0x03001000).

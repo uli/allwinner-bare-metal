@@ -81,6 +81,18 @@ void dma_wait(int channel)
 
 void dma_init(void)
 {
+  // MBUS (DRAM interconnect) clocks. MBUS_MAT_CLK_GATING_REG (CCU + 0x804)
+  // resets to zero, i.e. the MBUS clock of every master is masked, so the
+  // DMA engine can not reach the DRAM until its gate (bit 0) is opened;
+  // mainline Linux' DMA driver does the same (it enables the "mbus" clock,
+  // CLK_MBUS_DMA = 0x804 bit 0, in sun6i_dma_probe()). The MBUS clock
+  // itself (0x540) comes up enabled and out of reset (reset value
+  // 0xC000_0000), but a boot loader may have touched it, so make sure the
+  // gate is on and the reset is de-asserted. Leave the source/M field
+  // (which the boot loader configured for the DRAM) alone.
+  MBUS_CFG_REG |= BIT(31) | BIT(30);
+  MBUS_MAT_CLK_GATING_REG |= BIT(0);
+
   // de-assert reset (bit 16) and pass the AHB1 clock (bit 0)
   DMA_BGR_REG |= BIT(16) | BIT(0);
 
