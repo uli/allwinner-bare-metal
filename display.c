@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdio.h>   // printf (warnings during the display bring-up)
 
+#include "board.h"  // BOARD-SPECIFIC: H616 display pads, HDMI presence, default video mode
 #include "ccu.h"
 #include "display.h"
 #include "interrupts.h"
@@ -154,10 +155,19 @@ struct display_timing default_timing;
 // PLL control register layout (H616 manual 5.1.2.6 "PLL_VIDEO0" and
 // "PLL_DE"): bit 31 EN, bit 29 LOCK_EN, bit 28 LOCK, bit 27 OUT_EN,
 // bits 15:8 N (N+1), bits 4:0 M1 (M1+1); PLL_DE has M0 in 19:16 as well.
-// The value below is the vendor setting for 1188 MHz (video) resp.
-// 624 MHz (DE); the enable sequence is off -> EN -> EN|LOCK_EN -> +OUT_EN.
+// The reference kernel models PLL_VIDEO0 as 24 MHz * (N+1) / (M1+1) with a
+// fixed post divider of 4 (ccu-sun50i-h616.c:134-148, M1 = bit 1) and
+// PLL_DE as 24 MHz * (N+1) / (M1+1) / (P+1) (ccu-sun50i-h616.c:203-214).
+// The values below are the vendor settings:
+//   0x80006202: N = 98, M1 = 1 -> 24 MHz * 99 / 2 = 1188 MHz (VCO, the "4X"
+//               output) and 1188/4 = 297 MHz for the "1X" output.
+//   0x80001800: N = 24, M1 = 0, P = 0 -> 600 MHz. This is the rate the DE33
+//               mixer driver enforces for the mixer module clock
+//               (sun8i_mixer.c: sun50i_h616_mixer0_cfg .mod_rate =
+//               600000000), so de_clk (CCU 0x600) must keep its /1 setting.
+// The enable sequence is off -> EN -> EN|LOCK_EN -> +OUT_EN.
 #define H616_PLL_VIDEO0_1188MHZ 0x80006202
-#define H616_PLL_DE_624MHZ      0x80001800
+#define H616_PLL_DE_600MHZ      0x80001800
 
 // PLL_VIDEO0 (24 MHz * (N + 1) / M1, 4X output) and PLL_DE, then the module
 // gates of the DE and of the display interface top block.
@@ -174,19 +184,42 @@ static void h616_display_clocks_init(void)
   PLL_VIDEO0_CTRL_REG = H616_PLL_VIDEO0_1188MHZ | BIT(29) | BIT(27); // + OUT_EN
 
   PLL_DE_CTRL_REG = 0;
-  PLL_DE_CTRL_REG = H616_PLL_DE_624MHZ;
-  PLL_DE_CTRL_REG = H616_PLL_DE_624MHZ | BIT(29);
+  PLL_DE_CTRL_REG = H616_PLL_DE_600MHZ;
+  PLL_DE_CTRL_REG = H616_PLL_DE_600MHZ | BIT(29);
   for (int i = 0; i < 100 && !(PLL_DE_CTRL_REG & BIT(28)); ++i)
     udelay(100);
-  PLL_DE_CTRL_REG = H616_PLL_DE_624MHZ | BIT(29) | BIT(27);
+  PLL_DE_CTRL_REG = H616_PLL_DE_600MHZ | BIT(29) | BIT(27);
 
-  // DE_SCLK = PLL_DE / 1 (bit 31 GATE, bit 24 parent 0 = PLL_DE, 3:0 M).
+  // de_clk (CCU 0x600): bits 3:0 M (M+1), bit 24 parent select (0 = PLL_DE),
+  // bit 31 GATE. Parent PLL_DE = 600 MHz, divider 1 -> 600 MHz, the rate the
+  // DE33 mixer driver requires. bus_de (CCU 0x60c) bit 0 GATE, bit 16 RST.
   DE_CLK_REG = 0;
   DE_BGR_REG = 0;
   udelay(10);
   DE_CLK_REG = BIT(31);
   DE_BGR_REG = BIT(16) | BIT(0);
   udelay(10);
+}
+
+// TCON TOP (0x06510000) sits between the DE33 mixer and the TCONs; see the
+// comment at the TCON_TOP_* macros in display.h and
+// linux-6.1.55/drivers/gpu/drm/sun4i/sun8i_tcon_top.c. It has to be
+// configured before the TCON is started:
+//   - PORT_SEL selects the TCON that mixer 0 drives; on the H6 family the
+//     TCON indices are 0/1 = TCON_LCD0/1 and 2/3 = TCON_TV0/1, so the
+//     H616's TCON_TV0 (0x06515000) is index 2.
+//   - GATE_SRC bit 20 is the clock gate of the TCON_TV0 path; the reference
+//     kernel registers it as the "tcon-ch1" clock of the tcon_tv node, i.e.
+//     the TCON's channel 1 has no clock until it is set.
+//   - GATE_SRC bits 29:28 select the TCON driving the HDMI input. Both the
+//     reference kernel (whose DT lookup fails on the H616, leaving the reset
+//     value) and the working vendor trace use 0 here, so 0 is kept;
+//     TCON_TOP_HDMI_SRC(1) is the value mainline's set_hdmi_src() would
+//     compute for TCON index 2, if that ever has to be tried.
+static void h616_tcon_top_init(void)
+{
+  TCON_TOP_PORT_SEL = TCON_TOP_PORT_DE0_TV0;
+  TCON_TOP_GATE_SRC = TCON_TOP_TCON_TV0_GATE | TCON_TOP_HDMI_SRC(0);
 }
 
 // Return the FACTOR_M field (bits 3:0) that divides PLL_VIDEO0(1X) by
@@ -249,20 +282,45 @@ static void h616_tcon_tv_init(void)
   LCD0_TCON1_BASIC4  = ((2 * vtotal) << 16) | (vsync + vbp - 1);
   LCD0_TCON1_BASIC5  = ((hsync - 1) << 16) | (vsync - 1);
 
-  // Bits 27:24 of the IO polarity register invert the IO3..IO0 outputs. The
-  // TCON timing generator produces active-low HSYNC/VSYNC pulses, so for a
-  // mode with negative syncs (all standard CEA modes) the corresponding bits
-  // are set to make the signals active high for the HDMI controller, which is
-  // what the vendor driver does (0x03000000 for 1080p60) and what the HDMI
-  // frame composer polarity bits are set for (see h616_hdmi_init()).
-  LCD0_TCON1_IO_POL = ((default_timing.flags & DISPLAY_FLAGS_HSYNC_HIGH) ? 0 : BIT(25))
-                    | ((default_timing.flags & DISPLAY_FLAGS_VSYNC_HIGH) ? 0 : BIT(24));
-  LCD0_TCON1_IO_TRI = 0;          // outputs enabled
+  // Bits 25/24 of the polarity register are HSYNC/VSYNC "positive"
+  // (SUN4I_TCON0_IO_POL_HSYNC_POSITIVE / _VSYNC_POSITIVE in
+  // drivers/gpu/drm/sun4i/sun4i_tcon.h). The reference kernel programs
+  // these channel-0 registers for the H616 TCON_TV as well, because its
+  // R40 TV TCON driver data has .polarity_in_ch0 = true
+  // (sun4i_tcon.c:1517-1521). Both bits are inversion bits, and
+  // sun4i_tcon0_mode_set() sets one of them when the mode asks for an
+  // *active low* sync: "if (!(mode->flags & DRM_MODE_FLAG_PHSYNC))
+  // val |= SUN4I_TCON0_IO_POL_HSYNC_POSITIVE;" (sun4i_tcon.c:488-492);
+  // DISPLAY_FLAGS_HSYNC_LOW is the bare-metal counterpart of
+  // DRM_MODE_FLAG_NHSYNC, see drm_modes.c:607-611.
+  // The vendor trace agrees: 1080p60 is a CEA mode with negative syncs, and
+  // the trace writes 0x03000000, i.e. both bits set. The HDMI frame
+  // composer is then told that the syncs it receives are active high
+  // (h616_hdmi_init() writes 0x78 for this mode), so the TCON polarity and
+  // the composer polarity form one consistent pair - change them together.
+  LCD0_TCON1_IO_POL = ((default_timing.flags & DISPLAY_FLAGS_HSYNC_LOW) ? LCD0_IO_POL_HSYNC_POS : 0)
+                    | ((default_timing.flags & DISPLAY_FLAGS_VSYNC_LOW) ? LCD0_IO_POL_VSYNC_POS : 0);
+  // Output enable for the pads (0 = not tri-stated). mainline leaves the
+  // pad blocks tri-stated (it writes ~0 to 0x8c and 0xf4 in
+  // sun4i_tcon_init_regmap()) because the DE -> TCON -> HDMI data path of
+  // the H616 is internal and there is no LCD panel; the working vendor
+  // trace uses 0 here, which is harmless as well.
+  LCD0_TCON1_IO_TRI = 0;
   udelay(10);
 
-  // Start the TCON TV (documented last step of "start TCON TV"). Bits 1:0 are
-  // reserved; the vendor driver writes 0x3 followed by 0x80000003 here.
-  LCD0_GCTL = BIT(31);
+  // Start the TCON. GCTL (SUN4I_TCON_GCTL_REG) bit 31 = TCON enable,
+  // bit 1 = PAD_SEL and bit 0 = IOMAP; mainline sets PAD_SEL for every
+  // TCON in sun4i_tcon_bind() and IOMAP = TCON1 in
+  // sun4i_tcon1_mode_set() (SUN4I_TCON_GCTL_IOMAP_TCON1), and the vendor
+  // trace writes 0x3 followed by 0x80000003 - i.e. bits 1:0 are set, not
+  // just bit 31.
+  // BOARD-SPECIFIC (board.h): bit 0 says where TCON1's output goes, to the
+  // HDMI pads (1) or to the LCD panel pads (0). The OrangePi Zero2 has an
+  // HDMI-A connector and no panel at all, so AWBM_BOARD_HAS_PANEL is 0 and
+  // the HDMI pads are selected, which is also what mainline does for the
+  // TCON1 -> HDMI path in sun4i_tcon1_mode_set().
+  LCD0_GCTL = LCD0_GCTL_ENABLE | LCD0_GCTL_PAD_SEL |
+              (AWBM_BOARD_HAS_PANEL ? 0 : LCD0_GCTL_IOMAP_TCON1);
 }
 
 // The HDMI 3D TX PHY has no memory mapped registers; it is written through
@@ -372,12 +430,16 @@ static int h616_hdmi_init(void)
   udelay(2000);
 
   // The PHY words written by h616_hdmi_phy_setup() are the settings for a TMDS
-  // character rate of 148.5 MHz (720p at 120 Hz, 1080p at 60 Hz), which is
-  // what the platform default mode uses. Every other rate has its own mpll /
+  // character rate of AWBM_BOARD_DISPLAY_PIXCLK_HZ (the OrangePi Zero2 value
+  // is 148.5 MHz, which covers 720p at 120 Hz and 1080p at 60 Hz), the rate
+  // of the board's default mode. Every other rate has its own mpll /
   // current / symbol / level settings (see the sun50i_hdmi_phy tables in
   // patches.drm); they are not implemented here.
-  if (default_timing.pixelclock.typ != 148500000)
-    printf("warning: HDMI PHY is configured for 148.5 MHz TMDS, this mode needs %lu Hz\n",
+  // BOARD-SPECIFIC (board.h): a board whose fixed mode runs at another TMDS
+  // clock needs new PHY words, adjusting the macro alone is not enough.
+  if (default_timing.pixelclock.typ != AWBM_BOARD_DISPLAY_PIXCLK_HZ)
+    printf("warning: HDMI PHY is configured for %lu Hz TMDS, this mode needs %lu Hz\n",
+           (unsigned long)AWBM_BOARD_DISPLAY_PIXCLK_HZ,
            (unsigned long)default_timing.pixelclock.typ);
 
   // The vendor driver runs the PHY power-down / reset / configure / power-up
@@ -434,76 +496,127 @@ static int h616_hdmi_init(void)
   return 0;
 }
 
-// DE33 mixer 0: top (global) registers, blender, formatter and channel 0
-// with its layer. Called from display_set_mode(), when the frame buffers
-// exist; the frame buffer address itself is programmed by
-// display_swap_buffers().
+// DE33 mixer 0: the "top" (global) registers, the sub-engines, the blender
+// and channel 0 (the "VI" channel) with its single layer. Called from
+// display_set_mode(), when the frame buffers exist; the frame buffer address
+// itself is programmed by display_swap_buffers().
+//
+// The sequence mirrors the reference kernel:
+//   clocks/reset ... drivers/clk/sunxi-ng/ccu-sun8i-de33.c
+//   mixer, blender .. sun8i_mixer_de33_init() (sun8i_mixer.c:434-468)
+//   layer, geometry . sun8i_vi_layer_enable() / _update_coord() /
+//                     _update_format() (sun8i_vi_layer.c)
+// plus the DE33 channel registers of the Allwinner DE3.0/3.3 spec, which
+// mainline does not touch (no PIPELINE_MODE register exists there).
 static void h616_de33_mixer_init(void)
 {
-  // Clocks/resets of mixer 0 in the DE33 clock controller, and route the
-  // TCON-TV0 input to mixer 0.
-  DE_AHB_RESET |= BIT(0);
-  DE_SCLK_GATE |= BIT(0);
-  DE_HCLK_GATE |= BIT(0);
-  DE_DE2TCON_MUX &= ~BIT(0);
+  // 1) Clocks and reset of mixer 0 in the DE33 clock controller
+  // (DE_BASE + 0x8000, "allwinner,sun50i-h616-de33-clk"):
+  //   0x00 bit 0   mixer0 gate        (ccu-sun8i-de33.c:1000 .. mixer0_clk)
+  //   0x04 bit 0   bus gate mixer0    (bus_mixer0_clk, parent "bus-de")
+  //   0x08 bit 0   RST_MIXER0         (1 = de-asserted)
+  //   0x0c bits 3:0 mixer0-div, parent "de"
+  // probe() enables the bus clock, then the module clock, deasserts the
+  // reset and only then writes the two undocumented registers below.
+  // The parent "de" clock (PLL_DE / de_clk, CCU 0x600/0x60c) is set up in
+  // h616_display_clocks_init(); PLL_DE runs at 600 MHz and de_clk divides
+  // by 1, which is exactly the mod_rate the H616 mixer driver enforces
+  // (sun8i_mixer.c, sun50i_h616_mixer0_cfg .mod_rate = 600000000), so
+  // mixer0-div must be /1, i.e. field value 0.
+  DE_SCLK_DIV    = 0;
+  DE_HCLK_GATE  |= BIT(0);
+  DE_AHB_RESET  |= BIT(0);
+  DE_SCLK_GATE  |= BIT(0);
+  DE33_CCU_UNKNOWN0 = 0;      // writel(0, reg + 0x24) in the driver probe
+  DE33_CCU_UNKNOWN1 = 0xa980; // writel(0x0000a980, reg + 0x28)
 
-  // Two undocumented registers the DE33 driver always initializes.
-  DE33_CCU_UNKNOWN0 = 0;
-  DE33_CCU_UNKNOWN1 = 0xa980;
+  // NOTE: DE_DE2TCON_MUX (DE clock offset 0x10) is a DE2/DE3 register; the
+  // DE33 clock controller has no TCON mux (the mixer -> TCON routing lives
+  // in TCON TOP, see h616_tcon_top_init()), so it is not touched here.
 
-  // Erase the mixer register file (blender, channels, vi_scaler, formatter);
-  // it contains uninitialized data after a warm boot. The DE33 clock
-  // controller at DE_BASE + 0x8000 is not covered.
-  for (uint32_t addr = DE_MIXER0; addr < DE_MIXER0 + 0x6000; addr += 4)
+  // 2) Bring the mixer into a defined state. The DE2/DE3 path of the
+  // reference kernel erases the whole mixer register file and disables the
+  // enhancement sub-engines (sun8i_mixer.c:605-619); the DE33 path skips
+  // the erase, so this framework clears the block it programs itself (the
+  // registers are undefined after a warm boot) and disables the sub-engines
+  // like the DE2/DE3 path does.
+  static const uint32_t de33_sub_engine_en[] = {
+    DE33_EN_FCE,  DE33_EN_PEAK, DE33_EN_LCTI, DE33_EN_BLS,  DE33_EN_FCC,
+    DE33_EN_DNS,  DE33_EN_DRC,  DE33_EN_FMT,  DE33_EN_CDC0, DE33_EN_CDC1
+  };
+  for (unsigned i = 0; i < sizeof(de33_sub_engine_en) / sizeof(de33_sub_engine_en[0]); ++i)
+    *(volatile uint32_t *)(de33_sub_engine_en[i]) = 0;
+  for (uint32_t addr = DE33_BLD_BASE; addr < DE33_BLD_BASE + 0x100; addr += 4)
     *(volatile uint32_t *)(addr) = 0;
 
-  // "top": enable the DE pipeline (bit 0 RT_EN) and its clock, size = mode.
+  // 3) The "top" window at DE_BASE + 0x8100 (mixer0 ioresource 1): enable
+  // the mixer (SUN50I_MIXER_GLOBAL_CTL / SUN8I_MIXER_GLOBAL_CTL_RT_EN),
+  // its clock (SUN50I_MIXER_GLOBAL_CLK = 1) and tell it the output size
+  // (SUN50I_MIXER_GLOBAL_SIZE, written by sun8i_mixer_mode_set()).
   DE_MIXER0_GLB_CTL  = BIT(0);
   DE_MIXER0_GLB_CLK  = 1;
   DE_MIXER0_GLB_SIZE = DE_SIZE(DISPLAY_PHYS_RES_X, DISPLAY_PHYS_RES_Y);
 
-  // Blender: channel 0 -> pipeline 0, black background and fill color, and
-  // the "DEF" mode (global alpha 0xff, per-layer alpha) for all layers.
-  DE33_BLD_BKCOLOR   = DE33_BLEND_COLOR_BLACK;
-  DE33_BLD_FC_CTL(0) = 0;
+  // 4) Blender, "disp" window at DE_BASE + 0x280000 + 0x1000
+  // (sun8i_mixer_de33_init()): black background, black fill color for the
+  // bottom pipeline, the "DEF" blend mode (global alpha 0xff, per-layer
+  // alpha) for every pipeline, and all pipeline enables cleared. The H616
+  // mixer has vi_num = 1 and ui_num = 3, i.e. 4 pipelines.
+  DE33_BLD_BKCOLOR     = DE33_BLEND_COLOR_BLACK;
+  DE33_BLD_PIPE_CTL    = DE33_BLD_PIPE_CTL_FC_EN(0);
   DE33_BLD_FC_COLOR(0) = DE33_BLEND_COLOR_BLACK;
-  DE33_BLD_INSIZE(0) = DE_SIZE(DISPLAY_PHYS_RES_X, DISPLAY_PHYS_RES_Y);
-  DE33_BLD_COORD(0)  = 0;
-  for (int layer = 0; layer < 4; ++layer)
-    DE33_BLD_MODE(0, layer) = DE33_BLD_MODE_DEF;
-  DE33_BLD_OUTSIZE = DE_SIZE(DISPLAY_PHYS_RES_X, DISPLAY_PHYS_RES_Y);
-  DE33_BLD_OUTCTL  = 0;
+  for (int pipe = 0; pipe < 4; ++pipe)
+    DE33_BLD_MODE(pipe) = DE33_BLD_MODE_DEF;
+  DE33_BLD_PIPE_CTL &= ~DE33_BLD_PIPE_CTL_EN_MSK;
+  DE33_BLD_PREMUL = 0;   // no premultiplied source
+  DE33_BLD_OUTCTL = 0;   // progressive (SUN8I_MIXER_BLEND_OUTCTL_INTERLACED is bit 1)
 
-  // Formatter: pass RGB through, full range (0..4095 on the DE33).
-  DE33_FMT_CTRL = 0;
-  for (int i = 0; i < 11; ++i)
-    DE33_FMT_COEF(i) = DE33_FMT_LIMIT(0, 4095);
-  DE33_FMT_SIZE = DE_SIZE(dsp.x, dsp.y);
-  DE33_FMT_CTRL = 1;
+  // 5) Layer of channel 0, geometry 1:1 (the framework does not implement
+  // the DE33 vi_scaler, display_set_mode() enforces fb size == mode size).
+  // ATTR: enable, XRGB8888 (SUN8I_MIXER_FBFMT_XRGB8888 = 4) and RGB mode
+  // (SUN8I_MIXER_CHAN_VI_LAYER_ATTR_RGB_MODE, set for RGB formats); the
+  // alpha fields stay at "per pixel", which is opaque for XRGB8888 - the
+  // DE33 takes its global alpha from the FCC unit (see display.h), which is
+  // set to fully opaque as well.
+  DE33_FCC_GLOBAL_ALPHA = DE33_FCC_SET_GLOBAL_ALPHA(0xff);
+  DE33_CSC_CTRL(0)      = 0;   // no color space conversion, the fb is RGB
 
-  // Channel 0 and its layer: 1:1, no scaler, XRGB8888, opaque.
-  DE33_CH_SIZE(0)    = DE_SIZE(dsp.x, dsp.y);
-  DE33_CH_COOR(0)    = 0;
-  DE33_CH_HOSIZE(0)  = DE_SIZE(dsp.x, dsp.x);
-  DE33_CH_VOSIZE(0)  = DE_SIZE(dsp.y, dsp.y);
-
-  DE33_LAYER_ATTR(0)    = DE33_LAYER_ATTR_ALPHA(0xff)
-                        | DE33_LAYER_ATTR_FMT(DE33_LAYER_FMT_XRGB8888)
+  DE33_LAYER_ATTR(0)    = DE33_LAYER_ATTR_FMT(DE33_LAYER_FMT_XRGB8888)
                         | DE33_LAYER_ATTR_RGB;
-  DE33_LAYER_SIZE(0)    = DE_SIZE(dsp.x, dsp.y);
-  DE33_LAYER_COOR(0)    = 0;
-  // The two 16-bit fields of HORSIZE/VOSIZE are "size" and "window size"
-  // (the layer is not cropped, so both are the same).
-  DE33_LAYER_HORSIZE(0) = DE_SIZE(dsp.x, dsp.x);
-  DE33_LAYER_VOSIZE(0)  = DE_SIZE(dsp.y, dsp.y);
-  DE33_LAYER_PITCH0(0)  = dsp.fb_width * 4;
+  DE33_LAYER_SIZE(0)    = DE_SIZE(dsp.x, dsp.y);   // source size
+  DE33_LAYER_OVL_SIZE(0) = DE_SIZE(dsp.x, dsp.y);  // "overlay" size, same
+  DE33_LAYER_COOR(0)    = 0;                       // no source offset
+  DE33_LAYER_PITCH0(0)  = dsp.fb_width * 4;        // bytes per line
   DE33_LAYER_L0ADDR(0)  = (uint32_t)(framebuffer1 + dsp.fb_width * dsp.ovy + dsp.ovx);
 
-  // Select the layer as the channel source (bits 2:0 = 0, no scaler) and
-  // enable the channel; then start blending and commit the registers.
-  DE33_CH_PIPELINE_MODE(0) = DE33_CH_ENABLE;
-  DE33_BLD_PIPE_CTL = DE33_BLD_PIPE_CTL_EN(0) | DE33_BLD_PIPE_CTL_FC_EN(0);
+  // 6) Channel 0 registers (Allwinner DE3.0/3.3 spec; mainline leaves them
+  // at their reset values). PIPELINE_MODE bits 2:0 = 0 selects the plain
+  // "layer -> blender" path (no scaler), HOSIZE/VOSIZE are "output size /
+  // size" pairs and the channel is not scaled, so both fields are equal.
+  DE33_CH_SIZE(0)     = DE_SIZE(dsp.x, dsp.y);
+  DE33_CH_COOR(0)     = 0;
+  DE33_CH_HOSIZE(0)   = DE_SIZE(dsp.x, dsp.x);
+  DE33_CH_VOSIZE(0)   = DE_SIZE(dsp.y, dsp.y);
 
+  // 7) Blender geometry: COORD is the destination position, INSIZE the size
+  // the pipeline delivers (sun8i_vi_layer_update_coord() writes the *dst*
+  // size there) and OUTSIZE the mixer output size.
+  DE33_BLD_COORD(0)  = 0;
+  DE33_BLD_INSIZE(0) = DE_SIZE(DISPLAY_PHYS_RES_X, DISPLAY_PHYS_RES_Y);
+  DE33_BLD_OUTSIZE   = DE_SIZE(DISPLAY_PHYS_RES_X, DISPLAY_PHYS_RES_Y);
+
+  // 8) Enable, in the order of sun8i_vi_layer_enable(): route channel 0 to
+  // pipeline 0, enable the layer, the pipeline and the channel.
+  DE33_BLD_ROUTE = (DE33_BLD_ROUTE & ~DE33_BLD_ROUTE_MSK(0))
+                 | (0 << DE33_BLD_ROUTE_SHIFT(0));
+  DE33_LAYER_ATTR(0) |= DE33_LAYER_ATTR_EN;
+  DE33_CH_PIPELINE_MODE(0) = DE33_CH_ENABLE;
+  DE33_BLD_PIPE_CTL |= DE33_BLD_PIPE_CTL_EN(0);
+
+  // 9) Latch all double-buffered registers of the mixer
+  // (SUN50I_MIXER_GLOBAL_DBUFF at top + 0x10, SUN8I_MIXER_GLOBAL_DBUFF_ENABLE
+  // = BIT(0); sun8i_mixer_commit() always writes BIT(0), see
+  // display_swap_buffers()).
   DE_MIXER0_GLB_DBUFFER = BIT(0);
 }
 
@@ -550,35 +663,44 @@ int display_init(const struct display_phys_mode_t *mode)
     default_timing.flags            = (DISPLAY_FLAGS_HSYNC_LOW | DISPLAY_FLAGS_VSYNC_LOW);
 
 #ifdef AWBM_PLATFORM_h616
-    // The HDMI 3D TX PHY settings in h616_hdmi_init() are the vendor values
-    // for a TMDS character rate of 148.5 MHz, so the default mode of this
-    // platform is 1920x1080p60 (CEA-861: htotal 2200, vtotal 1125). The
-    // values below reproduce the vendor register trace in attic/hdmi_h616.c
-    // bit for bit (TCON-TV: HT 2199 / HBP 191, VT 2250 / VBP 40,
-    // HSPW 43 / VSPW 4).
+    // BOARD-SPECIFIC (board.h section 6): the mode the board comes up in
+    // comes from the board file entirely. The OrangePi Zero2 has an HDMI-A
+    // connector and no panel, and its default mode is CEA-861 1080p60 at a
+    // 148.5 MHz TMDS clock - the rate the HDMI PHY words in
+    // h616_hdmi_init() are the vendor's set for, so a board that changes
+    // the mode has to provide matching PHY words.
+    // The Zero2 numbers reproduce the vendor register trace in
+    // attic/hdmi_h616.c bit for bit (TCON-TV: HT 2199 / HBP 191,
+    // VT 2250 / VBP 40, HSPW 43 / VSPW 4).
     default_timing.hdmi_monitor     = true;
-    default_timing.pixelclock.typ   = 148500000;
-    default_timing.hactive.typ      = 1920;
-    default_timing.hback_porch.typ  = 148;
-    default_timing.hfront_porch.typ = 88;
-    default_timing.hsync_len.typ    = 44;
-    default_timing.vactive.typ      = 1080;
-    default_timing.vback_porch.typ  = 36;
-    default_timing.vfront_porch.typ = 4;
-    default_timing.vsync_len.typ    = 5;
-    default_timing.flags            = (DISPLAY_FLAGS_HSYNC_LOW | DISPLAY_FLAGS_VSYNC_LOW);
+    default_timing.pixelclock.typ   = AWBM_BOARD_DISPLAY_PIXCLK_HZ;
+    default_timing.hactive.typ      = AWBM_BOARD_DISPLAY_HACTIVE;
+    default_timing.hback_porch.typ  = AWBM_BOARD_DISPLAY_HBACK_PORCH;
+    default_timing.hfront_porch.typ = AWBM_BOARD_DISPLAY_HFRONT_PORCH;
+    default_timing.hsync_len.typ    = AWBM_BOARD_DISPLAY_HSYNC;
+    default_timing.vactive.typ      = AWBM_BOARD_DISPLAY_VACTIVE;
+    default_timing.vback_porch.typ  = AWBM_BOARD_DISPLAY_VBACK_PORCH;
+    default_timing.vfront_porch.typ = AWBM_BOARD_DISPLAY_VFRONT_PORCH;
+    default_timing.vsync_len.typ    = AWBM_BOARD_DISPLAY_VSYNC;
+    default_timing.flags            = AWBM_BOARD_DISPLAY_SYNCS_ACTIVE_LOW
+                                        ? (DISPLAY_FLAGS_HSYNC_LOW | DISPLAY_FLAGS_VSYNC_LOW)
+                                        : (DISPLAY_FLAGS_HSYNC_HIGH | DISPLAY_FLAGS_VSYNC_HIGH);
 #endif
   };
 
 #ifdef AWBM_PLATFORM_h3
   if (h3_de2_init(&default_timing, (uint32_t)AWBM_BASE_ADDR) == 0) {
 #elif defined(AWBM_PLATFORM_h616)
-  // DE33 -> TCON-TV0 -> HDMI TX. The clocks and the HDMI/TCON blocks are
-  // set up from the (known) physical mode here; the DE33 mixer needs the
-  // frame buffers, so it is initialized in display_set_mode(), which the
-  // application calls right after this.
+  // DE33 -> TCON TOP -> TCON-TV0 -> HDMI TX. The clocks and the HDMI/TCON
+  // blocks are set up from the (known) physical mode here; the DE33 mixer
+  // needs the frame buffers, so it is initialized in display_set_mode(),
+  // which the application calls right after this.
   h616_display_clocks_init();
   h616_hdmi_init();
+  // TCON TOP must route mixer 0 to the TCON_TV0 and open its clock gate
+  // before the TCON is started (sun8i_tcon_top.c: the TCON_TV0 gate is the
+  // "tcon-ch1" clock of the tcon_tv node in sun50i-h616.dtsi:1053).
+  h616_tcon_top_init();
   h616_tcon_tv_init();
   if (1) {
 #else
@@ -586,7 +708,10 @@ int display_init(const struct display_phys_mode_t *mode)
 #endif
     display_is_digital = 1;
     LCD0_GINT1         = 1;
-    LCD0_GINT0         = BIT(30);
+    // VBLANK interrupt of channel 1 (the channel the H616 TCON_TV uses):
+    // SUN4I_TCON_GINT0_VBLANK_ENABLE(1) = BIT(31-1) = BIT(30), the flag is
+    // bit 14 (VBLANK_INT(1)); see display.h.
+    LCD0_GINT0         = LCD0_GINT0_VB_INT_EN;
     irq_enable(LCD0_IRQ);
     return 0;
   } else {
@@ -664,17 +789,15 @@ void display_swap_buffers()
   }
 
   if (display_is_digital) {
-#ifdef AWBM_PLATFORM_h616
-    // The DE33 latches the (double-buffered) layer address registers when the
-    // DBuffer select bit *changes*, so it has to be toggled; writing the same
-    // value again is a no-op and the new address would never be taken over.
-    static int dbuffer;
-
-    dbuffer ^= 1;
-    DE_MIXER0_GLB_DBUFFER = dbuffer;
-#else
-    DE_MIXER0_GLB_DBUFFER = 1;
-#endif
+    // Commit the mixer: the "double buffer" register is a *trigger*, not a
+    // buffer select. The reference kernel writes
+    // SUN{8,5}0I_MIXER_GLOBAL_DBUFF_ENABLE = BIT(0) on every commit
+    // (sun8i_mixer.c:250-262, SUN8I_MIXER_GLOBAL_DBUFF_ENABLE); the
+    // hardware latches all shadowed layer/blender registers during the next
+    // refresh and clears the bit itself, so writing BIT(0) again is a real
+    // 0 -> 1 transition and no toggle is needed. The DE33 keeps this
+    // register at top + 0x10, the DE2 at mixer + 0x8 (display.h).
+    DE_MIXER0_GLB_DBUFFER = BIT(0);
   }
   else
     tve_update_buffer();  // XXX: refactor
