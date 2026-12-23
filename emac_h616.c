@@ -8,13 +8,16 @@
 //    Port I, function select 2, PI0..PI16 - the OrangePi Zero2),
 //  - EMAC1 + an external PHY behind the RMII interface (the pads are on
 //    Port A, function select 2, PA0..PA9 - the X96Q), and
-//  - EMAC1 + the SoC's built-in 100 MBit PHY, which is completely
-//    non-programmable (there is no MDIO access to it) and has no pads.
+//  - EMAC1 + the SoC's built-in 100 MBit EPHY (the AC300 of the H616/H618
+//    package, manual 6.1: "EMAC1 ... embedded with 100M EPHY"): a clause 22
+//    PHY at MDIO address 0 whose configuration registers live at 16 + that
+//    address, powered down until a power-up sequence has run over MDIO.
 //
 // The instance, its pads and the interface are board data (board.h), so the
 // MDIO scan only ever runs on the bus the board wires up.
-// AWBM_BOARD_EMAC_USE_INTERNAL_PHY makes the driver fall back to EMAC1 and
-// the internal PHY when no PHY answers on MDIO.
+// AWBM_BOARD_EMAC_USE_INTERNAL_PHY makes the driver take the internal-PHY
+// path instead of scanning for a stranger: no scan, the internal syscon
+// config, and the EPHY's power-up sequence.
 //
 // This driver is written for a polling loop: interrupts are not used.
 //
@@ -154,10 +157,11 @@
 #define EMAC_PIN_DRIVE AWBM_BOARD_EMAC_PIN_DRIVE
 #define EMAC_REF_CLK_PIN_PORT AWBM_BOARD_EMAC_REF_CLK_PIN_PORT
 #define EMAC_REF_CLK_PIN AWBM_BOARD_EMAC_REF_CLK_PIN
-// Fall back to the internal PHY when no PHY answers on MDIO. The H616
-// manual documents a "PHY_SELECT" bit, but the "internal PHY" is a
-// co-packaged part on the H6 and is not present on a plain H616, so the
-// fallback is off by default.
+// 1 = the board's PHY is the SoC's built-in EPHY: skip the MDIO scan and run
+// the internal-PHY path (syscon config + the EPHY's power-up sequence). The
+// H6's "internal PHY" is the co-packaged AC200 chip instead; the H616/H618
+// embed the AC300 EPHY in the die (manual 6.1), so the knob is off by
+// default and only the boards whose PHY is the built-in one set it.
 #define EMAC_FALL_BACK_TO_INTERNAL_PHY AWBM_BOARD_EMAC_USE_INTERNAL_PHY
 
 // No MDIO for the internal PHY.
@@ -244,23 +248,37 @@ static void emac_init_syscon(bool internal, int phy_address)
 
   if (internal)
   {
-    // The built-in PHY needs no RGMII delay taps, no SMI connection and no
-    // 25 MHz output. The PHY address field (bits 24:20) is programmed with
-    // the internal PHY's MDIO address, and the crystal selection is forced
-    // to 24 MHz.
-    set = EMAC_PHY_SELECT | EMAC_EPHY_CLK_24MHZ |
-          ((uint32_t)phy_address << EMAC_PHY_ADDR_CFG_SHIFT);
+    // The SoC's built-in EPHY (the AC300 on the H616/H618's EMAC1).
+    // mainline's soc_has_internal_phy path in dwmac-sun8i.c with the Armbian
+    // emac_variant_h616_internal change: PHY_SELECT (bit 15) and SHUTDOWN
+    // (bit 16) stay 0 - the Armbian patch drops H3_EPHY_SELECT for this
+    // variant - LED_POL stays 0, CLK_SEL (bit 18) forces the 24 MHz
+    // reference, and the PHY address field (bits 24:20) gets mainline's
+    // hardcoded 1, not the PHY's MDIO address. The interface bits and the
+    // delay taps follow the board's phy-mode like the external path.
+    clear |= (0x1fU << EMAC_ETXDC_SHIFT) | (0x1fU << EMAC_ERXDC_SHIFT) |
+             EMAC_EPHY_SHUTDOWN | EMAC_LED_POL;
+#if EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_RMII
+    set |= EMAC_RMII_EN | EMAC_ETCS_EXTERNAL_CLK;
+#elif EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_MII
+    // "mii": all three interface fields at their reset value 0.
+#elif EMAC_IS_RGMII
+    set |= EMAC_EPIT_RGMII | EMAC_ETCS_INTERNAL_CLK;
+#endif
+    set |= ((uint32_t)EMAC_RGMII_TX_DELAY_TAPS << EMAC_ETXDC_SHIFT) |
+           ((uint32_t)EMAC_RGMII_RX_DELAY_TAPS << EMAC_ERXDC_SHIFT);
+    set |= EMAC_EPHY_CLK_24MHZ |
+           ((uint32_t)phy_address << EMAC_PHY_ADDR_CFG_SHIFT);
   }
   else
   {
     // An external PHY behind the board's "phy-mode" (the OrangePi Zero2's
     // RGMII on EMAC0, the X96Q's RMII on EMAC1, board.h):
     //  - XMII_SEL (bit 27) selects the internal or the external SMI (MDC /
-    //    MDIO on PI14 / PI15) and MII / RGMII pads; board.h decides. A plain
-    //    H616 has no internal PHY to switch away from, which makes the bit
-    //    a no-op there. The manual's wording ("1: External SMI and MII") is
-    //    why the knob exists at all and why trying 1 is the first thing to
-    //    do on a board that shows no MDIO activity.
+    //    MDIO on PI14 / PI15) and MII / RGMII pads; board.h decides. The
+    //    manual's wording ("1: External SMI and MII") is why the knob exists
+    //    at all and why trying 1 is the first thing to do on a board that
+    //    shows no MDIO activity.
     //  - ETCS = 10 "internal transmit clock source for GMII and RGMII":
     //    with RGMII the MAC is the source of the 125 MHz TX clock
     //    (GTX_CLK), which the PHY forwards together with the data. Value
@@ -272,7 +290,7 @@ static void emac_init_syscon(bool internal, int phy_address)
     //    Zero2 is fed from the 24 MHz oscillator (emac_enable_clocks()).
     // The PHY address field (bits 24:20) belongs to the *internal* PHY, so
     // it stays 0 for an external one. With the Zero2's board.h values the
-    // result is 0x00051fe4 (0x50000 | 7 << 10 | 31 << 5 | EPIT |
+    // result is 0x00051fe6 (0x50000 | 7 << 10 | 31 << 5 | EPIT |
     // ETCS_INT_GMII), which the printf below allows to compare.
     clear |= (0x1fU << EMAC_ETXDC_SHIFT) | (0x1fU << EMAC_ERXDC_SHIFT);
     // The interface encoding of the board's "phy-mode". mainline's
@@ -382,6 +400,70 @@ static int mdio_write(int addr, int reg, uint16_t value)
   return 0;
 }
 
+#if EMAC_FALL_BACK_TO_INTERNAL_PHY
+// The SID eFuse word at byte offset `off`, read the way Linux's sunxi_sid
+// driver reads this SoC: PRCTL at +0x40 takes the word offset and starts the
+// read (lock 0xAC, op 0x2), RDKEY at +0x60 delivers it. -1 on timeout.
+static int sid_efuse_read(uint32_t off)
+{
+  MEM(SID_BASE + 0x40) = (off & 0x1ff) << 16 | (0xac << 8) | BIT(1);
+
+  for (int retry = 0; retry < 1000; retry++)
+  {
+    udelay(100);
+    if (!(MEM(SID_BASE + 0x40) & BIT(1)))
+    {
+      int val = (int)MEM(SID_BASE + 0x60);
+      MEM(SID_BASE + 0x40) = 0;
+      return val;
+    }
+  }
+  return -1;
+}
+
+// The AC300 EPHY starts powered down (its config register 06 carries
+// SHUTDOWN); this is the power-up sequence of the Armbian ac300-phy driver,
+// written to the PHY's configuration registers at MDIO address 16 + the
+// PHY's address. The dts's optional 2 MHz PWM clock (PWM5 on PA12, the
+// PHY's CLKIN) is not generated - the Linux driver treats it as optional,
+// and the PHY's own reference is the 24 MHz the syscon selects.
+static void ac300_enable(void)
+{
+  const int cfg = 16 + EMAC_PHY_ADDRESS;
+  uint32_t caldata = 0;
+  uint16_t val;
+
+  // The bandgap calibration word: the SID eFuse word at byte offset 0x2c,
+  // low 16 bits. A read that fails leaves caldata 0, which makes the
+  // sequence fall back to the AC300's default calibration - the same
+  // fallback the Linux driver takes when its nvmem read fails.
+  int w = sid_efuse_read(0x2c);
+  if (w != -1)
+    caldata = (uint32_t)w & 0xffff;
+
+  val = 0x1f00 | (2 << 6) | BIT(1) | BIT(0);  // reset release, 24 MHz ref
+  mdio_write(cfg, 0x00, val);
+  udelay(10 * 1000);
+  val |= BIT(4) | BIT(2) | BIT(5);  // EPHY / CLKIN / eFuse register gating
+  mdio_write(cfg, 0x00, val);
+  udelay(10 * 1000);
+  val = caldata ? (uint16_t)(caldata & 0x1f3f) : 0x1084;
+  val |= BIT(7);  // bandgap enable
+  mdio_write(cfg, 0x01, val);
+  udelay(10 * 1000);
+  val = 0xa800 | BIT(4) | BIT(0) | BIT(3);  // CLKIN pad, MII and LED IO
+  mdio_write(cfg, 0x05, val);
+  udelay(10 * 1000);
+  val = BIT(1);  // LED polarity, low active
+#if EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_RMII
+  val |= BIT(11);  // the PHY's own RMII select
+#endif
+  val |= (uint16_t)((0x0f & (0x03 + caldata)) << 12);
+  mdio_write(cfg, 0x06, val);  // SHUTDOWN (bit 0) stays 0: powered up
+  udelay(100 * 1000);
+}
+#endif
+
 // Program the PHY's internal RGMII clock delay cells. The addressing is the
 // same for every Realtek Gigabit PHY: write RTL821x_PAGE_SELECT (register
 // 0x1f) to select a page, access the extended register of that page directly,
@@ -464,6 +546,7 @@ static bool phy_probe_address(int addr)
   return true;
 }
 
+#if !EMAC_FALL_BACK_TO_INTERNAL_PHY
 // Find the PHY. An unpopulated address makes mdio_read() run into its 50 ms
 // timeout, so a full scan costs about 3 s: the board's known address
 // (BOARD-SPECIFIC, board.h) is probed first, the scan runs only if that fails.
@@ -482,14 +565,16 @@ static void phy_probe(void)
   }
   printf("emac: no PHY on the MDIO bus\n");
 }
+#endif
 
 // Evaluate the link state and program the MAC's speed and duplex.
 static void emac_update_link(void)
 {
-  if (phy_is_internal)
+  if (phy_is_internal && phy_addr == PHY_NO_MDIO)
   {
-    // The internal PHY is fixed at 100 MBit full duplex and only reports
-    // the link state through the EMAC's RGMII status register.
+    // The built-in EPHY did not answer MDIO: fall back to the EMAC's RGMII
+    // status register for the link state alone. An EPHY that did answer is
+    // a clause 22 PHY and takes the path below like any other.
     link_up = (EMAC_REG(0xd0) & EMAC_RGMII_LINK) != 0;
     link_speed = 100;
     link_duplex = true;
@@ -748,8 +833,8 @@ void emac_init(void)
 
   // BOARD-SPECIFIC (board.h): which EMAC instance the board's PHY hangs on.
   // EMAC0 = the pads on Port I (the OrangePi Zero2's external RGMII PHY),
-  // EMAC1 = the pads on Port A (the X96Q's external RMII PHY; on the H6 this
-  // instance is the pad-less link to the AC200's internal PHY).
+  // EMAC1 = the pads on Port A (the X96Q's external RMII PHY), and on the
+  // H616/H618 also the pad-less link to the built-in AC300 EPHY.
   if (EMAC_INSTANCE == 1)
     emac_base = EMAC1_BASE;
   else
@@ -760,6 +845,17 @@ void emac_init(void)
   // pads of their own (Port I / Port A), so this runs for either of them.
   emac_init_pins();
 
+#if EMAC_FALL_BACK_TO_INTERNAL_PHY
+  // The board's PHY is the SoC's built-in EPHY: there is no stranger on the
+  // MDIO bus to scan for. Configure the internal interface, reset the MAC,
+  // then power the EPHY up over MDIO before addressing it as a PHY.
+  phy_is_internal = true;
+  emac_init_syscon(true, 1);
+  emac_soft_reset();
+  EMAC_REG(0x04) = (8 << EMAC_BURST_LEN_SHIFT);
+  ac300_enable();
+  phy_probe_address(EMAC_PHY_ADDRESS);
+#else
   emac_init_syscon(false, EMAC_PHY_ADDRESS >= 0 ? EMAC_PHY_ADDRESS : 5);
   emac_soft_reset();
 
@@ -767,17 +863,6 @@ void emac_init(void)
   EMAC_REG(0x04) = (8 << EMAC_BURST_LEN_SHIFT);
 
   phy_probe();
-#if EMAC_FALL_BACK_TO_INTERNAL_PHY
-  if (phy_addr == PHY_NO_MDIO)
-  {
-    // No external PHY: the built-in 100 MBit PHY hangs off EMAC1.
-    phy_is_internal = true;
-    emac_base = EMAC1_BASE;
-    // The internal PHY sits at MDIO address 1.
-    emac_init_syscon(true, 1);
-    emac_soft_reset();
-  }
-#else
   if (phy_addr == PHY_NO_MDIO)
     printf("emac: no PHY on MDIO - check AWBM_BOARD_EMAC_PHY_ADDRESS and the "
            "board wiring (AWBM_BOARD_EMAC_USE_INTERNAL_PHY enables the "

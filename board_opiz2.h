@@ -225,11 +225,11 @@
 #define AWBM_BOARD_EMAC_REF_CLK_PIN_PORT PORTI
 #define AWBM_BOARD_EMAC_REF_CLK_PIN 16
 #define AWBM_BOARD_EMAC_REF_IS_24MHZ 1
-// 1 = the board's PHY is the SoC's "internal" 100 MBit PHY: syscon bit 15
-// PHY_SELECT routes EMAC1 to it, it has no MDIO access of its own, and on the
-// H6 it is the co-packaged AC200 chip (a plain H616 has nothing behind that
-// bit). Setting it enables the driver's run-time fallback - if no PHY answers
-// on MDIO, EMAC1 and that PHY are used.
+// 1 = the board's PHY is the SoC's built-in EPHY: the driver skips the MDIO
+// scan, configures the internal interface and runs the EPHY's power-up
+// sequence (the AC300 of the H616/H618, a clause 22 PHY at MDIO address 0;
+// the H6's "internal PHY" is the co-packaged AC200 chip instead). The
+// Zero2's PHY is an external Realtek on EMAC0's pads, so this stays 0.
 #define AWBM_BOARD_EMAC_USE_INTERNAL_PHY 0
 // Bit 27 "XMII_SEL" of the instance's SYS_CFG register: 0 = the SoC's internal
 // SMI and MII pads, 1 = the external ones (MDC / MDIO on PI14 / PI15 plus the

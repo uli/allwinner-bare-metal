@@ -9,9 +9,10 @@
 //                         PHY, e.g. the OrangePi Zero2's Realtek RTL8211FS.
 //   EMAC1 at 0x05030000 - the pads on Port A (PA0..PA9, function select 2,
 //                         the dts group "rmii_pins"): the RMII bus of the
-//                         H313 packages, e.g. the X96Q's 100 MBit PHY, and on
-//                         the H6 the internal connection to the AC200 chip
-//                         that holds its "built-in 100 MBit PHY".
+//                         H313 packages, e.g. the X96Q's 100 MBit PHY. On
+//                         the H616/H618 it is also the pad-less link to the
+//                         built-in AC300 EPHY (manual 6.1); on the H6 the
+//                         "internal PHY" is the co-packaged AC200 chip.
 // Which instance a board uses is a board decision (AWBM_BOARD_EMAC_INSTANCE),
 // so every MAC register access goes through emac_base and every SYS_CFG
 // access through the instance's syscon register (both emac_h616.c).
