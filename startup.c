@@ -40,22 +40,21 @@ void _reset(void);
 void init_sp_irq(uint32_t addr);
 void main(int argc, char **argv);
 
+#ifdef AWBM_PLATFORM_h3
 void h3_timer_init(void);
 void h3_hs_timer_init(void);
+#endif
+#ifdef AWBM_PLATFORM_h616
 void h616_hs_timer_init(void);
+#endif
 
 // Boot progress trace on the console UART, on both SoCs.
 //
 // A step announces itself *before* it runs, so when a step hangs the last
-// console line names the step that did not finish.  boot.S prints its own
-// markers ahead of this, under the same knob AWBM_BOARD_EARLY_DEBUG.
-//
-// H616: no uart_init() is needed - the loader (U-Boot, or the SD-card SPL,
-// which muxes the same pins at the same 24 MHz source) set the console UART
-// up.  H3: uart_print() blocks in uart.c's uart_tx_ready() on UART_USR
-// (+0x7C), which only answers once uart_init(0) has opened the uart0 clock
-// gate and muxed PA4/PA5 (the H3 boot stages use uart1), so the H3 trace
-// starts there.
+// console line names the step that did not finish.  The console is live when
+// startup() is entered on both SoCs - the boot loader leaves it configured -
+// so the trace starts here; boot.S prints its own markers ahead of this, under
+// the same knob AWBM_BOARD_EARLY_DEBUG.
 static void boot_progress(const char *stage)
 {
   uart_print("[init] ");
@@ -84,52 +83,27 @@ static void boot_progress_rc(const char *label, int rc)
 
 void startup()
 {
-#ifdef AWBM_PLATFORM_h616
-  // SP is the SVC stack in SRAM A1 that boot.S loaded, so a C call is safe.
   boot_progress("startup() on " AWBM_BOARD_NAME);
+#ifdef AWBM_PLATFORM_h616
   // The two H616 die revisions put the secondary-core release registers in
   // different blocks (smp_h616.c), so this is the first number to read when a
   // secondary core never starts.
   boot_progress_hex("VER_REG die revision (SYS_CFG 0x03000024)",
                     h616_die_revision());
 #endif
-  // The IRQ stack the data abort handler of install_ivt() runs on: H616 SRAM
-  // A1 (0x00020000-0x00027fff), just below the SVC stack (0x27f00); H3 the low
-  // SRAM at 0x2000.
-#ifdef AWBM_PLATFORM_h616
-  init_sp_irq(0x25000);
-#else
-  init_sp_irq(0x2000);
-#endif
 
-  // detect memory size
-  //
-  // The result is the heap end; printing it on H3 has to wait for
-  // uart_init(0), hence the variable.
+  // The IRQ stack the data abort handler of install_ivt() runs on.
+  init_sp_irq(AWBM_IRQ_STACK_ADDR);
+
   void *dram_end = mmu_detect_dram_end();
-#ifdef AWBM_PLATFORM_h616
   boot_progress_hex("DRAM top", (uint32_t)dram_end);
-#endif
   libc_set_heap((void *)AWBM_BASE_ADDR + 0x02000000, dram_end);
 
-#ifdef AWBM_PLATFORM_h616
   boot_progress("install_ivt()");  // exception vectors + data abort handler
-#endif
   install_ivt();
 
-#ifdef AWBM_PLATFORM_h616
-  // Up to here the console relied on the loader's UART set-up; from here the
-  // divisor, FIFO and pin mux are the framework's (they match the loader's).
   boot_progress("uart_init(0)");
-#endif
   uart_init(0);
-#ifdef AWBM_PLATFORM_h3
-  // The first H3 trace lines are possible only now (see boot_progress()), so
-  // the banner and the DRAM result above are printed here.
-  boot_progress("startup() on " AWBM_BOARD_NAME);
-  boot_progress("uart_init(0)");
-  boot_progress_hex("DRAM top", (uint32_t)dram_end);
-#endif
 
 #ifdef AWBM_PLATFORM_h616
   // The framework never arms the watchdog (only sys_reset() writes
@@ -157,38 +131,34 @@ void startup()
 
   uart_print("Booting!\r\n");
 
+  // Board LEDs and buttons.  The H3 board signals are hard-wired (OrangePi PC
+  // / NanoPi family); the H616 reads the board file's LED knobs (led.h).
 #ifdef AWBM_PLATFORM_h3
-  // BOARD-SPECIFIC (H3): these board signals are hard-wired (OrangePi PC /
-  // NanoPi family); board_h3.h carries only the knobs shared code reads.
-  // Illuminate the power LED
-  set_pin_mode(PORTL, 10, 1);  // PORT L10 output
-  set_pin_data(PORTL, 10, 1);  // PORT L10 high
+  set_pin_mode(PORTL, 10, 1);  // power LED on PL10
+  set_pin_data(PORTL, 10, 1);
 
-  // BOARD-SPECIFIC (H3): reset button on PL3, edge-triggered interrupt
-  // (R_PL_EINT, GIC 77)
+  // reset button on PL3, edge-triggered (R_PL_EINT, GIC 77 -> sys_reset())
   set_pin_mode(PORTL, 3, GPIO_MODE_EINT);
   gpio_irq_set_trigger(PORTL, 3, GPIO_EINT_NEGEDGE);
   gpio_irq_enable(PORTL, 3, 1);
-  irq_enable(77);  // PORT L interrupt (R_PL_EINT)
-
-  boot_progress("dma_init()");
-  dma_init();
-  boot_progress("h3_timer_init(), h3_hs_timer_init()");
-  h3_timer_init();
-  h3_hs_timer_init();
-
-#endif	// AWBM_PLATFORM_h3
-
+  irq_enable(77);
+#endif
 #ifdef AWBM_PLATFORM_h616
-  // BOARD-SPECIFIC (board.h AWBM_BOARD_LED_STATUS_*): led_status_setup()
-  // writes the "off" level before it drives the pin, so an active-low LED sees
-  // no lit->dark glitch.  The MMC activity LED (led_mmc()) is the app's.
+  // led_status_setup() writes the "off" level before it drives the pin, so an
+  // active-low LED sees no lit->dark glitch.  The MMC activity LED (led_mmc())
+  // is the app's.
   led_status_setup();
   led_status(1);
   boot_progress("LED on (status LED lit)");
+#endif
 
   boot_progress("dma_init()");
   dma_init();
+
+#ifdef AWBM_PLATFORM_h3
+  boot_progress("h3_timer_init(), h3_hs_timer_init()");
+  h3_timer_init();
+  h3_hs_timer_init();
 #endif
 
   boot_progress("__libc_init_array() (C++ ctors)");
@@ -253,18 +223,14 @@ void startup()
 
   uart_print("Ready!\r\n");
 
-  // BOARD-SPECIFIC: the SD socket's card-detect pin.
+  // The SD socket's card-detect pin.  H616 PF pins come up with mux 7 "IO
+  // Disable", so the line is unreadable until it is made a pull-up input.
 #ifdef AWBM_PLATFORM_h616
-  // (board.h AWBM_BOARD_SDMMC_CD_PORT / _PIN, PF6): PF pins come up with mux 7
-  // "IO Disable", so the line is unreadable until it is made a pull-up input.
   sd_cd_pin_init();
 #else
-  // H3: PORTF pin 6, input.
-  set_pin_mode(PORTF, 6, 0);  // SD CD pin
+  set_pin_mode(PORTF, 6, 0);  // SD CD pin, input
 #endif
   boot_progress("sd card detect pin ready");
-
-//  __libc_init_array();
 
   boot_progress("-> main()");
   main(0, NULL);
