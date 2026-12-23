@@ -31,23 +31,25 @@
 
 #include "board.h"  // AWBM_BOARD_EARLY_DEBUG, AWBM_BOARD_UART_BASE_ADDR
 
-#if defined(AWBM_PLATFORM_h616) && AWBM_BOARD_EARLY_DEBUG
-	// h616_msg <label> - print one message; clobbers r0 and r14.
-	.macro	h616_msg text
+#if AWBM_BOARD_EARLY_DEBUG
+	// early_msg <label> - print one message on the console UART. Clobbers
+	// r0-r4, r12 and r14 (see the printers below), so a caller that has a
+	// live value keeps it in r5, which nothing here touches.
+	.macro	early_msg text
 	ldr	r0, =\text
-	bl	h616_early_puts
+	bl	early_puts
 	.endm
 #else
-	// H3 (behaviour must stay identical) and the silent configuration:
-	// the marker disappears completely.
-	.macro	h616_msg text
+	// the silent configuration (AWBM_BOARD_EARLY_DEBUG = 0): the marker
+	// disappears completely, registers stay untouched.
+	.macro	early_msg text
 	.endm
 #endif
 
 
 .global _reset
 _reset:
-	h616_msg .Lmsg_reset_entry
+	early_msg .Lmsg_reset_entry
 cpsid if
 
 // Switch to System Mode (same as User, but with privileged access)
@@ -127,7 +129,7 @@ MCR p15, 0, r0, c7, c5, 0       // invalidate I-cache
 MCR p15, 0, r0, c8, c7, 0       // invalidate all TLB entries
 DSB
 ISB
-	h616_msg .Lmsg_cp15_done
+	early_msg .Lmsg_cp15_done
 #endif
 
 MRC p15, 0, r0, c0, c0, 5
@@ -167,7 +169,7 @@ ldr r0, =_exc_fiq_sp
 cps #0x11
 mov sp, r0
 cps #0x1f
-	h616_msg .Lmsg_stacks_done
+	early_msg .Lmsg_stacks_done
 #endif
 
 bl init_bss
@@ -176,22 +178,28 @@ movt r0, #0xc0de
 ldr r1, 1f
 str r0, [r1]
 
-h616_msg .Lmsg_bss_done
+early_msg .Lmsg_bss_done
 b startup
 
 1: .word __stack_chk_guard
 
-#ifdef AWBM_PLATFORM_h616
 #if AWBM_BOARD_EARLY_DEBUG
 // ---------------------------------------------------------------------------
-// Early console of the H616 boot path (AWBM_BOARD_EARLY_DEBUG in board.h).
+// Early console of the boot path (AWBM_BOARD_EARLY_DEBUG in board.h), used by
+// the markers of _reset, start_secondary and the EL3 trampoline below - on
+// both SoCs.
 //
-// U-Boot configured the console UART and its pins (board.h AWBM_BOARD_UART_*:
-// uart0 = PH0/PH1 mux 2, 115200 8N1, divisor 13 from the 24 MHz oscillator),
-// so emitting a byte is a poll of LSR[5] (THRE) at UART_BASE+0x14 and a write
-// to THR at +0x0000 - the same registers uart.c uses (manual 9.2.6.2 says
-// "Data should only be written to the THR when the THR Empty (THRE) bit
-// (LSR[5]) is set"; 9.2.6.10 is LSR).
+// The console UART (board.h AWBM_BOARD_UART_INDEX / _BASE_ADDR: uart0,
+// 0x05000000 on H616, 0x01C28000 on H3) is expected to be set up by the stage
+// that loaded this image: its pins muxed (H616 reference board PH0/PH1 mux 2,
+// H3 uart.c PA4/PA5 mux 2), 115200 8N1, divisor 13 from the 24 MHz
+// oscillator. Emitting a byte is then a poll of LSR[5] (THRE) at
+// UART_BASE+0x14 and a write to THR at +0x0000, the same registers uart.c
+// uses: the Sunxi UART is the same IP block on both SoCs, THR at offset 0
+// ("UART Transmit Holding Register", H3 datasheet 8.3.5.2, H616 manual
+// 9.2.6.2: "Data should only be written to the THR when the THR Empty (THRE)
+// bit (LSR[5]) is set") and LSR at offset 0x14 (H3 8.3.5.10, H616 9.2.6.10).
+// A console whose pins are not muxed simply drops the bytes, see below.
 //
 // NO STACK: _reset is entered with SP = 0 (SRAM A1 is only loaded later in
 // the function) and a released secondary core reaches start_secondary before
@@ -210,8 +218,8 @@ b startup
 // that is certainly inside the +-4096 byte PC-relative load range.
 	.text
 
-// h616_early_putc - r0 = byte to send.
-h616_early_putc:
+// early_putc - r0 = byte to send.
+early_putc:
 	ldr	r1, =AWBM_BOARD_UART_BASE_ADDR
 	ldr	r2, =0x00100000		// bounded TX-ready wait
 1:	ldr	r3, [r1, #0x14]		// UART_LSR
@@ -223,38 +231,38 @@ h616_early_putc:
 2:	strb	r0, [r1]		// UART_THR, offset 0x0000
 	bx	lr
 
-// h616_early_puts - r0 = pointer to a NUL-terminated string.
-h616_early_puts:
+// early_puts - r0 = pointer to a NUL-terminated string.
+early_puts:
 	mov	r4, r0
 1:	ldrb	r0, [r4], #1
 	cmp	r0, #0
 	bxeq	lr
-	bl	h616_early_putc
+	bl	early_putc
 	b	1b
 
-// h616_early_puthex - r0 = value, printed as 8 upper-case hex digits.
-h616_early_puthex:
+// early_puthex - r0 = value, printed as 8 upper-case hex digits.
+early_puthex:
 	mov	r4, r0
 	mov	r12, #28
-1:	ldr	r3, =h616_hexchars	// reloaded every round: h616_early_putc
+1:	ldr	r3, =early_hexchars	// reloaded every round: early_putc
 					// clobbers r3 (and r1, r2), so a table
 					// pointer kept across the bl below would
 					// turn digits 2..8 into garbage
 	mov	r0, r4, lsr r12
 	and	r0, r0, #0xf
 	ldrb	r0, [r3, r0]
-	bl	h616_early_putc
+	bl	early_putc
 	sub	r12, r12, #4
 	cmp	r12, #0
 	bge	1b
 	bx	lr
 
-h616_hexchars:
+early_hexchars:
 	.ascii	"0123456789ABCDEF"
 
 	.align	2
 .Lmsg_reset_entry:
-	.asciz	"\r\n[sunxi-boot] AArch32 _reset, entered by the loader (SD-boot SPL / AArch64 shim)\r\n"
+	.asciz	"\r\n[sunxi-boot] AArch32 _reset, entered by the loader (SPL, U-Boot + shim)\r\n"
 .Lmsg_cp15_done:
 	.asciz	"[sunxi-boot] CPACR/FPEXC/CNTKCTL/ICC_SRE/VBAR set, I-cache+TLB invalidated\r\n"
 .Lmsg_stacks_done:
@@ -264,7 +272,7 @@ h616_hexchars:
 .Lmsg_secondary:
 	.asciz	"\r\n[sunxi-boot] secondary core "
 .Lmsg_secondary_tail:
-	.asciz	" (AArch32 EL1) -> _smp_startup_secondary\r\n"
+	.asciz	" -> _smp_startup_secondary\r\n"
 	// Marker of the secondary-core EL3 entry point at the end of this
 	// file. It is reached by ADR (no literal pool can be flushed inside
 	// that code), so it stays in .text, within +-4096 bytes of it.
@@ -273,7 +281,6 @@ h616_hexchars:
 	.asciz	"\r\n[sunxi-boot] secondary core reset in AArch32 EL3, id "
 	.ltorg
 #endif	// AWBM_BOARD_EARLY_DEBUG
-#endif	// AWBM_PLATFORM_h616
 
 // VBAR must be at least 32-byte aligned on H616 (the low 5 bits are ignored),
 // and keeping the table out of the BROM mirror at 0 is a good idea on H3, too.
@@ -344,11 +351,10 @@ _smp_secondary_sp: .word 0
 .globl start_secondary
 #endif
 start_secondary:
-#ifdef AWBM_PLATFORM_h616
 	mov r5, r0		// save core ID (see above)
-	h616_msg .Lmsg_secondary
+	early_msg .Lmsg_secondary
 	mov r0, r5
-	bl h616_early_puthex
+#ifdef AWBM_PLATFORM_h616
 	// Secondary cores come out of reset with the MMU, the caches, the FPU
 	// disabled and VBAR = 0 (the read-only BROM). The setup below clobbers
 	// r0, hence the core ID is kept in r5.
@@ -406,18 +412,16 @@ start_secondary:
 	mov sp, r0
 	cps #0x13
 #endif
-	h616_msg .Lmsg_secondary_tail
-#ifdef AWBM_PLATFORM_h616
-	// _smp_startup_secondary(int cpuid) takes its argument in r0, and both
-	// the exception-stack block above and the marker just above overwrite
+	early_msg .Lmsg_secondary_tail
+	// _smp_startup_secondary(int cpuid) takes its argument in r0, and the
+	// markers above (and, on H616, the exception-stack block) overwrite
 	// r0, so the core ID is restored from r5 (the register it was parked
 	// in) here. Without this every secondary core reports the cpuid of
-	// whatever _exc_fiq_sp happens to be and indexes the task table out of
+	// whatever the last console byte was and indexes the task table out of
 	// bounds.
 	mov r0, r5		// cpuid argument
-#endif
 	b _smp_startup_secondary
-#if defined(AWBM_PLATFORM_h616) && AWBM_BOARD_EARLY_DEBUG
+#if AWBM_BOARD_EARLY_DEBUG
 	.ltorg			// literal pool for this fragment of .text
 #endif
 
@@ -463,19 +467,19 @@ _smp_trampoline_a32:
 	// No stack: a core that has just come out of reset has SP = 0, so
 	// nothing here may push, and the console printers below are stack-
 	// free leaf routines with bounded waits.
-#if defined(AWBM_PLATFORM_h616) && AWBM_BOARD_EARLY_DEBUG
+#if AWBM_BOARD_EARLY_DEBUG
 	// Marker, printed at EL3 right after the reset: this is the
 	// assumption the release sequence in smp.c makes, and on hardware it
 	// separates "core never released" from "released, reached EL3, then
-	// took an exception". ADR, not the h616_msg macro's
+	// took an exception". ADR, not the early_msg macro's
 	// "ldr r0, =label": the literal pool of such a load cannot be
 	// flushed inside the executable code below (12), and ADR's +-4096
 	// byte range reaches the string block above.
 	adr	r0, .Lmsg_trampoline_a32
-	bl	h616_early_puts
+	bl	early_puts
 	mrc	p15, 0, r0, c0, c0, 5	// MPIDR
 	and	r0, r0, #3		// core ID
-	bl	h616_early_puthex
+	bl	early_puthex
 #endif
 	// ICC_SRE_EL3 (S3_6_C12_C12_5) = SRE (bit 0) | DFB (bit 1) | DIB (bit
 	// 2) | Enable (bit 3) | RES1 (bits 5:4) = 0x3f. SRE enables the

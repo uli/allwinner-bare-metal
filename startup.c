@@ -44,23 +44,30 @@ void h3_timer_init(void);
 void h3_hs_timer_init(void);
 void h616_hs_timer_init(void);
 
-#ifdef AWBM_PLATFORM_h616
-// Boot progress trace on the console UART (H616 only; the H3 console output
-// is untouched).
+// Boot progress trace on the console UART, on both SoCs.
 //
 // Each step announces itself *before* it runs, so on a board where a step
 // hangs (a clock gate that never answers, a DRAM probe that walks off the end
 // of memory, a display controller that needs a PHY) the last line on the
 // console is the step that did not finish. The trace before these lines comes
-// from boot.S and from the loader: aarch64_shim.S on the U-Boot path, and
-// h616_spl.c on the SD-card path (knob: AWBM_BOARD_EARLY_DEBUG in board.h).
+// from boot.S (its own markers, same knob: AWBM_BOARD_EARLY_DEBUG in board.h)
+// and from the loader: aarch64_shim.S on the H616 U-Boot path, h616_spl.c on
+// the H616 SD-card path.
 //
-// uart_print() needs no uart_init(): the stage that loaded this image has
-// already set up the console UART (pins, 24 MHz clock, 115200 baud, FIFO) -
+// H616: uart_print() needs no uart_init() - the stage that loaded this image
+// has already set up the console UART (pins, 24 MHz clock, 115200 baud, FIFO):
 // U-Boot, or the SD-card SPL, which muxes the same pins and programs the same
-// divisor at the same 24 MHz source - and uart_init() only repeats that. The
+// divisor at the same 24 MHz source, and uart_init() only repeats that. The
 // earlier stages cannot use uart.c: they run in AArch64, in the SPL's 32 KiB
 // of SRAM, or with SP = 0 - hence their own poll-THR writers there.
+//
+// H3: uart_print() blocks in uart.c's uart_tx_ready() on UART_USR (+0x7C), and
+// that register only answers once uart_init(0) has opened the uart0 clock gate
+// (BUS_CLK_GATING3 bit 16) and muxed PA4/PA5, which the boot stages on H3 do
+// not do for uart0 (their console is uart1 on PH0/PH1). A boot_progress() in
+// front of uart_init(0) would spin for ever on the clock-gated uart0, so on
+// H3 the trace starts at that call and the announcements in front of it stay
+// inside "#ifdef AWBM_PLATFORM_h616".
 static void boot_progress(const char *stage)
 {
   uart_print("[init] ");
@@ -86,12 +93,13 @@ static void boot_progress_rc(const char *label, int rc)
   uart_print(label);
   uart_print(rc == 0 ? ": ok\r\n" : ": failed\r\n");
 }
-#endif
 
 void startup()
 {
 #ifdef AWBM_PLATFORM_h616
   // SP is the SVC stack in SRAM A1 that boot.S loaded, so a C call is safe.
+  // The loader left the console UART running, so the trace can start with the
+  // first statement; H3 has to wait for uart_init(0), see boot_progress().
   boot_progress("startup() on " AWBM_BOARD_NAME);
   // The H616 die exists in two revisions, and they put the secondary-core
   // release registers in two different blocks (C0_CPUX_CFG 0x09010000 on
@@ -111,15 +119,16 @@ void startup()
 #endif
 
   // detect memory size
-#ifdef AWBM_PLATFORM_h616
+  //
   // The heap end is the probe result, so a DRAM size that is too small shows
-  // up here, before the heap is used at all.
-  uint32_t dram_end = (uint32_t)mmu_detect_dram_end();
-  boot_progress_hex("DRAM top", dram_end);
-  libc_set_heap((void *)AWBM_BASE_ADDR + 0x02000000, (void *)dram_end);
-#else
-  libc_set_heap((void *)AWBM_BASE_ADDR + 0x02000000, mmu_detect_dram_end());
+  // up here, before the heap is used at all. The result also goes to the
+  // console: on H616 right away, on H3 as soon as uart_init(0) has made the
+  // console usable (see below), which is why it stays in a variable.
+  void *dram_end = mmu_detect_dram_end();
+#ifdef AWBM_PLATFORM_h616
+  boot_progress_hex("DRAM top", (uint32_t)dram_end);
 #endif
+  libc_set_heap((void *)AWBM_BASE_ADDR + 0x02000000, dram_end);
 
 #ifdef AWBM_PLATFORM_h616
   boot_progress("install_ivt()");  // exception vectors + data abort handler
@@ -134,6 +143,13 @@ void startup()
   boot_progress("uart_init(0)");
 #endif
   uart_init(0);
+#ifdef AWBM_PLATFORM_h3
+  // The first point at which an H3 trace line is possible (see
+  // boot_progress()): the banner, and the DRAM probe result above, which is
+  // why that result is kept in a variable.
+  boot_progress("startup() on " AWBM_BOARD_NAME);
+  boot_progress("uart_init(0)");
+  boot_progress_hex("DRAM top", (uint32_t)dram_end);
 #endif
 
 #ifdef AWBM_PLATFORM_h616
@@ -181,7 +197,9 @@ void startup()
   gpio_irq_enable(PORTL, 3, 1);
   irq_enable(77);  // PORT L interrupt (R_PL_EINT)
 
+  boot_progress("dma_init()");
   dma_init();
+  boot_progress("h3_timer_init(), h3_hs_timer_init()");
   h3_timer_init();
   h3_hs_timer_init();
 
@@ -270,15 +288,16 @@ void startup()
 
   uart_print("Ready!\r\n");
 
+  // BOARD-SPECIFIC: the SD socket's card-detect pin.
 #ifdef AWBM_PLATFORM_h616
-  // BOARD-SPECIFIC (board.h): the SD socket's card-detect pin
-  // (AWBM_BOARD_SDMMC_CD_PORT / _PIN, PF6). PF pins come up with mux 7 "IO
-  // Disable", so the line is unreadable until it is made a pull-up input.
-  boot_progress("sd_cd_pin_init()");
+  // (board.h AWBM_BOARD_SDMMC_CD_PORT / _PIN, PF6): PF pins come up with mux 7
+  // "IO Disable", so the line is unreadable until it is made a pull-up input.
   sd_cd_pin_init();
 #else
+  // H3: PORTF pin 6, input.
   set_pin_mode(PORTF, 6, 0);  // SD CD pin
 #endif
+  boot_progress("sd card detect pin ready");
 
 //  __libc_init_array();
 

@@ -115,9 +115,12 @@
 //                A peripheral supply that is off at boot cannot be enabled.
 //   SPI NOR      onboard 16 MB chip on spi0 (not driven)
 //
-// The H3 build never sees any of this: the whole file is inside
-// "#ifdef AWBM_PLATFORM_h616", and the H3 board signals are hard-wired in the
-// H3 code paths.
+// The H3 build never sees any of the values above: the built-in board block is
+// inside "#ifdef AWBM_PLATFORM_h616", and the H3 board signals stay hard-wired
+// in the H3 code paths. What an H3 build does see is its own "#else" branch
+// (the board name) and the fallback section at the end of this file, which
+// states the console UART of the early boot trace (AWBM_BOARD_UART_INDEX /
+// _BASE_ADDR, AWBM_BOARD_EARLY_DEBUG) and AWBM_BOARD_HAS_HDMI_AUDIO.
 
 #ifndef __BOARD_H__
 #define __BOARD_H__
@@ -753,7 +756,15 @@
 
 // The H3 build keeps its board signals in the drivers; the "BOARD-SPECIFIC
 // (H3)" comments in startup.c, uart.c, fs.c, display.c, ... point at them.
+#ifndef AWBM_BOARD_NAME
 #define AWBM_BOARD_NAME "generic Allwinner H3 board"
+#endif
+// The three knobs the shared boot code reads - the console UART of the early
+// trace in boot.S (AWBM_BOARD_UART_INDEX / _BASE_ADDR,
+// AWBM_BOARD_EARLY_DEBUG) and AWBM_BOARD_HAS_HDMI_AUDIO (startup.c) - are
+// stated in the fallback section at the end of this file, where an H3 board
+// file can rely on them too: the H3 console is uart0 at 0x01C28000,
+// PA4 = TX / PA5 = RX mux 2 (uart.c), 115200 8N1 from the 24 MHz oscillator.
 
 #endif  // AWBM_PLATFORM_h616
 #endif  // AWBM_BOARD_HEADER
@@ -781,16 +792,16 @@
 // derived from AWBM_BOARD_UART_INDEX, and AWBM_BOARD_EARLY_DEBUG gates the
 // whole early trace.
 // ---------------------------------------------------------------------------
-#ifdef AWBM_PLATFORM_h616
 #ifndef AWBM_BOARD_UART_INDEX
 #define AWBM_BOARD_UART_INDEX 0
 #endif
+#ifndef AWBM_BOARD_EARLY_DEBUG
+#define AWBM_BOARD_EARLY_DEBUG 1
+#endif
+#ifdef AWBM_PLATFORM_h616
 #ifndef AWBM_BOARD_UART_BASE_ADDR
 #define AWBM_BOARD_UART_BASE_ADDR \
   (0x05000000 + AWBM_BOARD_UART_INDEX * 0x400)
-#endif
-#ifndef AWBM_BOARD_EARLY_DEBUG
-#define AWBM_BOARD_EARLY_DEBUG 1
 #endif
 // What this SoC drives by default: the HDMI TX with its audio input (startup.c
 // brings the HDMI audio stream up only when AWBM_BOARD_HAS_HDMI_AUDIO is 1),
@@ -815,6 +826,23 @@
 #define AWBM_BOARD_HAS_LEDS 1
 #endif
 #endif  // AWBM_PLATFORM_h616
+#ifdef AWBM_PLATFORM_h3
+// The console of the H3 boot path is the UART uart.c uses: uart0 at
+// 0x01C28000, PA4 = TX / PA5 = RX, mux 2, running from the same 24 MHz
+// oscillator at the same divisor as the H616 one (the Sunxi UART block is the
+// same IP on both SoCs, THR at +0x000 gated by LSR[5] at +0x14).
+#ifndef AWBM_BOARD_UART_BASE_ADDR
+#define AWBM_BOARD_UART_BASE_ADDR \
+  (0x01C28000 + AWBM_BOARD_UART_INDEX * 0x400)
+#endif
+// startup.c has always started the HDMI audio stream on H3 when display_init()
+// succeeded; the shared display block gates that on this knob, so state it.
+// The remaining HAS_* knobs stay unstated on H3: they read as 0 in an "#if",
+// which is the behaviour the H3 code paths have always had.
+#ifndef AWBM_BOARD_HAS_HDMI_AUDIO
+#define AWBM_BOARD_HAS_HDMI_AUDIO 1
+#endif
+#endif  // AWBM_PLATFORM_h3
 
 #endif  // __BOARD_H__
 
