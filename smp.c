@@ -72,9 +72,11 @@ void smp_start_secondary_core(int cpuid, secondary_task_t task, void *stack, uin
 #elif defined(AWBM_PLATFORM_h616)
   // Reset vector and AA64NAA32 are sampled *while the core is in reset*, so
   // the core is put in reset first, the registers are programmed, and the
-  // reset is released afterwards. (H616 manual 3.14.1: C0_RST_CTRL bits[3:0]
-  // CORE_RESET, 1 = de-assert; C0_CTRL_REG0 bits[27:24] AA64NAA32 "sampled
-  // only during reset of the processor", 0 = AArch32, 1 = AArch64.)
+  // reset is released afterwards. (H616 manual 3.2.5.1 / 3.2.5.2, the
+  // C0_CPUX_CFG module at 0x09010000: C0_RST_CTRL bits[3:0] CORE_RESET,
+  // 0 = assert, 1 = de-assert; C0_CTRL_REG0 bits[27:24] AA64NAA32
+  // "sampled only during reset of the processor", 0 = AArch32,
+  // 1 = AArch64.)
   //
   // AA64NAA32 = 1 is what the framework needs: the H616 runs a 64-bit
   // U-Boot, the core then comes out of reset in AArch64 EL3 at RVBARADDRn,
