@@ -164,6 +164,16 @@
 // default and only the boards whose PHY is the built-in one set it.
 #define EMAC_FALL_BACK_TO_INTERNAL_PHY AWBM_BOARD_EMAC_USE_INTERNAL_PHY
 
+// BOARD-SPECIFIC (board.h): the I2C address of the co-processor that hosts
+// the EPHY (the X-Powers AC200). 0 = power the EPHY up over MDIO (the H616's
+// on-die AC300); nonzero = the AC200's I2C power-up over TWI3. Unlike the
+// other EMAC knobs this one defaults to 0 here, so boards without an AC200
+// need not define it.
+#ifndef AWBM_BOARD_EMAC_EPHY_I2C_ADDR
+#define AWBM_BOARD_EMAC_EPHY_I2C_ADDR 0
+#endif
+#define EMAC_EPHY_I2C_ADDR AWBM_BOARD_EMAC_EPHY_I2C_ADDR
+
 // No MDIO for the internal PHY.
 #define PHY_NO_MDIO 0xff
 
@@ -400,7 +410,7 @@ static int mdio_write(int addr, int reg, uint16_t value)
   return 0;
 }
 
-#if EMAC_FALL_BACK_TO_INTERNAL_PHY
+#if EMAC_FALL_BACK_TO_INTERNAL_PHY && !EMAC_EPHY_I2C_ADDR
 // The SID eFuse word at byte offset `off`, read the way Linux's sunxi_sid
 // driver reads this SoC: PRCTL at +0x40 takes the word offset and starts the
 // read (lock 0xAC, op 0x2), RDKEY at +0x60 delivers it. -1 on timeout.
@@ -461,6 +471,132 @@ static void ac300_enable(void)
   val |= (uint16_t)((0x0f & (0x03 + caldata)) << 12);
   mdio_write(cfg, 0x06, val);  // SHUTDOWN (bit 0) stays 0: powered up
   udelay(100 * 1000);
+}
+#endif
+
+#if EMAC_FALL_BACK_TO_INTERNAL_PHY && EMAC_EPHY_I2C_ADDR
+// The x96-mate's EPHY is the AC200 co-processor's; it is powered up over I2C
+// at EMAC_EPHY_I2C_ADDR (the Armbian u-boot SPL patch, the kernel's
+// ac200-ephy driver). The AC200 runs from a PWM5 reference clock on PA12 and
+// has to be clocked before it answers I2C.
+
+// TWI3, the H616's sun6i-a31 I2C controller (manual 9.1); the AC200 hangs
+// off it through the internal PA10 / PA11 pads.
+#define TWI3_BASE 0x05002C00
+#define TWI_REG(n) MEM(TWI3_BASE + (n))
+#define TWI_DATA TWI_REG(0x08)
+#define TWI_CNTR TWI_REG(0x0C)
+#define TWI_STAT TWI_REG(0x10)
+#define TWI_CCR TWI_REG(0x14)
+#define TWI_EFR TWI_REG(0x1C)
+// CNTR / STAT (manual 9.1.5); IFLG is write-1-to-clear on the sun6i / h6.
+#define TWI_CNTR_IFLG BIT(3)
+#define TWI_CNTR_STOP BIT(4)
+#define TWI_CNTR_START BIT(5)
+#define TWI_CNTR_BUS_EN BIT(6)
+#define TWI_STAT_START 0x08
+#define TWI_STAT_ADDR_W_ACK 0x18
+#define TWI_STAT_DATA_W_ACK 0x28
+#define TWI_STAT_IDLE 0xF8
+// CCU TWI_BGR_REG (manual 3.3.5.82) and the PWM5 clock (manual 9.9, 3.3.5.69).
+#define TWI_BGR_REG MEM(CCU_BASE + 0x091C)
+#define TWI3_RST BIT(19)
+#define TWI3_GATING BIT(3)
+#define PWM_BASE 0x0300A000
+#define PWM_BGR_REG MEM(CCU_BASE + 0x07AC)
+
+// Wait for IFLG and the expected status; the controller raises IFLG before
+// it updates STAT, so wait a little after IFLG (u-boot's twsi_wait()).
+static bool twsi_wait(uint32_t status_expected)
+{
+  for (int i = 0; i < 1000; i++)
+  {
+    if (TWI_CNTR & TWI_CNTR_IFLG)
+    {
+      udelay(1);
+      return TWI_STAT == status_expected;
+    }
+    udelay(1);
+  }
+  return false;
+}
+
+// One write transaction to the AC200: START, the device address, one
+// register-address byte, a 16 bit value (high byte first), STOP. Register
+// 0xFE is the AC200's page selector, the address byte is the low byte of the
+// 16 bit register offset.
+static bool ac200_write(uint8_t reg, uint8_t hi, uint8_t lo)
+{
+  TWI_CNTR = TWI_CNTR_BUS_EN | TWI_CNTR_START | TWI_CNTR_IFLG;
+  if (!twsi_wait(TWI_STAT_START))
+    return false;
+  TWI_DATA = (EMAC_EPHY_I2C_ADDR << 1) & 0xff;
+  TWI_CNTR = TWI_CNTR_BUS_EN | TWI_CNTR_IFLG;
+  if (!twsi_wait(TWI_STAT_ADDR_W_ACK))
+    return false;
+  TWI_DATA = reg;
+  TWI_CNTR = TWI_CNTR_BUS_EN | TWI_CNTR_IFLG;
+  if (!twsi_wait(TWI_STAT_DATA_W_ACK))
+    return false;
+  TWI_DATA = hi;
+  TWI_CNTR = TWI_CNTR_BUS_EN | TWI_CNTR_IFLG;
+  if (!twsi_wait(TWI_STAT_DATA_W_ACK))
+    return false;
+  TWI_DATA = lo;
+  TWI_CNTR = TWI_CNTR_BUS_EN | TWI_CNTR_IFLG;
+  if (!twsi_wait(TWI_STAT_DATA_W_ACK))
+    return false;
+  TWI_CNTR = TWI_CNTR_BUS_EN | TWI_CNTR_STOP | TWI_CNTR_IFLG;
+  for (int i = 0; i < 1000; i++)
+  {
+    if (TWI_STAT == TWI_STAT_IDLE)
+      return true;
+    udelay(1);
+  }
+  return false;
+}
+
+static void ac200_enable(void)
+{
+  // The AC200's reference clock on PWM5 / PA12; the u-boot clock_init_safe
+  // writes verbatim. It has to run before the AC200 answers I2C.
+  set_pin_mode(PORTA, 12, 2);
+  PWM_BGR_REG = 0x10001;        // de-assert PWM reset, pass the gating clock
+  MEM(PWM_BASE + 0x28) = 0x50;  // PCCR45: OSC24M source, gating pass, /1
+  MEM(PWM_BASE + 0x40) = 0x20;  // PER: enable PWM5
+  udelay(1000);
+
+  // TWI3: PA10 / PA11 to i2c3 with pull-ups, the manual's reset / gating
+  // sequence, then 400 kHz (APB2 is 24 MHz, so CCR = CLK_M 5, CLK_N 0).
+  set_pin_mode(PORTA, 10, 2);
+  set_pin_mode(PORTA, 11, 2);
+  set_pin_pull(PORTA, 10, PIO_PULL_UP);
+  set_pin_pull(PORTA, 11, PIO_PULL_UP);
+  TWI_BGR_REG &= ~TWI3_GATING;
+  udelay(1);
+  TWI_BGR_REG &= ~TWI3_RST;
+  udelay(1);
+  TWI_BGR_REG |= TWI3_RST;
+  TWI_BGR_REG |= TWI3_GATING;
+  TWI_EFR = 0;
+  TWI_CNTR = TWI_CNTR_BUS_EN;
+  TWI_CCR = 0x28;
+
+  bool ok = ac200_write(0xFE, 0x00, 0x00);  // page 0
+  ok &= ac200_write(0x02, 0x00, 0x00);      // SYS_CONTROL: assert reset
+  ok &= ac200_write(0x02, 0x00, 0x01);      // SYS_CONTROL: release reset
+  ok &= ac200_write(0x16, 0x00, 0x0F);      // SYS_EPHY_CTL1: MII + LED IO
+  ok &= ac200_write(0x14, 0x00, 0x03);      // SYS_EPHY_CTL0: reset release
+  ok &= ac200_write(0xFE, 0x00, 0x60);      // page 0x60
+  uint32_t ephy = BIT(2) | ((uint32_t)EMAC_PHY_ADDRESS << 4);  // CLK_SEL | ADDR
+#if EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_RMII
+  ephy |= BIT(11);  // the EPHY's RMII select
+#endif
+  ok &= ac200_write(0x00, (ephy >> 8) & 0xff, ephy & 0xff);  // EPHY_CTL
+  udelay(100 * 1000);  // let the EPHY come up
+
+  printf("emac: AC200 EPHY power-up: %s (EPHY_CTL 0x%lx)\n",
+         ok ? "ack" : "no ACK", (unsigned long)ephy);
 }
 #endif
 
@@ -848,12 +984,17 @@ void emac_init(void)
 #if EMAC_FALL_BACK_TO_INTERNAL_PHY
   // The board's PHY is the SoC's built-in EPHY: there is no stranger on the
   // MDIO bus to scan for. Configure the internal interface, reset the MAC,
-  // then power the EPHY up over MDIO before addressing it as a PHY.
+  // then power the EPHY up (over MDIO, or over I2C for the AC200) before
+  // addressing it as a PHY.
   phy_is_internal = true;
   emac_init_syscon(true, 1);
   emac_soft_reset();
   EMAC_REG(0x04) = (8 << EMAC_BURST_LEN_SHIFT);
+#if EMAC_EPHY_I2C_ADDR
+  ac200_enable();
+#else
   ac300_enable();
+#endif
   phy_probe_address(EMAC_PHY_ADDRESS);
 #else
   emac_init_syscon(false, EMAC_PHY_ADDRESS >= 0 ? EMAC_PHY_ADDRESS : 5);
