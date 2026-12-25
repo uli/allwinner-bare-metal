@@ -132,33 +132,34 @@
 #define AWBM_BOARD_WIFI_POWER_PIN 18  // WL_REG_ON, active high
 
 // ---------------------------------------------------------------------------
-// 4. Ethernet: EMAC1 with an external 100 MBit RMII PHY
+// 4. Ethernet: EMAC1 with the X-Powers AC200's internal 100 MBit EPHY
 //    dts: aliases { ethernet0 = &emac1; }
 //         &emac1 { pinctrl-0 = <&rmii_pins>; phy-mode = "rmii";
 //                  phy-handle = <&rmii_phy>; phy-supply = <&reg_aldo1>;
 //                  allwinner,rx-delay-ps = <3100>;
 //                  allwinner,tx-delay-ps = <700>; }
 //         &mdio1 { rmii_phy: ethernet-phy@1 { reg = <1>; }; }
-//    The rmii_pins group of the H616 dtsi is PA0..PA9 at function select 2
-//    with drive-strength 40 mA (PA0 RMII_TXCLK, PA1 TXEN, PA2 TXD0, PA3
-//    TXD1, PA4 RXDV, PA5 RXD0, PA6 RXD1, PA7 RXCLK/REFCLK_IN, PA8 MDIO,
-//    PA9 MDC - the MDIO pair is part of the group, so there are no extra
-//    MDIO pins), and the dtsi labels PA10 as "ethernet0-1x1-ref-clk".
+//         &i2c3 { status = "okay"; }
+//    The rmii_pins group is PA0..PA9 at function select 2 (drive 40 mA). On
+//    the H616 these pads are not bonded out but are the internal RMII / MDIO
+//    link to the co-packaged AC200 (pinctrl-sun50i-h616.c: PA0..PA12 are the
+//    "internal connection to the AC200 part"; H616 manual 6.1: "EMAC1 ...
+//    embedded with 100M EPHY", "EMAC1 has no external pins"). mainline's
+//    u-boot dts for this board carries the comment "TODO: EMAC1 connected to
+//    AC200 PHY", and the Armbian u-boot for it runs the same AC200 I2C
+//    power-up as the x96-mate. The EPHY is the AC200's, not an external chip:
+//    it presents as a clause-22 PHY (id 0x00441400) at MDIO address 1 - the
+//    kernel's ac200 driver programs AC200_EPHY_ADDR(1) - which is why the dts
+//    binds it with the generic ethernet-phy-ieee802.3-c22 binding.
+//    phy-supply = reg_aldo1 only powers the AC200, and &i2c3 (PA10 / PA11) is
+//    the AC200's bus.
 //
-//    This is the opposite of the reference board in every respect the knobs
-//    of board_opiz2.h section 4 cover: the second MAC instance (EMAC1 at
-//    0x05030000, whose interface settings live in the second SYS_CFG
-//    register, 0x34), RMII instead of RGMII, Port A instead of Port I, an
-//    MDIO bus of its own, and a PHY with its own 25 MHz crystal instead of
-//    the reference clock the SoC supplies on the reference board.
-//
-//    The dts's allwinner,{tx,rx}-delay-ps pair is not used for an RMII link:
-//    mainline's dwmac-sun8i.c applies the delay fields of its syscon
-//    description to the RGMII modes only (the H616's tap chains sit in the
-//    RGMII clock path), and the PHY chips of that class have no delay cells
-//    of their own. So the taps are 0 and PHY_RGMII_DELAYS stays at -1, which
-//    derives the PHY side from the phy-mode and finds that RMII has none -
-//    the two ends cannot disagree that way.
+//    The EPHY starts powered down: the boot loader has to start the AC200's
+//    PWM5 reference clock (PA12) and then power the EPHY up over I2C at 0x10.
+//    emac_h616.c does this when AWBM_BOARD_EMAC_EPHY_I2C_ADDR is set. The
+//    delay taps follow the dts (mainline's dwmac-sun8i.c writes them for
+//    every phy-mode, RMII included); the EPHY is reached through the driver's
+//    internal-PHY path, no MDIO scan.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_EMAC_INSTANCE 1
 #define AWBM_BOARD_EMAC_PHY_ADDRESS 1  // reg = <1> in &mdio1
@@ -171,33 +172,33 @@
 // board_opiz2.h for the encoding; u-boot's H616 pinctrl driver does not
 // program drive strength at all, so this is left to the board file).
 #define AWBM_BOARD_EMAC_PIN_DRIVE 3
-// The PHY has its own 25 MHz crystal, which is also the MAC's REF_CLK input
-// (PA7) - the classic RMII wiring. The SoC supplies no reference clock: no
-// PA10 output is muxed, no 25 MHz clock is enabled, and the syscon
-// "24 MHz / 25 MHz" label (AWBM_BOARD_EMAC_REF_IS_24MHZ) is of no
-// consequence. The reference pin is named for documentation only.
+// The AC200's EPHY generates its own reference clock; the SoC supplies none,
+// so no reference-clock output pin is muxed. (PA10 is the AC200's I2C3 SCK,
+// not a MAC reference-clock output.) The two REF_CLK pins are unused because
+// SUPPLY_25MHZ is 0.
 #define AWBM_BOARD_EMAC_SUPPLY_25MHZ 0
 #define AWBM_BOARD_EMAC_REF_CLK_PIN_PORT PORTA
 #define AWBM_BOARD_EMAC_REF_CLK_PIN 10
 #define AWBM_BOARD_EMAC_REF_IS_24MHZ 0
-#define AWBM_BOARD_EMAC_TX_DELAY_TAPS 0
-#define AWBM_BOARD_EMAC_RX_DELAY_TAPS 0
+#define AWBM_BOARD_EMAC_TX_DELAY_TAPS 7  // allwinner,tx-delay-ps = <700>
+#define AWBM_BOARD_EMAC_RX_DELAY_TAPS 31 // allwinner,rx-delay-ps = <3100>
 // -1 = the PHY's RGMII delay cells follow AWBM_BOARD_EMAC_PHY_MODE: for RMII
 // that means "off", which is all this link can mean.
 #define AWBM_BOARD_EMAC_PHY_RGMII_DELAYS (-1)
 // The dts binds the PHY with the generic "ethernet-phy-ieee802.3-c22"
-// binding, so the PHY chip of this board family is not identified. The
-// RTL8211F-style addressing (0) is harmless here because an RMII link has no
-// delay cells to program. A board whose PHY is known sets 0 (RTL8211F/FS) or
-// 1 (RTL8211E); a PHY of another family needs its addressing taught to
-// emac.h / emac.c.
+// binding, so the PHY chip is not identified; an RMII link has no delay cells
+// to program, so the addressing choice is harmless.
 #define AWBM_BOARD_EMAC_PHY_DELAY_REGS 0
 // Manual 3.5.4.2, EMAC_EPHY_CLK_REG0 bits 4/3; reset value 0.
 #define AWBM_BOARD_EMAC_INVERT_TX_CLOCK 0
 #define AWBM_BOARD_EMAC_INVERT_RX_CLOCK 0
-// Not the SoC's "internal" 100 MBit PHY: this board's PHY is an external
-// chip on EMAC1's pads.
-#define AWBM_BOARD_EMAC_USE_INTERNAL_PHY 0
+// The PHY is the co-packaged AC200's EPHY: take the driver's internal-PHY
+// path (no MDIO scan) and power the EPHY up over I2C (EMAC_EPHY_I2C_ADDR).
+#define AWBM_BOARD_EMAC_USE_INTERNAL_PHY 1
+// The AC200 that hosts the EPHY sits at this I2C address on TWI3 (the kernel's
+// ac200 MFD is mfd@10). A nonzero address selects the AC200's I2C power-up in
+// emac_h616.c; 0 would select the MDIO power-up of the H616's on-die AC300.
+#define AWBM_BOARD_EMAC_EPHY_I2C_ADDR 0x10
 // SYS_CFG bit 27 XMII_SEL: 0 = the SoC's internal SMI/MII routing, which is
 // what mainline leaves it at for both instances.
 #define AWBM_BOARD_EMAC_XMII_EXTERNAL 0
