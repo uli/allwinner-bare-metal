@@ -53,6 +53,15 @@ network.c leaves the EMAC, its MDIO bus and lwIP's Ethernet interface untouched
 - and the "no analog codec" case (Zero 3, no codec node in its devicetree)
 beside the "codec with a Line Out jack" case (Zero 2W).
 
+The H96 TV box is another board of the X96Q family on the H616, in board_h96.h:
+the same console, SD-card and EMAC1/RMII-to-co-packaged-AC200 wiring, the same
+two LEDs and the same 1080p60 HDMI output, so it boots an X96Q image. Its board
+file records what differs - an AXP806 PMIC, a GPIO-switched VBUS on USB host
+port 1 (PH8; the X96Q leaves VBUS unswitched) and an analog codec its
+devicetree enables - and keeps the X96Q's 600 MHz point and DDR3 parameters:
+
+  BOARD=h96 PLATFORM=h616 ./configure.sh
+
 configure.sh accepts a short name, a file name or a path, refuses a name that
 resolves to no board file, and prints which board the configuration describes.
 Everything board-specific - console and SD pins, LED pins and polarity, EMAC
