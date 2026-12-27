@@ -33,11 +33,10 @@
 #include "../ccu.h"
 #include "../util.h"
 #include <stdio.h>
-#ifdef AWBM_PLATFORM_h616
-// BOARD-SPECIFIC: which SMHC instance carries the SD slot, which pins it
-// uses, and where the card-detect switch is.
+// BOARD-SPECIFIC: AWBM_BOARD_HAS_EMMC and, on H616, which SMHC instance
+// carries the SD slot, which pins it uses and where the card-detect switch
+// is. Included on both platforms: AWBM_BOARD_HAS_EMMC is read on H3 too.
 #include "../board.h"
-#endif
 
 #ifdef DEBUG_SDMMC
 #define debug printf
@@ -57,10 +56,9 @@
 #endif
 #define SUNXI_SD_BASE(n)	(SUNXI_SD_BASE_BASE + 0x1000 * (n))
 
-// Which SMHC instance the board's SD slot is wired to (board.h). Everything
-// below is SMHC0 - the clock register, the gate bits and the pins - so the
-// #error below stops the build before a slot on mmc1/mmc2 silently drives the
-// wrong controller.
+// Which SMHC instance the board's SD slot is wired to (board.h). The SD slot
+// is SMHC0 on every board this driver runs on; the #error below stops the
+// build before a slot on mmc1/mmc2 silently drives the wrong controller.
 #ifdef AWBM_PLATFORM_h616
 #define SDMMC_CONTROLLER	AWBM_BOARD_SDMMC_CONTROLLER
 #if AWBM_BOARD_SDMMC_CONTROLLER != 0
@@ -69,6 +67,11 @@
 #else
 #define SDMMC_CONTROLLER	0
 #endif
+
+// eMMC sits on mmc2 (controller 2) on both H3 and H616. That is a property of
+// the SoC, not of the board, so it is not a board knob: the board only states
+// AWBM_BOARD_HAS_EMMC.
+#define EMMC_CONTROLLER	2
 
 #define SUNXI_SD_CTRL(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x000)
 #define SUNXI_SD_CLKDIV(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x004)
@@ -145,6 +148,23 @@
 #endif
 
 /*-------------------------------------------------------------------------*/
+/* Controller instance and per-instance state                              */
+/*-------------------------------------------------------------------------*/
+// This driver brings up one SMHC instance at a time, selected by sd_cur and
+// programmed from the pdrv of the mmc_disk_* entry point: pdrv 0 is the SD
+// slot (SDMMC_CONTROLLER, 0), pdrv 1 the eMMC (EMMC_CONTROLLER, 2); pdrv >= 2
+// is the USB backend and never reaches here. The SPL only ever uses pdrv 0, so
+// sd_cur stays at its 0 default there. Every register access and every piece
+// of card state below is indexed by sd_cur.
+static int sd_cur = 0;
+
+#define SD_MAX_CTRL	3	/* controllers 0..2 */
+
+static DSTATUS Stat[SD_MAX_CTRL] = {STA_NOINIT, STA_NOINIT, STA_NOINIT};
+static BYTE CardType[SD_MAX_CTRL];	/* b0:MMC, b1:SDv1, b2:SDv2, b3:Block */
+static DWORD sd_rca[SD_MAX_CTRL];	/* RCA of the selected card, for CMD55 */
+
+/*-------------------------------------------------------------------------*/
 /* Bounded hardware waits                                                  */
 /*-------------------------------------------------------------------------*/
 // Every "spin until the hardware gets there" loop is bounded and the first
@@ -162,16 +182,9 @@
 //
 // The H3 build keeps its open-ended loops: there SD_WAIT expands to
 // "while (!(cond)) {}" and SD_WAIT_OK() folds to true.
-#ifdef AWBM_PLATFORM_h616
-// The RINTSTS bits that report a broken transfer. Deliberately NOT fatal
-// here: this driver asks for a CRC check on every command, including the
-// responses that carry no CRC (R3 = CMD1/CMD58, the ACMD41 loop while the
-// card is idle), so the "CRC error" bit is routinely set by traffic that
-// works. They are only recorded in the failure code.
-#define SUNXI_MMC_RINT_ERR_MASK		(BIT(1) | BIT(6) | BIT(7) | BIT(8) | \
-					 BIT(9) | BIT(11) | BIT(12) | BIT(13) | \
-					 BIT(15))
 
+// Wait stages and budgets, shared by both platforms' wait macros (the H3
+// loops ignore them, but the constants keep the call sites portable).
 enum sd_wait_stage {
 	SD_STAGE_CTRL_RESET = 1,	// SMHC_CTRL bits 2..0 self-clear
 	SD_STAGE_CLK_UPDATE,		// SMHC_CMD bit31 after a clock change
@@ -201,6 +214,16 @@ enum sd_wait_stage {
 #define SD_BUDGET_FIFO		100000u	// 512 words at 3 MHz need ~0.2 ms
 #define SD_BUDGET_DATA		100000u	// the same, for DTC / ACD
 
+#ifdef AWBM_PLATFORM_h616
+// The RINTSTS bits that report a broken transfer. Deliberately NOT fatal
+// here: this driver asks for a CRC check on every command, including the
+// responses that carry no CRC (R3 = CMD1/CMD58, the ACMD41 loop while the
+// card is idle), so the "CRC error" bit is routinely set by traffic that
+// works. They are only recorded in the failure code.
+#define SUNXI_MMC_RINT_ERR_MASK		(BIT(1) | BIT(6) | BIT(7) | BIT(8) | \
+					 BIT(9) | BIT(11) | BIT(12) | BIT(13) | \
+					 BIT(15))
+
 static uint32_t sd_wait_failed;	// (RINTSTS error bits << 8) | stage
 static unsigned sd_wait_left;	// iterations left in the last SD_WAIT
 static unsigned sd_obs_left;	// iterations left in the last SD_OBSERVE
@@ -215,7 +238,7 @@ static uint32_t sd_bus_stuck;	// SMHC_STATUS of the pre-command busy that
 		sd_wait_left = n_;					\
 		if (!n_ && !sd_wait_failed)				\
 			sd_wait_failed = (stage) |			\
-				((SUNXI_SD_RINTSTS(0) &			\
+				((SUNXI_SD_RINTSTS(sd_cur) &		\
 				  SUNXI_MMC_RINT_ERR_MASK) << 8);	\
 	} while (0)
 
@@ -250,11 +273,11 @@ static uint32_t sd_bus_stuck;	// SMHC_STATUS of the pre-command busy that
 //     in front of every command of the identification sequence buys nothing.
 #define SD_WAIT_BUS_IDLE()	do {					\
 		if (!sd_bus_stuck) {					\
-			SD_OBSERVE(!(SUNXI_SD_STATUS(0) &		\
+			SD_OBSERVE(!(SUNXI_SD_STATUS(sd_cur) &		\
 				SUNXI_MMC_STATUS_CARD_DATA_BUSY),	\
 				SD_BUDGET_BUS_BUSY);			\
 			if (!SD_OBSERVE_OK())				\
-				sd_bus_stuck = SUNXI_SD_STATUS(0);	\
+				sd_bus_stuck = SUNXI_SD_STATUS(sd_cur);\
 		}							\
 	} while (0)
 #define SD_BUS_IDLE_OK()	(sd_bus_stuck == 0)
@@ -270,7 +293,8 @@ uint32_t sdmmc_wait_failure (void)
 
 // One register of the controller, for the SPL's failure report: the stage byte
 // of sdmmc_wait_failure() names the loop that ran out, these say what the
-// controller and the card lines were doing while it ran.
+// controller and the card lines were doing while it ran. The SPL only ever
+// runs controller 0, so these read SMHC0 literally.
 #define SD_REG_CTRL		0
 #define SD_REG_CLKDIV		1
 #define SD_REG_CTYPE		2
@@ -295,14 +319,18 @@ uint32_t sdmmc_reg (uint32_t which)
 #else	// AWBM_PLATFORM_h3: the open-ended loops
 #define SD_WAIT(stage, bound, cond)	while (!(cond)) {}
 #define SD_WAIT_OK()			(1)
+// The same "observe but do not fail" spin as the H616's SD_OBSERVE, open-ended
+// like the rest of the H3 loops; "bound" is accepted and ignored.
+#define SD_OBSERVE(cond, bound)	while (!(cond)) {}
+#define SD_OBSERVE_OK()		(1)
 // The pre-command bus-idle loop over both STATUS bits, open-ended as the H3
 // has it; SD_BUS_IDLE_OK() folds to 1, so the "if (!SD_BUS_IDLE_OK())" of
 // send_cmd_data() is dead code there.
-#define SD_WAIT_BUS_IDLE()	while (!(SUNXI_SD_STATUS(0) & \
+#define SD_WAIT_BUS_IDLE()	while (!(SUNXI_SD_STATUS(sd_cur) & \
 				  (SUNXI_MMC_STATUS_CARD_DATA_BUSY | \
 				   SUNXI_MMC_STATUS_FSM_BUSY))) {}
 #define SD_BUS_IDLE_OK()	(1)
-#define SD_BUS_STATUS()		SUNXI_SD_STATUS(0)
+#define SD_BUS_STATUS()		SUNXI_SD_STATUS(sd_cur)
 #endif
 
 // The controller reset at the end of every command, and the recovery of a
@@ -317,20 +345,20 @@ uint32_t sdmmc_reg (uint32_t which)
 // mmc_update_clk()"). The FIFO bit self-clears (manual 5.3.6.2), so it is
 // polled, bounded.
 #define SD_SOFT_RESET()	do {						\
-		SUNXI_SD_CTRL(0) |= SUNXI_SD_CTRL_FIFO_RESET;		\
+		SUNXI_SD_CTRL(sd_cur) |= SUNXI_SD_CTRL_FIFO_RESET;	\
 		SD_WAIT(SD_STAGE_CTRL_RESET, SD_BUDGET_CTRL_RESET,	\
-			!(SUNXI_SD_CTRL(0) &				\
+			!(SUNXI_SD_CTRL(sd_cur) &			\
 			  SUNXI_SD_CTRL_FIFO_RESET));			\
-		SUNXI_SD_RINTSTS(0) = 0xffffffff;			\
+		SUNXI_SD_RINTSTS(sd_cur) = 0xffffffff;			\
 	} while (0)
 // A command that ran out: the full controller reset, and behind it everything
 // the reset erased, the card clock above all (sd_error_reset() below).
 #define SD_ERROR_RESET()	sd_error_reset()
 #else
-#define SD_SOFT_RESET()	SUNXI_SD_CTRL(0) |= 2
+#define SD_SOFT_RESET()	SUNXI_SD_CTRL(sd_cur) |= 2
 // The H3's card clock is the CCU divider that init_port() programs once, so
 // this write has no clock to restore.
-#define SD_ERROR_RESET()	SUNXI_SD_CTRL(0) |= 2
+#define SD_ERROR_RESET()	SUNXI_SD_CTRL(sd_cur) |= 2
 #endif
 
 // The controller bring-up: the full soft reset (DMA, FIFO, controller) with
@@ -344,16 +372,16 @@ uint32_t sdmmc_reg (uint32_t which)
 // happens before comment removal (phase 3), so "//" swallows the macro.
 #ifdef AWBM_PLATFORM_h616
 #define SD_FULL_RESET()	do {						\
-		SUNXI_SD_CTRL(0) = 0x80000007;				\
+		SUNXI_SD_CTRL(sd_cur) = 0x80000007;			\
 		SD_WAIT(SD_STAGE_CTRL_RESET, SD_BUDGET_CTRL_RESET,	\
-			!(SUNXI_SD_CTRL(0) & 7));			\
+			!(SUNXI_SD_CTRL(sd_cur) & 7));			\
 		udelay(1000);	/* u-boot: 1 ms after the soft reset */	\
-		SUNXI_SD_HWRST(0) = 0;	/* 0 = held in reset */		\
+		SUNXI_SD_HWRST(sd_cur) = 0;	/* 0 = held in reset */	\
 		udelay(10);						\
-		SUNXI_SD_HWRST(0) = 1;					\
+		SUNXI_SD_HWRST(sd_cur) = 1;				\
 		udelay(300);						\
-		SUNXI_SD_THLD(0) = SUNXI_SD_THLD_VALUE;			\
-		SUNXI_SD_RINTSTS(0) = 0xffffffff;			\
+		SUNXI_SD_THLD(sd_cur) = SUNXI_SD_THLD_VALUE;		\
+		SUNXI_SD_RINTSTS(sd_cur) = 0xffffffff;			\
 	} while (0)
 #else
 #define SD_FULL_RESET()
@@ -365,6 +393,9 @@ uint32_t sdmmc_reg (uint32_t which)
 // Acceptable card voltages
 #define MMC_VDD_32_33	0x00100000
 #define MMC_VDD_33_34	0x00200000
+// eMMC CMD1 window: offer every range the card may need, 2.7 V to 3.6 V
+// (OCR bits 15..23, Linux host.h MMC_VDD_27_28 .. MMC_VDD_35_36).
+#define EMMC_VDD_WINDOW	0x00FF8000
 
 // The SD/MMC card-clock source register:
 //   bit31  SCLK_GATING  (1 = clock on)
@@ -374,9 +405,10 @@ uint32_t sdmmc_reg (uint32_t which)
 // -> SCLK = 24 MHz / M / N, and SMHC_CLKDIV divides that again by 2 * div.
 // The H3 has N at bits 17:16 and M at bits 5:4, the H616 has N at bits 9:8
 // and M at bits 3:0 (H616 manual 3.3.5.77, H3 datasheet 4.5.2.10) - so the
-// shifts are platform-specific.
+// shifts are platform-specific. The clock register is per-instance: sd_cur
+// picks SDMMC0/1/2 (H3) or SMHC0/1/2 (H616), which sit 4 bytes apart.
 #ifdef AWBM_PLATFORM_h3
-#define SDMMC_CLK_REG		SDMMC0_CLK		// CCU + 0x088
+#define SDMMC_CLK_REG		MEM(CCU_BASE + 0x088 + 4 * sd_cur)	// SDMMCn_CLK
 #define CCU_MMC_CLK_ENABLE		BIT(31)
 #define CCU_MMC_CLK_SRC(n)		((n) << 24)
 #define CCU_MMC_CLK_DIV_N(n)		((n) << 16)
@@ -384,7 +416,7 @@ uint32_t sdmmc_reg (uint32_t which)
 // 24 MHz / 15 / 4 = 400 kHz, the SD initialization-mode limit
 #define SDMMC_CLK_INIT		0x8002000e
 #elif defined(AWBM_PLATFORM_h616)
-#define SDMMC_CLK_REG		SMHC0_CLK_REG		// CCU + 0x830
+#define SDMMC_CLK_REG		MEM(CCU_BASE + 0x830 + 4 * sd_cur)	// SMHCn_CLK_REG
 #define CCU_MMC_CLK_ENABLE		BIT(31)
 #define CCU_MMC_CLK_SRC(n)		((n) << 24)
 #define CCU_MMC_CLK_DIV_N(n)		((n) << 8)
@@ -408,14 +440,14 @@ static void sd_change_clock(DWORD div)
 	debug("%s\n", __FUNCTION__);
 
 	// Turn off clock
-	SUNXI_SD_CLKDIV(0) = 0;
+	SUNXI_SD_CLKDIV(sd_cur) = 0;
 
-	SUNXI_SD_CMD(0) = 0x80202000;	// change clock
-	while (SUNXI_SD_CMD(0) & 0x80000000) {
+	SUNXI_SD_CMD(sd_cur) = 0x80202000;	// change clock
+	while (SUNXI_SD_CMD(sd_cur) & 0x80000000) {
 		// wait
 		// XXX: timeout!
 	}
-	SUNXI_SD_RINTSTS(0) = SUNXI_SD_RINTSTS(0);	// clear interrupts
+	SUNXI_SD_RINTSTS(sd_cur) = SUNXI_SD_RINTSTS(sd_cur);	// clear interrupts
 	debug("off\n");
 
 	// Set clock source and dividers
@@ -426,20 +458,20 @@ static void sd_change_clock(DWORD div)
 		     CCU_MMC_CLK_DIV_M(0);	// dividers 1/1
 
 	// Turn clock back on
-	SUNXI_SD_CLKDIV(0) = 0x10000 | div;
+	SUNXI_SD_CLKDIV(sd_cur) = 0x10000 | div;
 
-	SUNXI_SD_CMD(0) = 0x80202000;	// change clock
-	while (SUNXI_SD_CMD(0) & 0x80000000) {
+	SUNXI_SD_CMD(sd_cur) = 0x80202000;	// change clock
+	while (SUNXI_SD_CMD(sd_cur) & 0x80000000) {
 		// wait
 		// XXX: timeout!
 	}
-	SUNXI_SD_RINTSTS(0) = SUNXI_SD_RINTSTS(0);	// clear interrupts
+	SUNXI_SD_RINTSTS(sd_cur) = SUNXI_SD_RINTSTS(sd_cur);	// clear interrupts
 }
 #endif	// AWBM_PLATFORM_h3
 
 #ifdef AWBM_PLATFORM_h616
 // Program the SMHC card clock:
-//   clkreg -> SMHC0_CLK_REG (SCLK = 24 MHz / M / 2^N / 2, bit31 = SCLK_GATING;
+//   clkreg -> SMHCn_CLK_REG (SCLK = 24 MHz / M / 2^N / 2, bit31 = SCLK_GATING;
 //            M = bits3:0 + 1, N = bits9:8; the mmc clock has a FIXED /2
 //            post-divider software cannot change)
 //   div    -> SMHC_CLKDIV (card clock = SCLK / (2 * div), 0 = no division;
@@ -447,12 +479,13 @@ static void sd_change_clock(DWORD div)
 // Only the "change clock" command (SMHC_CMD bit21) makes the controller apply
 // a new divider; the clock is off while the source is changed.
 
-// The card clock sd_set_clock() programmed. A controller reset erases it
-// (SMHC_CLKDIV's reset value is 0, CCLK_ENB clear), so sd_error_reset() has to
-// put it back.
-static DWORD sd_clock_reg;	// the SMHC0_CLK_REG value (source + dividers)
-static DWORD sd_clock_div;	// the SMHC_CLKDIV CCLK_DIV field value
-static DWORD sd_ctype;		// CTYPE value to restore after error reset
+// The card clock sd_set_clock() programmed, per controller. A controller reset
+// erases it (SMHC_CLKDIV's reset value is 0, CCLK_ENB clear), so
+// sd_error_reset() has to put it back.
+static DWORD sd_clock_reg[SD_MAX_CTRL];	// the SMHCn_CLK_REG value
+static DWORD sd_clock_div[SD_MAX_CTRL];	// the SMHC_CLKDIV CCLK_DIV field
+static DWORD sd_ctype[SD_MAX_CTRL];	// CTYPE bus width to restore after a
+					// controller reset
 
 // One "apply the card clock" step: the clock-update command (SMHC_CMD bit21)
 // is run with SMHC_CLKDIV bit31 MASK_DATA0 set and cleared again right
@@ -463,20 +496,20 @@ static DWORD sd_ctype;		// CTYPE value to restore after error reset
 // reads as "card data busy" from then on.
 static void sd_clock_update (DWORD clkdiv_value)
 {
-	SUNXI_SD_CLKDIV(0) = clkdiv_value | SUNXI_SD_CLKDIV_MASK_DATA0;
-	SUNXI_SD_CMD(0) = 0x80202000;	// "update clock", no command sent
+	SUNXI_SD_CLKDIV(sd_cur) = clkdiv_value | SUNXI_SD_CLKDIV_MASK_DATA0;
+	SUNXI_SD_CMD(sd_cur) = 0x80202000;	// "update clock", no command sent
 	SD_WAIT(SD_STAGE_CLK_UPDATE, SD_BUDGET_CLK_UPDATE,
-		!(SUNXI_SD_CMD(0) & SUNXI_MMC_CMD_LOAD));
+		!(SUNXI_SD_CMD(sd_cur) & SUNXI_MMC_CMD_LOAD));
 	// Unmask DAT0 now that the clock is stable, so bit9 reports the card.
-	SUNXI_SD_CLKDIV(0) = clkdiv_value;
+	SUNXI_SD_CLKDIV(sd_cur) = clkdiv_value;
 }
 
 static void sd_set_clock(DWORD clkreg, DWORD div)
 {
 	debug("%s clkreg %08X div %d\n", __FUNCTION__, clkreg, div);
 
-	sd_clock_reg = clkreg;		// remembered for sd_error_reset()
-	sd_clock_div = div;
+	sd_clock_reg[sd_cur] = clkreg;	// remembered for sd_error_reset()
+	sd_clock_div[sd_cur] = div;
 
 	// Card clock off, DAT0 masked for the clock change. The "update clock"
 	// command self-clears only once the controller can run a command, so
@@ -489,12 +522,12 @@ static void sd_set_clock(DWORD clkreg, DWORD div)
 	// replaces the auto-calibrated one, which is only valid for a trained
 	// (4-bit, fast) bus; the register's reset value selects the hardware
 	// block, so it has to be taken out of the path here.
-	SUNXI_SD_SAMPDL(0) = SUNXI_SD_SAMPDL_SW_EN;
+	SUNXI_SD_SAMPDL(sd_cur) = SUNXI_SD_SAMPDL_SW_EN;
 
 	// CCLK_ENB | divider, applied with the same masked "update clock".
 	sd_clock_update(0x10000 | div);
 
-	SUNXI_SD_RINTSTS(0) = 0xffffffff;	// clear interrupts
+	SUNXI_SD_RINTSTS(sd_cur) = 0xffffffff;	// clear interrupts
 }
 
 // The recovery of a command that ran out (SD_ERROR_RESET's H616 half): the
@@ -509,18 +542,18 @@ static void sd_error_reset (void)
 {
 	debug("%s\n", __FUNCTION__);
 
-	SUNXI_SD_CTRL(0) = 0x80000007;	// DMA + FIFO + controller, bits self-clear
+	SUNXI_SD_CTRL(sd_cur) = 0x80000007;	// DMA + FIFO + controller, bits self-clear
 	SD_WAIT(SD_STAGE_CTRL_RESET, SD_BUDGET_CTRL_RESET,
-		!(SUNXI_SD_CTRL(0) & 7));
+		!(SUNXI_SD_CTRL(sd_cur) & 7));
 	udelay(1000);			// 1 ms after the soft reset
 	// What a controller reset erases, in the order init_port() programs it:
 	// bus width, the timeout counters, the FIFO read threshold, then the
 	// clock (sd_set_clock() restores the sample delay and the divider and
 	// clears the status itself).
-	SUNXI_SD_CTYPE(0) = sd_ctype;
-	SUNXI_SD_TMOUT(0) = 0xffffffff;
-	SUNXI_SD_THLD(0) = SUNXI_SD_THLD_VALUE;
-	sd_set_clock(sd_clock_reg, sd_clock_div);
+	SUNXI_SD_CTYPE(sd_cur) = sd_ctype[sd_cur];
+	SUNXI_SD_TMOUT(sd_cur) = 0xffffffff;
+	SUNXI_SD_THLD(sd_cur) = SUNXI_SD_THLD_VALUE;
+	sd_set_clock(sd_clock_reg[sd_cur], sd_clock_div[sd_cur]);
 }
 
 // Initialization clock: OSC24M / 15(M) / 2^1(N) / 2(post-divider) = 400 kHz
@@ -572,18 +605,18 @@ static int sd_card_present (void)
 void init_port(void) {
 	debug("%s\n", __FUNCTION__);
 #ifdef AWBM_PLATFORM_h3
-	BUS_CLK_GATING0 |= BIT(8);	// pass clock
-	BUS_SOFT_RST0 &= ~BIT(8);
+	BUS_CLK_GATING0 |= BIT(8 + sd_cur);	// pass clock
+	BUS_SOFT_RST0 &= ~BIT(8 + sd_cur);
 	udelay(200);
-	BUS_SOFT_RST0 |= BIT(8);	// de-assert reset
+	BUS_SOFT_RST0 |= BIT(8 + sd_cur);	// de-assert reset
 #endif
 #ifdef AWBM_PLATFORM_h616
-	// SMHC_BGR_REG (CCU + 0x84c): bit0 = SMHC0_GATING (AHB clock to the
-	// register file), bit16 = SMHC0_RST (1 = de-assert). Touching the SMHC
-	// registers with the gate closed stalls the bus; the writes here are
-	// idempotent.
-	SMHC_BGR_REG |= BIT(0);
-	SMHC_BGR_REG |= BIT(16);
+	// SMHC_BGR_REG (CCU + 0x84c): bit sd_cur = SMHCx_GATING (AHB clock to
+	// the register file), bit 16 + sd_cur = SMHCx_RST (1 = de-assert).
+	// Touching the SMHC registers with the gate closed stalls the bus; the
+	// writes here are idempotent.
+	SMHC_BGR_REG |= BIT(sd_cur);
+	SMHC_BGR_REG |= BIT(16 + sd_cur);
 	udelay(10);
 	// A new bring-up starts with a clean report: sd_wait_failed is sticky
 	// and is the SPL's fatal reason, and a busy indication observed by
@@ -591,29 +624,56 @@ void init_port(void) {
 	sd_wait_failed = 0;
 	sd_bus_stuck = 0;
 #endif
+	// Pin mux of the current controller.
+	if (sd_cur == 0) {
+		// The SD slot.
 #ifdef AWBM_PLATFORM_h616
-	// BOARD-SPECIFIC (board.h): the SD slot's pins, muxed to the SDC0
-	// function. The 1-bit bus this driver runs needs only D0; all six are
-	// muxed so that a 4-bit bus needs no pin work.
-	for (int i = AWBM_BOARD_SDMMC_FIRST_PIN; i <= AWBM_BOARD_SDMMC_LAST_PIN; ++i) {
-		set_pin_mode(AWBM_BOARD_SDMMC_PIN_PORT, i, AWBM_BOARD_SDMMC_PIN_MUX);
-		set_pin_pull(AWBM_BOARD_SDMMC_PIN_PORT, i, PIO_PULL_UP);
-		set_pin_drive(AWBM_BOARD_SDMMC_PIN_PORT, i, 2);
-	}
-	sd_cd_pin_setup();
+		// BOARD-SPECIFIC (board.h): the SD slot's pins, muxed to the
+		// SDC0 function. The 1-bit bus this driver runs needs only D0;
+		// all six are muxed so that a 4-bit bus needs no pin work.
+		for (int i = AWBM_BOARD_SDMMC_FIRST_PIN; i <= AWBM_BOARD_SDMMC_LAST_PIN; ++i) {
+			set_pin_mode(AWBM_BOARD_SDMMC_PIN_PORT, i, AWBM_BOARD_SDMMC_PIN_MUX);
+			set_pin_pull(AWBM_BOARD_SDMMC_PIN_PORT, i, PIO_PULL_UP);
+			set_pin_drive(AWBM_BOARD_SDMMC_PIN_PORT, i, 2);
+		}
+		sd_cd_pin_setup();
 #else
-	for (int i = 0; i <= 5; ++i) {
-		set_pin_mode(PORTF, i, 2);
-		set_pin_pull(PORTF, i, PIO_PULL_UP);
-		set_pin_drive(PORTF, i, 2);
-	}
+		for (int i = 0; i <= 5; ++i) {
+			set_pin_mode(PORTF, i, 2);
+			set_pin_pull(PORTF, i, PIO_PULL_UP);
+			set_pin_drive(PORTF, i, 2);
+		}
 #endif
+	} else {
+		// The eMMC on mmc2 (EMMC_CONTROLLER): the SoC's Port C eMMC
+		// pads, function 3, 4-bit bus (D0..D3). DS/RST and D4..D7 are
+		// left unmuxed: this driver runs a 4-bit bus, and on some
+		// boards the D7 pad (PC16 on H616) is wired to something else
+		// (USB VBUS), so an 8-bit mux would collide.
+#ifdef AWBM_PLATFORM_h616
+		// H616 SMHC2: PC5=CLK PC6=CMD PC10=D0 PC13=D1 PC15=D2 PC8=D3.
+		static const int emmc_pins[] = {5, 6, 10, 13, 15, 8};
+		for (int i = 0; i < 6; ++i) {
+			set_pin_mode(PORTC, emmc_pins[i], 3);
+			set_pin_pull(PORTC, emmc_pins[i], PIO_PULL_UP);
+			set_pin_drive(PORTC, emmc_pins[i], 2);
+		}
+#elif defined(AWBM_PLATFORM_h3)
+		// H3 MMC2: PC5=CLK PC6=CMD PC8=D0 PC9=D1 PC10=D2 PC11=D3.
+		static const int emmc_pins[] = {5, 6, 8, 9, 10, 11};
+		for (int i = 0; i < 6; ++i) {
+			set_pin_mode(PORTC, emmc_pins[i], 3);
+			set_pin_pull(PORTC, emmc_pins[i], PIO_PULL_UP);
+			set_pin_drive(PORTC, emmc_pins[i], 2);
+		}
+#endif
+	}
 
 // The SMHC module clock has to run BEFORE the controller reset: the manual's
 // init flow (5.3.4.1) is Step1 "reset clock by writing 1 to
 // SMHC_BGR_REG[SMHCx_RST], open clock gating ...; select clock sources and
 // set division factor by configuring the SMHCx_CLK_REG", Step2 "Configure
-// SMHC_CTRL to reset FIFO and controller". SMHC0_CLK_REG resets to 0, i.e.
+// SMHC_CTRL to reset FIFO and controller". SMHCn_CLK_REG resets to 0, i.e.
 // bit31 SCLK_GATING = "Clock is OFF" (manual 3.3.5.77), and that SCLK clocks
 // the logic that clears SMHC_CTRL's self-clearing bits 2..0 - writing
 // SMHC_CTRL with the module clock gated, or with the controller held in its
@@ -626,29 +686,29 @@ void init_port(void) {
 	// SMHC_CLKDIV stays 0 (CCLK_ENB clear), so no clock reaches the card
 	// pins during the reset; sd_set_clock() turns it on (5.3.4.1 Step3).
 	SDMMC_CLK_REG = SDMMC_CLK_INIT;
-	SUNXI_SD_CLKDIV(0) = 0;
+	SUNXI_SD_CLKDIV(sd_cur) = 0;
 	// SMHC_HWRST 0x078: 1 = "Active mode", 0 = controller and card held in
 	// reset (manual 5.3.6.24). Its reset value is 1, but the chain in front
 	// of this image (BROM, U-Boot, Linux all drive this controller) may
 	// have left it asserted, and no soft reset completes while it is low.
 	// SD_FULL_RESET() pulses it again below.
-	SUNXI_SD_HWRST(0) = 1;
+	SUNXI_SD_HWRST(sd_cur) = 1;
 	udelay(10);
-	SUNXI_SD_HWRST(0) = 0;
+	SUNXI_SD_HWRST(sd_cur) = 0;
 	udelay(10);
-	SUNXI_SD_HWRST(0) = 1;
+	SUNXI_SD_HWRST(sd_cur) = 1;
 	udelay(300);
 #endif
 
 	// FIFO access via the AHB bus (no IDMAC), SDR, interrupts off,
 	// de-bounce off, then a DMA/FIFO/soft reset (bits 2..0 self-clear)
-	SUNXI_SD_CTRL(0) = 0x80000007;
-	SUNXI_SD_CTYPE(0) = 0;		// bus width 1 bit
+	SUNXI_SD_CTRL(sd_cur) = 0x80000007;
+	SUNXI_SD_CTYPE(sd_cur) = 0;		// bus width 1 bit
 #ifdef AWBM_PLATFORM_h616
 	// Response / data timeout counters (SMHC_TMOUT 0x08: bits31:8 DTO_LMT,
 	// bits7:0 RTO_LMT) at their maximum, so a data phase is never cut short
 	// while the FIFO is served one word per bus clock.
-	SUNXI_SD_TMOUT(0) = 0xffffffff;
+	SUNXI_SD_TMOUT(sd_cur) = 0xffffffff;
 	// The controller bring-up: the CTRL write above only self-clears its
 	// bits 2..0; the HWRST line and the FIFO read threshold are separate
 	// registers that stay at their reset state.
@@ -673,18 +733,18 @@ void init_port(void) {
 void sd_send_init(void)
 {
 	debug("%s\n", __FUNCTION__);
-	SUNXI_SD_CTYPE(0) = 0;	// bus width 1
+	SUNXI_SD_CTYPE(sd_cur) = 0;	// bus width 1
 #ifdef AWBM_PLATFORM_h616
 	// RINTSTS CC is a "this command completed" bit, so the stale one the
 	// BROM (which loaded this SPL through this controller) leaves behind
 	// would make the wait below return before the init sequence has run.
-	SUNXI_SD_RINTSTS(0) = 0xffffffff;
+	SUNXI_SD_RINTSTS(sd_cur) = 0xffffffff;
 #endif
-	SUNXI_SD_CMDARG(0) = 0;
-	SUNXI_SD_CMD(0) = 0x80008000;	// CMD0, don't change clock, send init seq
+	SUNXI_SD_CMDARG(sd_cur) = 0;
+	SUNXI_SD_CMD(sd_cur) = 0x80008000;	// CMD0, don't change clock, send init seq
 	SD_WAIT(SD_STAGE_SEND_INIT, SD_BUDGET_INIT_CMD,
-		SUNXI_SD_RINTSTS(0) & SUNXI_MMC_RINT_COMMAND_DONE);
-	SUNXI_SD_RINTSTS(0) = 0xffffffff;	// clear interrupts
+		SUNXI_SD_RINTSTS(sd_cur) & SUNXI_MMC_RINT_COMMAND_DONE);
+	SUNXI_SD_RINTSTS(sd_cur) = 0xffffffff;	// clear interrupts
 }
 
 /* MMC/SD commands */
@@ -693,6 +753,7 @@ void sd_send_init(void)
 #define CMD2	(2)			/* ALL_SEND_CID */
 #define CMD3	(3)			/* SEND_RELATIVE_ADDR */
 #define	ACMD41	(0x80+41)	/* SEND_OP_COND (SDC) */
+#define CMD6	(6)			/* SWITCH (eMMC bus width) */
 #define CMD7	(7)			/* SELECT_CARD */
 #define CMD8	(8)			/* SEND_IF_COND */
 #define CMD9	(9)			/* SEND_CSD */
@@ -712,13 +773,10 @@ void sd_send_init(void)
 #define CMD58	(58)		/* READ_OCR */
 #define ACMD6	(0x80+6)	/* SET_BUS_WIDTH */
 
-static
-DSTATUS Stat = STA_NOINIT;	/* Disk status */
-
-static
-BYTE CardType;			/* b0:MMC, b1:SDv1, b2:SDv2, b3:Block addressing */
-static DWORD sd_rca = 0;	/* RCA of the selected card, for the CMD55 prefix */
-
+// eMMC EXT_CSD / CMD6 SWITCH constants (Linux include/linux/mmc/mmc.h).
+#define EXT_CSD_BUS_WIDTH	183
+#define EXT_CSD_BUS_WIDTH_4	1
+#define MMC_SWITCH_MODE_WRITE_BYTE	3
 
 /*-----------------------------------------------------------------------*/
 /* Send a command packet to the card                                     */
@@ -767,7 +825,7 @@ BYTE send_cmd_data (		/* Returns command response (bit7==1:Send failed)*/
 
 	if (cmd & 0x80) {	/* ACMD<n> is the command sequense of CMD55-CMD<n> */
 		cmd &= 0x7F;
-		n = send_cmd(CMD55, sd_rca ? (sd_rca << 16) : 0);
+		n = send_cmd(CMD55, sd_rca[sd_cur] ? (sd_rca[sd_cur] << 16) : 0);
 		if (n) return n;
 	}
 
@@ -786,14 +844,14 @@ BYTE send_cmd_data (		/* Returns command response (bit7==1:Send failed)*/
 
 		cmdreg |= SUNXI_MMC_CMD_DATA_EXPIRE|SUNXI_MMC_CMD_WAIT_PRE_OVER;
 
-		SUNXI_SD_BLKSIZ(0) = bytes < 512 ? bytes : 512;
-		SUNXI_SD_BYTCNT(0) = bytes;
+		SUNXI_SD_BLKSIZ(sd_cur) = bytes < 512 ? bytes : 512;
+		SUNXI_SD_BYTCNT(sd_cur) = bytes;
 	}
 
-	SUNXI_SD_CMDARG(0) = arg;
+	SUNXI_SD_CMDARG(sd_cur) = arg;
 
 	debug("cmd reg %08X\n", cmdreg);
-	SUNXI_SD_CMD(0) = cmdreg;
+	SUNXI_SD_CMD(sd_cur) = cmdreg;
 
 	if (buf) {
 		const DWORD wait_bit = is_write ? SUNXI_MMC_STATUS_FIFO_FULL :
@@ -801,18 +859,18 @@ BYTE send_cmd_data (		/* Returns command response (bit7==1:Send failed)*/
 		DWORD *buf32 = (DWORD *)buf;
 		for (int i = 0; i < bytes / 4; ++i) {
 			SD_WAIT(SD_STAGE_FIFO, SD_BUDGET_FIFO,
-				!(SUNXI_SD_STATUS(0) & wait_bit));
+				!(SUNXI_SD_STATUS(sd_cur) & wait_bit));
 			if (!SD_WAIT_OK())
 				break;	/* the data-over wait reports the failure */
 			if (is_write)
-				SUNXI_SD_FIFO(0) = buf32[i];
+				SUNXI_SD_FIFO(sd_cur) = buf32[i];
 			else
-				buf32[i] = SUNXI_SD_FIFO(0);
+				buf32[i] = SUNXI_SD_FIFO(sd_cur);
 		}
 	}
 
 	SD_WAIT(SD_STAGE_CMD_DONE, SD_BUDGET_INIT_CMD,
-		SUNXI_SD_RINTSTS(0) & SUNXI_MMC_RINT_COMMAND_DONE);
+		SUNXI_SD_RINTSTS(sd_cur) & SUNXI_MMC_RINT_COMMAND_DONE);
 	if (!SD_WAIT_OK()) {
 		SD_ERROR_RESET();
 		return 0x80 | cmd;
@@ -825,7 +883,7 @@ BYTE send_cmd_data (		/* Returns command response (bit7==1:Send failed)*/
 		else
 			waitflag = SUNXI_MMC_RINT_DATA_OVER;
 		SD_WAIT(SD_STAGE_DATA_OVER, SD_BUDGET_DATA,
-			SUNXI_SD_RINTSTS(0) & waitflag);
+			SUNXI_SD_RINTSTS(sd_cur) & waitflag);
 		if (!SD_WAIT_OK()) {
 			SD_ERROR_RESET();
 			return 0x80 | cmd;
@@ -835,9 +893,9 @@ BYTE send_cmd_data (		/* Returns command response (bit7==1:Send failed)*/
 	// End of command: the FIFO reset only (its self-clear is polled,
 	// bounded); the card clock survives it, unlike the full reset of the
 	// error path.
-	SUNXI_SD_RINTSTS(0) = 0xffffffff;
+	SUNXI_SD_RINTSTS(sd_cur) = 0xffffffff;
 	SD_SOFT_RESET();	// reset FIFO
-	debug("resp0 %08X\n", SUNXI_SD_RESP0(0));
+	debug("resp0 %08X\n", SUNXI_SD_RESP0(sd_cur));
 
 	return 0;			/* Return with the response value */
 }
@@ -860,34 +918,61 @@ static BYTE send_cmd (
 
 
 /*-----------------------------------------------------------------------*/
+/* Map pdrv to the controller instance                                   */
+/*-----------------------------------------------------------------------*/
+
+// pdrv 0 = the SD slot (SDMMC_CONTROLLER), pdrv 1 = the eMMC
+// (EMMC_CONTROLLER). Returns 0 and sets sd_cur on success; non-zero for a
+// drive this driver does not drive (no eMMC on this board, or pdrv >= 2 which
+// is the USB backend). The caller must not touch the hardware then.
+static int select_instance (BYTE pdrv)
+{
+	if (pdrv == 0) {
+		sd_cur = SDMMC_CONTROLLER;
+		return 0;
+	}
+	if (pdrv == 1) {
+#if AWBM_BOARD_HAS_EMMC
+		sd_cur = EMMC_CONTROLLER;
+		return 0;
+#else
+		return 1;
+#endif
+	}
+	return 1;
+}
+
+
+/*-----------------------------------------------------------------------*/
 /* Get Disk Status                                                       */
 /*-----------------------------------------------------------------------*/
 
 DSTATUS mmc_disk_status (
-	BYTE pdrv			/* Drive number (always 0) */
+	BYTE pdrv			/* Physical drive number */
 )
 {
 	DSTATUS s;
 
-	if (pdrv) return STA_NOINIT;
+	if (select_instance(pdrv)) return STA_NOINIT;
 
 #ifdef AWBM_PLATFORM_h616
-	// BOARD-SPECIFIC (board.h): the card-detect switch answers in one pin
-	// read, so an empty slot is reported without the CMD13 below, which
-	// times out on every poll of a board with no card.
-	if (!sd_card_present()) {
-		Stat = STA_NOINIT;
-		return Stat;
+	// BOARD-SPECIFIC (board.h): the card-detect switch belongs to the SD
+	// slot (controller 0); the eMMC is soldered down and has no switch. An
+	// empty slot is reported without the CMD13 below, which times out on
+	// every poll of a board with no card.
+	if (sd_cur == 0 && !sd_card_present()) {
+		Stat[sd_cur] = STA_NOINIT;
+		return Stat[sd_cur];
 	}
 #endif
 
 	/* Check if the card is kept initialized */
-	s = Stat;
+	s = Stat[sd_cur];
 	if (!(s & STA_NOINIT)) {
-		if (send_cmd(CMD13, 0))	/* Read card status */
+		if (send_cmd(CMD13, sd_rca[sd_cur] << 16))	/* Read card status */
 			s = STA_NOINIT;
 	}
-	Stat = s;
+	Stat[sd_cur] = s;
 
 	return s;
 }
@@ -898,41 +983,101 @@ DSTATUS mmc_disk_status (
 /* Initialize Disk Drive                                                 */
 /*-----------------------------------------------------------------------*/
 
+// eMMC identification, after sd_send_init() has run CMD0: CMD1 with the full
+// voltage window until the card is ready, then CID / RCA / select / block
+// length, then a switch to the 4-bit bus. Returns 0 on success. eMMC is
+// block-addressed, so the caller sets CT_MMC | CT_BLOCK.
+static int emmc_identify (void)
+{
+	UINT tmr;
+
+	for (tmr = 1000; tmr; tmr--) {		/* Wait for leaving idle state */
+		if (send_cmd(CMD1, EMMC_VDD_WINDOW) == 0 &&
+		    (SUNXI_SD_RESP0(sd_cur) & OCR_BUSY))
+			break;
+		udelay(1000);
+	}
+	if (!tmr)
+		return 1;
+
+	if (send_cmd(CMD2, 0))			/* ALL_SEND_CID */
+		return 1;
+	udelay(1000);			// as in the SD path: let the R2 settle
+	if (send_cmd(CMD3, 1 << 16))		/* SET_RELATIVE_ADDR, RCA = 1 */
+		return 1;
+	sd_rca[sd_cur] = 1;
+	if (send_cmd(CMD7, sd_rca[sd_cur] << 16))	/* SELECT_CARD */
+		return 1;
+	if (send_cmd(CMD16, 512))			/* SET_BLOCKLEN */
+		return 1;
+
+	// CMD6 SWITCH, byte mode: EXT_CSD_BUS_WIDTH = 4-bit. The cmd-set bits
+	// [2:0] are left 0, the encoding u-boot's mmc_switch() uses.
+	if (send_cmd(CMD6, (MMC_SWITCH_MODE_WRITE_BYTE << 24) |
+			   (EXT_CSD_BUS_WIDTH << 16) |
+			   (EXT_CSD_BUS_WIDTH_4 << 8)) == 0) {
+		// The card holds DAT0 busy while it switches the bus; the
+		// controller's bus width must only follow once it has.
+		SD_OBSERVE(!(SUNXI_SD_STATUS(sd_cur) &
+			   SUNXI_MMC_STATUS_CARD_DATA_BUSY),
+			   SD_BUDGET_BUS_BUSY);
+		SUNXI_SD_CTYPE(sd_cur) = 1;
+#ifdef AWBM_PLATFORM_h616
+		sd_ctype[sd_cur] = 1;
+#endif
+	}
+	return 0;
+}
+
 DSTATUS mmc_disk_initialize (
-	BYTE pdrv		/* Physical drive nmuber (0) */
+	BYTE pdrv		/* Physical drive number */
 )
 {
 	BYTE ty, cmd;
 	UINT tmr, rca;
 	DSTATUS s;
 
-	if (pdrv) return RES_NOTRDY;
-
-#ifdef AWBM_PLATFORM_h616
-	// BOARD-SPECIFIC (board.h): with the card-detect switch saying "no
-	// card" the identification sequence below cannot succeed, and it costs
-	// seconds of command timeouts - leave immediately.
-	if (!sd_card_present())
+	if (select_instance(pdrv))
 		return STA_NOINIT;
+
+	if (sd_cur == 0) {
+#ifdef AWBM_PLATFORM_h616
+		// BOARD-SPECIFIC (board.h): with the card-detect switch saying
+		// "no card" the identification sequence below cannot succeed,
+		// and it costs seconds of command timeouts - leave immediately.
+		if (!sd_card_present())
+			return STA_NOINIT;
 #endif
+	}
 
 	udelay(1000);
 	init_port();
-	sd_rca = 0;
+	sd_rca[sd_cur] = 0;
 
-	sd_send_init();
+	sd_send_init();		/* CMD0 + init sequence, SD and eMMC alike */
+
+	if (sd_cur == EMMC_CONTROLLER) {
+		s = emmc_identify() ? STA_NOINIT : 0;
+		CardType[sd_cur] = s ? 0 : (CT_MMC | CT_BLOCK);
+#ifdef AWBM_PLATFORM_h616
+		if (!s)
+			sd_set_clock(SD_CLK_FAST);
+#endif
+		Stat[sd_cur] = s;
+		return s;
+	}
 
 	ty = 0;
 
 	if (send_cmd(CMD0, 0) == 0) {
 		if (send_cmd(CMD8, 0x1AA) == 0) {
-			if (SUNXI_SD_RESP0(0) == 0x01AA) {
+			if (SUNXI_SD_RESP0(sd_cur) == 0x01AA) {
 				for (tmr = 1000; tmr; tmr--) {			/* Wait for leaving idle state (ACMD41 with HCS bit) */
 					if (send_cmd(ACMD41, OCR_HCS | MMC_VDD_32_33 | MMC_VDD_33_34) == 0 &&
-					    (SUNXI_SD_RESP0(0) & OCR_BUSY)) break;
+					    (SUNXI_SD_RESP0(sd_cur) & OCR_BUSY)) break;
 					udelay(1000);
 				}
-				ty = SUNXI_SD_RESP0(0) & OCR_HCS ? CT_SD2 | CT_BLOCK : CT_SD2;
+				ty = SUNXI_SD_RESP0(sd_cur) & OCR_HCS ? CT_SD2 | CT_BLOCK : CT_SD2;
 			}
 		} else {							/* SDv1 or MMCv3 */
 			if (send_cmd(ACMD41, 0) == 0) 	{
@@ -942,7 +1087,7 @@ DSTATUS mmc_disk_initialize (
 			}
 			for (tmr = 1000; tmr; tmr--) {			/* Wait for leaving idle state */
 				if (send_cmd(cmd, 0) == 0 &&
-				    (SUNXI_SD_RESP0(0) & OCR_BUSY))
+				    (SUNXI_SD_RESP0(sd_cur) & OCR_BUSY))
 					break;
 				udelay(1000);
 			}
@@ -955,8 +1100,8 @@ DSTATUS mmc_disk_initialize (
 			// XXX: Find out what the proper procedure is at this point.
 			udelay(1000);
 			if (send_cmd(CMD3, 0) == 0) {
-				rca = SUNXI_SD_RESP0(0) >> 16;
-				sd_rca = rca;
+				rca = SUNXI_SD_RESP0(sd_cur) >> 16;
+				sd_rca[sd_cur] = rca;
 				if (send_cmd(CMD7, rca << 16) != 0)
 					ty = 0;
 			}
@@ -964,11 +1109,15 @@ DSTATUS mmc_disk_initialize (
 			ty = 0;
 	}
 	// Switch SD cards to 4-bit bus width (ACMD6 arg 2).
-	sd_ctype = 0;
+#ifdef AWBM_PLATFORM_h616
+	sd_ctype[sd_cur] = 0;
+#endif
 	if (ty && (ty & CT_SDC)) {
 		if (send_cmd(ACMD6, 2) == 0) {
-			SUNXI_SD_CTYPE(0) = 1;
-			sd_ctype = 1;
+			SUNXI_SD_CTYPE(sd_cur) = 1;
+#ifdef AWBM_PLATFORM_h616
+			sd_ctype[sd_cur] = 1;
+#endif
 		}
 	}
 #ifdef AWBM_PLATFORM_h616
@@ -976,9 +1125,9 @@ DSTATUS mmc_disk_initialize (
 		sd_set_clock(SD_CLK_FAST);
 	}
 #endif
-	CardType = ty;
+	CardType[sd_cur] = ty;
 	s = ty ? 0 : STA_NOINIT;
-	Stat = s;
+	Stat[sd_cur] = s;
 
 #ifdef DEBUG_READ_FIRST_BLOCK
 	printf("type %d\n", ty);
@@ -1004,15 +1153,16 @@ DSTATUS mmc_disk_initialize (
 /*-----------------------------------------------------------------------*/
 
 DRESULT mmc_disk_read (
-	BYTE pdrv,			/* Physical drive nmuber (0) */
+	BYTE pdrv,			/* Physical drive number */
 	BYTE *buff,			/* Pointer to the data buffer to store read data */
 	DWORD sector,		/* Start sector number (LBA) */
 	UINT count			/* Sector count (1..128) */
 )
 {
+	if (select_instance(pdrv)) return RES_NOTRDY;
 	if (disk_status(pdrv) & STA_NOINIT) return RES_NOTRDY;
 	if (!count) return RES_PARERR;
-	if (!(CardType & CT_BLOCK)) sector *= 512;	/* Convert LBA to byte address if needed */
+	if (!(CardType[sd_cur] & CT_BLOCK)) sector *= 512;	/* Convert LBA to byte address if needed */
 
 	if (count == 1) {
 		if (send_cmd_data(CMD17, sector, buff, 512) == 0)	/* READ_SINGLE_BLOCK */
@@ -1034,22 +1184,23 @@ DRESULT mmc_disk_read (
 /*-----------------------------------------------------------------------*/
 
 DRESULT mmc_disk_write (
-	BYTE pdrv,			/* Physical drive nmuber (0) */
-	const BYTE *buff,	/* Pointer to the data to be written */
+	BYTE pdrv,			/* Physical drive number */
+	const BYTE *buff,		/* Pointer to the data to be written */
 	DWORD sector,		/* Start sector number (LBA) */
 	UINT count			/* Sector count (1..128) */
 )
 {
+	if (select_instance(pdrv)) return RES_NOTRDY;
 	if (disk_status(pdrv) & STA_NOINIT) return RES_NOTRDY;
 	if (!count) return RES_PARERR;
-	if (!(CardType & CT_BLOCK)) sector *= 512;	/* Convert LBA to byte address if needed */
+	if (!(CardType[sd_cur] & CT_BLOCK)) sector *= 512;	/* Convert LBA to byte address if needed */
 
 	if (count == 1) {	/* Single block write */
 		if (send_cmd_data(CMD24, sector, (BYTE *)buff, 512) == 0)	/* WRITE_BLOCK */
 			count = 0;
 	}
 	else {				/* Multiple block write */
-		if (CardType & CT_SDC) send_cmd(ACMD23, count);
+		if (CardType[sd_cur] & CT_SDC) send_cmd(ACMD23, count);
 		if (send_cmd_data(CMD25, sector, (BYTE *)buff, count * 512) == 0) {	/* WRITE_MULTIPLE_BLOCK */
 			count = 0;
 		}
@@ -1065,7 +1216,7 @@ DRESULT mmc_disk_write (
 /*-----------------------------------------------------------------------*/
 
 DRESULT mmc_disk_ioctl (
-	BYTE pdrv,		/* Physical drive nmuber (0) */
+	BYTE pdrv,		/* Physical drive number */
 	BYTE cmd,		/* Control code */
 	void *buff		/* Buffer to send/receive control data */
 )
@@ -1074,7 +1225,7 @@ DRESULT mmc_disk_ioctl (
 	BYTE n, csd[16];
 	DWORD cs;
 
-
+	if (select_instance(pdrv)) return RES_NOTRDY;
 	if (disk_status(pdrv) & STA_NOINIT) return RES_NOTRDY;	/* Check if card is in the socket */
 
 	res = RES_ERROR;
@@ -1085,9 +1236,9 @@ DRESULT mmc_disk_ioctl (
 			break;
 
 		case GET_SECTOR_COUNT :	/* Get number of sectors on the disk (DWORD) */
-			if (send_cmd_data(CMD9, 0, csd, 16) == 0) {
-				if ((csd[0] >> 6) == 1) {	/* SDC ver 2.00 */
-					cs = csd[9] + ((WORD)csd[8] << 8) + ((DWORD)(csd[7] & 63) << 8) + 1;
+			if (send_cmd_data(CMD9, sd_rca[sd_cur] << 16, csd, 16) == 0) {
+				if ((csd[0] >> 6) == 1) {	/* SDC ver 2.00 / eMMC CSD v2 */
+					cs = csd[9] + ((WORD)csd[8] << 8) + ((DWORD)(csd[7] & 63) << 16) + 1;
 					*(DWORD*)buff = cs << 10;
 				} else {					/* SDC ver 1.XX or MMC */
 					n = (csd[5] & 15) + ((csd[10] & 128) >> 7) + ((csd[9] & 3) << 1) + 2;
@@ -1119,4 +1270,3 @@ void disk_timerproc (void)
 {
 	/* Nothing to do */
 }
-

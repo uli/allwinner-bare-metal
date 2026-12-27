@@ -63,5 +63,17 @@
 #define AWBM_BOARD_HAS_EMAC 1
 #endif
 
+// ---------------------------------------------------------------------------
+// eMMC
+//    mmc_sunxi.c drives the eMMC on mmc2 when this is 1. No current H3 board
+//    has one, so the fallback is 0. An H3 board with eMMC must be configured
+//    with LIBH3_MMC=off, so that fatfs/mmc_sunxi.c (which drives the eMMC) is
+//    built in place of the lib-h3 SD-only diskio; fs.c warns if that pairing
+//    is missed.
+// ---------------------------------------------------------------------------
+#ifndef AWBM_BOARD_HAS_EMMC
+#define AWBM_BOARD_HAS_EMMC 0
+#endif
+
 #endif  // __BOARD_H3_H__
 

@@ -39,11 +39,11 @@
 //     "adjust opp table for the h313 a bit so that it still runs stable"
 //
 // Not supported by this framework, so not described: the WiFi module on mmc1
-// (XR819/BCM4329, PG18 = WL_REG_ON, PG15 = WL_HOSTWAKE), the eMMC on mmc2
-// (8 bit, Port C), the AXP305 PMIC on r_rsb (address 0x745), the GPU
-// (mali-supply = reg_dcdcc), i2c3 and the IR receiver (the dts enables &ir
-// with rc-beelink-gs1, no H616 IR driver here). The LPDDR3 sibling of this
-// box (sun50i-h313-x96-q-lpddr3.dts) is a board file of its own.
+// (XR819/BCM4329, PG18 = WL_REG_ON, PG15 = WL_HOSTWAKE), the AXP305 PMIC on
+// r_rsb (address 0x745), the GPU (mali-supply = reg_dcdcc), i2c3 and the IR
+// receiver (the dts enables &ir with rc-beelink-gs1, no H616 IR driver
+// here). The eMMC on mmc2 is supported (section 3). The LPDDR3 sibling of
+// this box (sun50i-h313-x96-q-lpddr3.dts) is a board file of its own.
 // ---------------------------------------------------------------------------
 
 #ifndef __BOARD_X96Q_H__
@@ -110,10 +110,13 @@
 //
 //    &mmc1 is the WiFi module (PG0..PG5 + PG8..PG12, bus-width 4,
 //    non-removable, vqmmc = reg_vcc_wifi, mmc-pwrseq = wifi_pwrseq with
-//    PG18 = WL_REG_ON, PG15 = WL_HOSTWAKE) and &mmc2 the on-board eMMC
-//    (8 bit, Port C, cap-mmc-hw-reset). SDIO and eMMC access is not
-//    implemented in this framework; the AWBM_BOARD_WIFI_* knobs below
-//    document the module that the board does have.
+//    PG18 = WL_REG_ON, PG15 = WL_HOSTWAKE).
+//
+//    &mmc2 is the on-board eMMC (8 bit, Port C, cap-mmc-hw-reset,
+//    vmmc-supply = reg_dcdce). The eMMC is soldered down and has no
+//    card-detect switch; the driver muxes the Port C pins for SDC2 function 3
+//    and runs a 4-bit bus (PC5=CLK, PC6=CMD, PC10=D0, PC13=D1, PC15=D2,
+//    PC8=D3), which an 8-bit-wired eMMC also accepts.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_SDMMC_CONTROLLER 0  // SMHC0 at 0x04020000 (manual 5.1)
 #define AWBM_BOARD_SDMMC_PIN_PORT PORTF
@@ -127,6 +130,10 @@
 // What the slot is wired for (documentation; the driver deliberately runs a
 // 1-bit bus at 6 MHz, see board_opiz2.h section 3).
 #define AWBM_BOARD_SDMMC_BUS_WIDTH 4
+// eMMC on mmc2 (SMHC2 at 0x04022000), FatFs volume "emmc". The driver
+// hardcodes the controller (mmc2) and the Port C pin mux from the platform;
+// the board only states that an eMMC is present.
+#define AWBM_BOARD_HAS_EMMC 1
 #define AWBM_BOARD_WIFI_SDMMC_CONTROLLER 1
 #define AWBM_BOARD_WIFI_POWER_PORT PORTG
 #define AWBM_BOARD_WIFI_POWER_PIN 18  // WL_REG_ON, active high

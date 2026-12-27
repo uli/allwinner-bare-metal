@@ -156,6 +156,14 @@
 #ifndef AWBM_BOARD_HAS_LEDS
 #define AWBM_BOARD_HAS_LEDS 1
 #endif
+// Does this board have an eMMC on mmc2? mmc_sunxi.c drives it (pdrv 1,
+// FatFs volume "emmc") when this is 1. Which controller carries the eMMC
+// (mmc2 on both H3 and H616) and the pin mux are properties of the SoC, not
+// of the board: the driver hardcodes them, so a board only states that its
+// eMMC exists. A board without eMMC leaves this at the fallback 0.
+#ifndef AWBM_BOARD_HAS_EMMC
+#define AWBM_BOARD_HAS_EMMC 0
+#endif
 // Does this board have an Ethernet MAC/PHY wired at all? network.c brings the
 // EMAC, its MDIO bus and lwIP up only when this is 1. A board with no
 // Ethernet must say so here: phy_probe() scans MDIO 0..31, and an unpopulated
@@ -199,4 +207,3 @@
 #endif  // AWBM_PLATFORM_h3
 
 #endif  // __BOARD_H__
-

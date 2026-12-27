@@ -61,12 +61,15 @@
 #define AWBM_BOARD_HAS_LEDS 1
 
 // ---------------------------------------------------------------------------
-// 3. SD card slot (mmc0 = SMHC0) and the WiFi module
+// 3. SD card slot (mmc0 = SMHC0), the eMMC on mmc2 and the WiFi module
 //    dts: &mmc0 { broken-cd; bus-width = <4>; } - no card-detect switch, so
 //    AWBM_BOARD_SDMMC_CD_ENABLED is 0 and sd_card_present() reports "card in"
 //    unconditionally (the same choice as board_opiz3.h). The PF0..PF5 wiring
 //    and the function select are board_x96q.h's. &mmc1 is the WiFi module
-//    (PG18 = WL_REG_ON), as on the DDR3 board.
+//    (PG18 = WL_REG_ON), as on the DDR3 board. &mmc2 is the on-board eMMC
+//    (8 bit, Port C, cap-mmc-hw-reset), soldered down with no card-detect
+//    switch; the driver muxes the Port C pins for SDC2 function 3 and runs a
+//    4-bit bus, exactly as on board_x96q.h.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_SDMMC_CONTROLLER 0
 #define AWBM_BOARD_SDMMC_PIN_PORT PORTF
@@ -78,6 +81,10 @@
 #define AWBM_BOARD_SDMMC_CD_PIN 6
 #define AWBM_BOARD_SDMMC_CD_ACTIVE_LOW 1
 #define AWBM_BOARD_SDMMC_BUS_WIDTH 4
+// eMMC on mmc2 (SMHC2 at 0x04022000), FatFs volume "emmc". The driver
+// hardcodes the controller and the Port C pin mux from the platform; the board
+// only states that an eMMC is present.
+#define AWBM_BOARD_HAS_EMMC 1
 #define AWBM_BOARD_WIFI_SDMMC_CONTROLLER 1
 #define AWBM_BOARD_WIFI_POWER_PORT PORTG
 #define AWBM_BOARD_WIFI_POWER_PIN 18

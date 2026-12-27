@@ -35,9 +35,10 @@
 //   H616_User_Manual_V1.0_cleaned.txt - the SoC side of every knob.
 //
 // Not supported by this framework, so not described: the WiFi/BT module on
-// mmc1 (wlan_regon PG18, wlan_hostwake PG15, bt_rst PG19), the eMMC on mmc2
-// (8 bit, Port C), the AXP806 PMIC on the RSB bus, the GPU, i2c3 (the AC200's
-// bus is used by the ethernet driver only), the IR receiver and the GPIO keys.
+// mmc1 (wlan_regon PG18, wlan_hostwake PG15, bt_rst PG19), the AXP806 PMIC on
+// the RSB bus, the GPU, i2c3 (the AC200's bus is used by the ethernet driver
+// only), the IR receiver and the GPIO keys. The eMMC on mmc2 is supported
+// (section 3).
 // ---------------------------------------------------------------------------
 
 #ifndef __BOARD_H96_H__
@@ -88,9 +89,13 @@
 //    pad for pad, including the card-detect switch on PF6 (active low, the
 //    driver pulls it up).
 //
-//    sdmmc@04021000 (sdc1) is the WiFi module (PG0..PG5, PG18 = WL_REG_ON) and
-//    sdmmc@04022000 (sdc2) the on-board eMMC (8 bit, Port C); neither is
-//    driven by this framework.
+//    sdmmc@04021000 (sdc1) is the WiFi module (PG0..PG5, PG18 = WL_REG_ON).
+//
+//    sdmmc@04022000 (sdc2) the on-board eMMC (8 bit, Port C,
+//    cap-mmc-highspeed, max-frequency 50MHz, no-sd/no-sdio,
+//    sunxi-dis-signal-vol-sw). The driver muxes the Port C pins for SDC2
+//    function 3 and runs a 4-bit bus (PC5=CLK, PC6=CMD, PC10=D0, PC13=D1,
+//    PC15=D2, PC8=D3), which an 8-bit-wired eMMC also accepts.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_SDMMC_CONTROLLER 0  // SMHC0 at 0x04020000 (manual 5.1)
 #define AWBM_BOARD_SDMMC_PIN_PORT PORTF
@@ -107,6 +112,10 @@
 #define AWBM_BOARD_WIFI_SDMMC_CONTROLLER 1
 #define AWBM_BOARD_WIFI_POWER_PORT PORTG
 #define AWBM_BOARD_WIFI_POWER_PIN 18  // WL_REG_ON, active high
+// eMMC on mmc2 (SMHC2 at 0x04022000), FatFs volume "emmc". The driver
+// hardcodes the controller (mmc2) and the Port C pin mux from the platform;
+// the board only states that an eMMC is present.
+#define AWBM_BOARD_HAS_EMMC 1
 
 // ---------------------------------------------------------------------------
 // 4. Ethernet: EMAC1 with the X-Powers AC200's internal 100 MBit EPHY

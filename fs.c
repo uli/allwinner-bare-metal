@@ -14,7 +14,12 @@
 #define AWBM_HAS_USB_STORAGE
 #endif
 
+#if defined(LIBH3_MMC) && AWBM_BOARD_HAS_EMMC
+#warning "This board has eMMC but LIBH3_MMC=1 selects the lib-h3 MMC driver, which drives the SD slot only; reconfigure with LIBH3_MMC=off so fatfs/mmc_sunxi.c (which also drives the eMMC) is built."
+#endif
+
 FATFS Fatfs;
+FATFS EmmcFs;
 
 #ifdef AWBM_PLATFORM_h616
 // BOARD-SPECIFIC (board.h): the SD socket's card-detect pin and its
@@ -61,16 +66,45 @@ int fs_init(void)
   }
 #endif
 
+  // The eMMC is soldered down and independent of the SD slot: probe and
+  // mount it first, so a board with eMMC but no card still gets /emmc.
+  // fs_init() returns the SD slot's status (test.c's "NO CARD" verdict).
+#if AWBM_BOARD_HAS_EMMC
+  {
+    static int emmc_ready;
+    if (!emmc_ready) {
+      DSTATUS est = disk_initialize(1);
+      if (est == 0) {
+        emmc_ready = 1;
+        // opt=1: mount now and report the real FRESULT, so a non-FAT or
+        // raw eMMC is named instead of failing later at first access.
+        FRESULT fr = f_mount(&EmmcFs, "/emmc", 1);
+        if (fr == FR_OK)
+          printf("eMMC: mounted at /emmc\n");
+        else if (fr == FR_NO_FILESYSTEM)
+          printf("eMMC: no FAT filesystem (raw or non-FAT data)\n");
+        else
+          printf("eMMC: mount failed (%d)\n", fr);
+      } else {
+        printf("eMMC: not present or init failed (0x%02x)\n", est);
+      }
+    }
+  }
+#endif
+
   DSTATUS st = disk_initialize(0);
   if (st != 0)
     return st;
   printf("SD initialized\n");
   f_mount(&Fatfs, "/sd", 0);
+
   return 0;
 }
 
 int fs_deinit(void)
 {
+  // Card-out path: the SD slot's volume. The eMMC is soldered down and stays
+  // mounted across card insert/remove cycles.
   f_unmount(0);
   return 0;
 }

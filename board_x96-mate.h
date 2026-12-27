@@ -26,11 +26,12 @@
 //   H616_User_Manual_V1.0_cleaned.txt: the SoC side of every knob
 //
 // Not supported by this framework, so not described: the WiFi module on mmc1
-// (XR819/BCM4329, PG18 = WL_REG_ON, PG15 = WL_HOSTWAKE), the eMMC on mmc2
-// (8 bit, Port C), the AXP305 PMIC on r_rsb (address 0x745), the GPU
-// (mali-supply = reg_dcdcc), i2c3, the Bluetooth on uart1, the IR receiver
+// (XR819/BCM4329, PG18 = WL_REG_ON, PG15 = WL_HOSTWAKE), the AXP305 PMIC on
+// r_rsb (address 0x745), the GPU (mali-supply = reg_dcdcc), i2c3, the
+// Bluetooth on uart1, the IR receiver
 // (the dts enables &ir with rc-beelink-gs1, no H616 IR driver here) and the
-// openvfd front-panel display on PH11/PH12.
+// openvfd front-panel display on PH11/PH12. The eMMC on mmc2 is supported
+// (section 3).
 // ---------------------------------------------------------------------------
 
 #ifndef __BOARD_X96_MATE_H__
@@ -83,8 +84,12 @@
 //    wiring and function select 2 are the reference board's (PF0 = D1, PF1 =
 //    D0, PF2 = CLK, PF3 = CMD, PF4 = D3, PF5 = D2).
 //
-//    &mmc1 is the WiFi module (XR819, PG18 = WL_REG_ON) and &mmc2 the on-board
-//    eMMC (8 bit, Port C); neither is driven by this framework.
+//    &mmc1 is the WiFi module (XR819, PG18 = WL_REG_ON).
+//
+//    &mmc2 is the on-board eMMC (8 bit, Port C). The driver muxes the Port C
+//    pins for SDC2 function 3 and runs a 4-bit bus (PC5=CLK, PC6=CMD,
+//    PC10=D0, PC13=D1, PC15=D2, PC8=D3), which an 8-bit-wired eMMC also
+//    accepts.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_SDMMC_CONTROLLER 0  // SMHC0 at 0x04020000 (manual 5.1)
 #define AWBM_BOARD_SDMMC_PIN_PORT PORTF
@@ -98,6 +103,12 @@
 // What the slot is wired for (documentation; the driver deliberately runs a
 // 1-bit bus at 6 MHz, see board_opiz2.h section 3).
 #define AWBM_BOARD_SDMMC_BUS_WIDTH 4
+// eMMC on mmc2 (SMHC2 at 0x04022000), FatFs volume "emmc". The driver
+// hardcodes the controller (mmc2) and the Port C pin mux from the platform;
+// the board only states that an eMMC is present. An 8-bit bus would put D7 on
+// PC16, which is this board's USB VBUS pad, so the driver runs the 4-bit bus
+// (D0..D3 on PC10/PC13/PC15/PC8), which avoids it.
+#define AWBM_BOARD_HAS_EMMC 1
 #define AWBM_BOARD_WIFI_SDMMC_CONTROLLER 1
 #define AWBM_BOARD_WIFI_POWER_PORT PORTG
 #define AWBM_BOARD_WIFI_POWER_PIN 18  // WL_REG_ON, active high
