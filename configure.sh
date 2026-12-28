@@ -137,14 +137,18 @@ EOT
 # -fno-stack-protector / -fno-sanitize=undefined neutralize STACK_PROT=1 /
 # UBSAN=1, whose guards and handlers live in libraries the SPL does not link.
 if test "$PLATFORM" == h616; then
-SPL_SOURCES="h616_spl_head.S h616_spl.c h616_spl_sys.c h616_dram.c ports.c fatfs/mmc_sunxi.c"
+  SPL_NAME="h616_spl"
+  SPL_SOURCES="h616_spl_head.S h616_spl.c h616_spl_sys.c h616_dram.c spl_support.c ports.c fatfs/mmc_sunxi.c"
+fi
+
+if test -n "$SPL_SOURCES"; then
 cat <<EOT >>build.ninja.common
 rule spl_cc
   depfile = \$out.d
   command = $CC -MD -MF \$out.d \$aw_cflags -fno-stack-protector -fno-sanitize=undefined -ffreestanding -c \$in -o \$out
 
 rule spl_link
-  command = $CC \$aw_cflags -nostdlib -T $OSDIR/linker_h616_spl.ld -Wl,--build-id=none -o \$out \$in
+  command = $CC \$aw_cflags -nostdlib -T $OSDIR/linker_${SPL_NAME}.ld -Wl,--build-id=none -o \$out \$in
 
 rule spl_bin
   command = $OBJCOPY -O binary \$in \$out
@@ -195,7 +199,7 @@ rule sdimg
             rm -f \$out.fs ; \$
             parted -s "\$out" mklabel msdos ; \$
             parted -s "\$out" mkpart primary fat32 4 67 ; \$
-            dd status=none if=$OSDIR/sunxi-spl.bin of="\$out" conv=notrunc bs=1024 seek=8 ; \$
+            dd status=none if=$OBJDIR/$SPL_NAME.bin of="\$out" conv=notrunc bs=1024 seek=8 ; \$
             dd status=none if="\$in" of="\$out" conv=notrunc bs=1024 seek=40 ; \$
             test ! -e "\$initfs_dir" || mcopy -s -i \${out}@@4M \$initfs_dir/* ::
 
@@ -224,7 +228,7 @@ cat <<EOT >>build.ninja.common
 # DOCUMENTATION ONLY - no edge uses this rule: it runs "sudo sunxi-fel", so
 # flashing a board is a deliberate host command.
 rule upload
-  command = for i in 1 2 3 4 5 ; do sudo sunxi-fel -v -p spl $OSDIR/sunxi-spl.bin write $AWBM_LOAD_ADDR \$
+  command = for i in 1 2 3 4 5 ; do sudo sunxi-fel -v -p spl $OBJDIR/$SPL_NAME.bin write $AWBM_LOAD_ADDR \$
             \$in exe $AWBM_LOAD_ADDR && break ; sleep .5 ; done
   pool = console
 EOT
@@ -290,7 +294,7 @@ done
 
 test "$PLATFORM" != h616 && lib_phony_targets=" lib-h3/lib-h3/lib_h3/libh3.a lib-h3/lib-arm/lib_h3/libarm.a"
 
-test "$PLATFORM" == h616 && spl_phony_targets=" $OBJDIR/h616_spl.bin"
+test -n "$SPL_NAME" && spl_phony_targets=" $OBJDIR/$SPL_NAME.bin"
 
 cat <<EOT >build.ninja
 cflags = $COMPILER_CFLAGS
@@ -353,9 +357,9 @@ if test -n "$SPL_SOURCES"; then
     spl_obj_list="$spl_obj_list $OBJDIR/spl/${s%.*}.o"
     echo "build $OBJDIR/spl/${s%.*}.o: spl_cc $s"
   done
-  echo "build $OBJDIR/h616_spl.elf: spl_link$spl_obj_list"
-  echo "build $OBJDIR/h616_spl.raw: spl_bin $OBJDIR/h616_spl.elf"
-  echo "build $OBJDIR/h616_spl.bin: spl_head $OBJDIR/h616_spl.raw"
+  echo "build $OBJDIR/$SPL_NAME.elf: spl_link$spl_obj_list"
+  echo "build $OBJDIR/$SPL_NAME.raw: spl_bin $OBJDIR/$SPL_NAME.elf"
+  echo "build $OBJDIR/$SPL_NAME.bin: spl_head $OBJDIR/$SPL_NAME.raw"
 } >>build.ninja
 fi
 
@@ -396,7 +400,7 @@ cat >>build.ninja <<EOT
 # The SPL is an order-only input: rule sdimg uses \$in as the .uimg's path
 # and hardcodes the SPL's, so it must not become a normal input.
 build $OBJDIR/$example_name.uimg: uimg $OBJDIR/$example_name.bin
-build $OBJDIR/$example_name.sdimg: sdimg $OBJDIR/$example_name.uimg | $OBJDIR/h616_spl.bin
+build $OBJDIR/$example_name.sdimg: sdimg $OBJDIR/$example_name.uimg | $OBJDIR/$SPL_NAME.bin
 build examples/$example_name/$example_name: phony $OBJDIR/$example_name.sdimg
 EOT
 fi
