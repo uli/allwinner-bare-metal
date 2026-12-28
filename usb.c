@@ -605,8 +605,35 @@ DSTATUS usb_disk_initialize(BYTE pdrv)
 
 DRESULT usb_disk_ioctl ( BYTE pdrv, BYTE cmd, void *buff )
 {
-  (void) pdrv; (void) buff;
-  return (cmd == CTRL_SYNC) ? RES_OK : RES_ERROR;
+  struct usb_drive_t *dr = &usb_drives[pdrv - 2];
+
+  if (!dr->dev_addr)
+    return RES_NOTRDY;
+
+  switch (cmd) {
+  case CTRL_SYNC:
+    return RES_OK;
+
+  case GET_SECTOR_COUNT:
+  {
+    uint32_t last_lba, block_size;
+    if (tuh_msc_get_capacity(dr->dev_addr, &last_lba, &block_size) != TUSB_ERROR_NONE)
+      return RES_ERROR;
+    // f_mkfs()/f_fdisk() count 512-byte sectors and the MSC block size is 512
+    // (usb.h), so the sector count is last_lba + 1.
+    *(DWORD*)buff = last_lba + 1;
+    return RES_OK;
+  }
+
+  case GET_BLOCK_SIZE:
+    // A USB mass storage device has no known erase block; 1 sector is a valid,
+    // unaligned choice for f_mkfs().
+    *(DWORD*)buff = 1;
+    return RES_OK;
+
+  default:
+    return RES_ERROR;
+  }
 }
 
 /*
