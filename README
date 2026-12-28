@@ -22,6 +22,25 @@ has, and startup() prints the revision it found. Building and flashing:
   ninja examples/<name>/<name>
   dd if=build/<name>.sdimg of=/dev/sdX bs=1M
 
+The H3 has its own first stage too. The Allwinner BROM of the H3 runs in
+AArch32 at Secure Supervisor mode (PL1) and loads the SPL from byte 8 KiB of
+the card into SRAM A1 at 0x0; h3_spl_head.S, h3_spl.c, h3_spl_sys.c and
+h3_dram.c (packaged by mksunxihead.py) bring up the clocks, the DDR3 memory
+controller and the SD card, then load the application image from byte 40 KiB
+and enter it at Secure Supervisor mode, the level the BROM left the core at
+and the state the framework runs in. The H3's DRAM controller is a Synopsys
+DesignWare uDRCC, a different controller from the H616's, so h3_dram.c is a
+separate port (of u-boot's dram_sunxi_dw.c plus its DDR3-1333 timings); the
+two SPLs share the console, the fatal-error handling and the memory helpers
+through spl.h and spl_support.c. Over USB the H3 SPL is used like the H616
+one: it brings up clocks and DRAM, sees that the BROM's FEL loop is waiting
+(sunxi-fel rewrote the eGON header magic), and hands the board back with the
+DRAM live instead of waiting on a card that is not there:
+
+  sunxi-fel spl build/h3_spl.bin
+  sunxi-fel write 0x40000000 <name>.bin
+  sunxi-fel exe 0x40000000
+
 Boards are described one per file, and the board is part of the configuration.
 board.h is the board layer that selects the file: this tree has the OrangePi
 Zero2 (Allwinner H616), the framework's reference board, in board_opiz2.h (its

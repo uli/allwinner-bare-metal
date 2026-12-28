@@ -128,17 +128,21 @@ rule bin
   command = $OBJCOPY -O binary --remove-section .uncached \$in \$out
 EOT
 
-# The H616 SPL (PLATFORM=h616 only): the BROM (AArch32 at EL3) loads it from
-# byte 8 KiB of the SD card into SRAM A1 and enters it when the head says
-# "eGON.BT0"; it brings up clocks/DRAM, loads the application image from byte
-# 40 KiB and enters it at AArch32 EL3 (boot.S does the EL3 -> Non-secure EL1
-# hand-off). It links no library; its objects go to $OBJDIR/spl/ because
-# ports.c and fatfs/mmc_sunxi.c are also framework sources.
+# The SPL: the BROM loads it from byte 8 KiB of the SD card into SRAM A1 and
+# enters it when the head says "eGON.BT0"; it brings up clocks/DRAM, loads the
+# application image from byte 40 KiB and enters it (the H616 at AArch32 EL3,
+# where boot.S does the EL3 -> Non-secure EL1 hand-off; the H3 in Secure SVC
+# mode, where there is no hand-off). It links no library; its objects go to
+# $OBJDIR/spl/ because ports.c and fatfs/mmc_sunxi.c are also framework
+# sources.
 # -fno-stack-protector / -fno-sanitize=undefined neutralize STACK_PROT=1 /
 # UBSAN=1, whose guards and handlers live in libraries the SPL does not link.
 if test "$PLATFORM" == h616; then
   SPL_NAME="h616_spl"
   SPL_SOURCES="h616_spl_head.S h616_spl.c h616_spl_sys.c h616_dram.c spl_support.c ports.c fatfs/mmc_sunxi.c"
+elif test "$PLATFORM" == h3; then
+  SPL_NAME="h3_spl"
+  SPL_SOURCES="h3_spl_head.S h3_spl.c h3_spl_sys.c h3_dram.c spl_support.c ports.c fatfs/mmc_sunxi.c"
 fi
 
 if test -n "$SPL_SOURCES"; then
@@ -184,7 +188,6 @@ fi
 # .sdimg layout: the SPL at byte 8 KiB (where the Allwinner BROM looks), the
 # .uimg the SPL loads at byte 40 KiB, a FAT32 partition from 4 MiB.
 
-if test "$PLATFORM" != h616; then
 cat <<EOT >>build.ninja.common
 rule uimg
   command = mkimage -A arm -O u-boot -T firmware -d \$in \$out -C none -a $AWBM_LOAD_ADDR
@@ -204,25 +207,6 @@ rule sdimg
             test ! -e "\$initfs_dir" || mcopy -s -i \${out}@@4M \$initfs_dir/* ::
 
 EOT
-else
-cat <<EOT >>build.ninja.common
-rule uimg
-  command = mkimage -A arm -O u-boot -T firmware -d \$in \$out -C none -a $AWBM_LOAD_ADDR
-
-rule sdimg
-  command = dd status=none if=/dev/zero of=\$out.fs bs=1M count=60 ; \$
-            mkfs.vfat -F 32 \$out.fs ; \$
-            dd status=none if=/dev/zero of="\$out" bs=1M count=4 ; \$
-            cat \$out.fs >>"\$out" ; \$
-            rm -f \$out.fs ; \$
-            parted -s "\$out" mklabel msdos ; \$
-            parted -s "\$out" mkpart primary fat32 4 67 ; \$
-            dd status=none if=$OBJDIR/h616_spl.bin of="\$out" conv=notrunc bs=1024 seek=8 ; \$
-            dd status=none if="\$in" of="\$out" conv=notrunc bs=1024 seek=40 ; \$
-            test ! -e "\$initfs_dir" || mcopy -s -i \${out}@@4M \$initfs_dir/* ::
-
-EOT
-fi
 
 cat <<EOT >>build.ninja.common
 # DOCUMENTATION ONLY - no edge uses this rule: it runs "sudo sunxi-fel", so
@@ -389,13 +373,6 @@ build $OBJDIR/$example_name.elf: link$example_objs | libos.a
   libs = -L$OBJDIR
 build $OBJDIR/$example_name.bin: bin $OBJDIR/$example_name.elf
 EOT
-if test "$PLATFORM" != h616; then
-cat >>build.ninja <<EOT
-build $OBJDIR/$example_name.uimg: uimg $OBJDIR/$example_name.bin
-build $OBJDIR/$example_name.sdimg: sdimg $OBJDIR/$example_name.uimg
-build examples/$example_name/$example_name: phony $OBJDIR/$example_name.sdimg
-EOT
-else
 cat >>build.ninja <<EOT
 # The SPL is an order-only input: rule sdimg uses \$in as the .uimg's path
 # and hardcodes the SPL's, so it must not become a normal input.
@@ -403,7 +380,6 @@ build $OBJDIR/$example_name.uimg: uimg $OBJDIR/$example_name.bin
 build $OBJDIR/$example_name.sdimg: sdimg $OBJDIR/$example_name.uimg | $OBJDIR/$SPL_NAME.bin
 build examples/$example_name/$example_name: phony $OBJDIR/$example_name.sdimg
 EOT
-fi
 cat >>build.ninja <<EOT
 build examples/$example_name/$example_name.upload: phony $OBJDIR/$example_name.bin
 

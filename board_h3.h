@@ -43,6 +43,42 @@
   (0x01C28000 + AWBM_BOARD_UART_INDEX * 0x400)
 #endif
 
+//    The console pins and the baud rate, which the SPL (h3_spl_sys.c) and the
+//    application's uart_init() both need. The H3 BROM leaves the pins in their
+//    reset state, so a stage that prints has to mux them itself. UART0 is on
+//    PA4 = TX / PA5 = RX, function 2, off the 24 MHz oscillator: divisor
+//    24e6 / (16 * 115200) = 13. (uart.c hardcodes the same pins for the H3.)
+#ifndef AWBM_BOARD_UART_BAUD
+#define AWBM_BOARD_UART_BAUD 115200
+#endif
+#ifndef AWBM_BOARD_UART_CLK_HZ
+#define AWBM_BOARD_UART_CLK_HZ 24000000
+#endif
+#ifndef AWBM_BOARD_UART_DIVISOR
+#define AWBM_BOARD_UART_DIVISOR \
+  (AWBM_BOARD_UART_CLK_HZ / (16 * AWBM_BOARD_UART_BAUD))
+#endif
+#ifndef AWBM_BOARD_UART_TX_PORT
+#define AWBM_BOARD_UART_TX_PORT PORTA
+#endif
+#ifndef AWBM_BOARD_UART_TX_PIN
+#define AWBM_BOARD_UART_TX_PIN 4
+#endif
+#ifndef AWBM_BOARD_UART_RX_PORT
+#define AWBM_BOARD_UART_RX_PORT PORTA
+#endif
+#ifndef AWBM_BOARD_UART_RX_PIN
+#define AWBM_BOARD_UART_RX_PIN 5
+#endif
+#ifndef AWBM_BOARD_UART_PIN_MUX
+#define AWBM_BOARD_UART_PIN_MUX 2
+#endif
+// RX must not float when nothing is attached (u-boot's H3 gpio_init() pulls it
+// up too).
+#ifndef AWBM_BOARD_UART_RX_PULL_UP
+#define AWBM_BOARD_UART_RX_PULL_UP 1
+#endif
+
 // ---------------------------------------------------------------------------
 // 6. Display, the audio the board wires to it
 //    The shared display block gates the HDMI audio stream on this knob, so
@@ -73,6 +109,104 @@
 // ---------------------------------------------------------------------------
 #ifndef AWBM_BOARD_HAS_EMMC
 #define AWBM_BOARD_HAS_EMMC 0
+#endif
+
+// ---------------------------------------------------------------------------
+// 7. Where the application is loaded, and the SD-card boot layout
+//    The H3 application is loaded at the DRAM base, the same as the H616 one.
+//    Two ways to start an H3 application:
+//      - from an AArch32 U-Boot: fatload + "go" (no shim: the H3 U-Boot is
+//        AArch32 and enters the framework's state directly),
+//      - straight from the SD card: the vendor BROM (AArch32 Secure SVC) loads
+//        the SPL (h3_spl_head.S) from AWBM_BOARD_SPL_SD_SECTOR into SRAM A1;
+//        that SPL brings up DRAM, loads the application from
+//        AWBM_BOARD_APP_SD_SECTOR and enters it in Secure SVC mode (h3_spl.c).
+// ---------------------------------------------------------------------------
+#ifndef AWBM_BOARD_DRAM_BASE
+#define AWBM_BOARD_DRAM_BASE 0x40000000
+#endif
+// Sanity floor for the DRAM the SPL's probe has to find. The reference board
+// (OrangePi One) has 1 GiB; half of that is a lenient floor that still catches
+// a controller that came up with no memory at all.
+#ifndef AWBM_BOARD_DRAM_SIZE_MIN
+#define AWBM_BOARD_DRAM_SIZE_MIN 0x20000000
+#endif
+#ifndef AWBM_BOARD_LOAD_ADDR
+#define AWBM_BOARD_LOAD_ADDR 0x40000000
+#endif
+
+// ---------------------------------------------------------------------------
+// 7b. Direct SD-card boot, the SPL of h3_spl_head.S / h3_spl.c.
+//     The BROM loads the first stage from sector AWBM_BOARD_SPL_SD_SECTOR
+//     (byte 8 KiB) into SRAM A1 at AWBM_BOARD_SPL_LOAD_ADDR and runs it there
+//     when the 96-byte head says "eGON.BT0" (struct boot_file_head,
+//     u-boot/include/sunxi_image.h). Same byte offsets as rule sdimg uses, so
+//     both platforms share one SD-card layout:
+//       byte 8 KiB   = the SPL,
+//       byte 40 KiB  = the application (a legacy uImage, rule uimg),
+//       byte 4 MiB   = the FAT32 partition.
+//     The H3 BROM does no DRAM bring-up, so the SPL must do it (h3_dram.c) and
+//     runs at the 24 MHz oscillator.
+// ---------------------------------------------------------------------------
+// SRAM A1 is 0x00000000-0x0000ffff (datasheet 4.1); the BROM loads 32 KiB of
+// the boot device into it. The SPL image occupies the bottom, the stack grows
+// down from the top. (u-boot's SPL_MAX_SIZE for SRAM at 0 is 0x5fa0: 32 KiB
+// minus the stack the BROM's hand-over leaves.)
+#ifndef AWBM_BOARD_SPL_LOAD_ADDR
+#define AWBM_BOARD_SPL_LOAD_ADDR 0x00000000
+#endif
+#ifndef AWBM_BOARD_SPL_SRAM_SIZE
+#define AWBM_BOARD_SPL_SRAM_SIZE 0x8000 // 32 KiB SRAM A1
+#endif
+#ifndef AWBM_BOARD_SPL_STACK_TOP
+#define AWBM_BOARD_SPL_STACK_TOP \
+  (AWBM_BOARD_SPL_LOAD_ADDR + AWBM_BOARD_SPL_SRAM_SIZE)
+#endif
+// sizeof(struct boot_file_head) of u-boot/include/sunxi_image.h. The BROM
+// executes the image's first instruction, which must branch over this head.
+#ifndef AWBM_BOARD_SPL_HEAD_SIZE
+#define AWBM_BOARD_SPL_HEAD_SIZE 0x60
+#endif
+// 8 KiB / 512 = sector 16, where the BROM looks for the head.
+#ifndef AWBM_BOARD_SPL_SD_SECTOR
+#define AWBM_BOARD_SPL_SD_SECTOR 16
+#endif
+// Byte offset and sector of the application image, the slot rule sdimg writes
+// it to and the slot the SPL's second stage comes from.
+#ifndef AWBM_BOARD_APP_SD_BYTE
+#define AWBM_BOARD_APP_SD_BYTE 0xa000 // 40 KiB
+#endif
+#ifndef AWBM_BOARD_APP_SD_SECTOR
+#define AWBM_BOARD_APP_SD_SECTOR (AWBM_BOARD_APP_SD_BYTE / 512)
+#endif
+// dram_size of the vendor head, in MiB. Not read by this SoC's BROM, written
+// for the vendor tools; the SPL detects the real size by itself.
+#ifndef AWBM_BOARD_SPL_DRAM_SIZE_MIB
+#define AWBM_BOARD_SPL_DRAM_SIZE_MIB 1024
+#endif
+// Frequency the SPL runs at, in MHz. u-boot's clock_init_safe() ->
+// clock_set_pll1(408000000). At AWBM_BOARD_APP_CPU_FREQ_MHZ == 0 this is also
+// the frequency the application runs at.
+#ifndef AWBM_BOARD_SPL_CPU_FREQ_MHZ
+#define AWBM_BOARD_SPL_CPU_FREQ_MHZ 408
+#endif
+// CPU frequency (MHz) the SPL switches to right before it enters the
+// application, hence the frequency the application runs at. 0 = keep
+// AWBM_BOARD_SPL_CPU_FREQ_MHZ. u-boot's H3 SPL ends with
+// clock_set_pll1(get_board_sys_clk()) at CONFIG_SYS_CLK_FREQ (1008 MHz by
+// default for this SoC, arch/arm/mach-sunxi/Kconfig), but it does so behind an
+// AXP152 PMIC it programs itself; this framework drives no PMIC, so the
+// generic board stays at the SPL frequency and a board whose CPU rail is known
+// to suit 1008 MHz names it here.
+// BOARD-SPECIFIC (depends on the CPU core rail)
+#ifndef AWBM_BOARD_APP_CPU_FREQ_MHZ
+#define AWBM_BOARD_APP_CPU_FREQ_MHZ 0
+#endif
+// 1 = the SPL prints its progress on the console UART. 0 = a silent SPL: spl.h
+// turns the print functions into inline no-ops and the console code of
+// h3_spl_sys.c / spl_support.c is not compiled. spl_uart_init() still runs.
+#ifndef AWBM_BOARD_SPL_DEBUG
+#define AWBM_BOARD_SPL_DEBUG 1
 #endif
 
 #endif  // __BOARD_H3_H__
