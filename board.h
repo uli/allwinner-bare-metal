@@ -198,11 +198,20 @@
 // the include above (an H3 build without BOARD=) a no-op and gives an H3 board
 // file selected with BOARD= the same fallbacks.
 #include "board_h3.h"
-// How many host ports usb.c brings up (ports 1..n): three OHCI/EHCI pairs on
-// every H3, and no H3 board file names the knob - its Type-A ports are
-// hard-wired, there is no VBUS switch to describe.
+// How many host ports usb.c brings up (ports 1..n). An H3 board wires the
+// USB1..3 OHCI/EHCI pairs; a board whose only host connector is the USB0 OTG
+// companion (the M2 Zero) names 1 and sets AWBM_BOARD_USB_OTG_HOST. There is
+// no VBUS switch to describe on an H3.
 #ifndef AWBM_BOARD_USB_HOST_PORTS
 #define AWBM_BOARD_USB_HOST_PORTS 3
+#endif
+// 1 = the board's first host port is the USB0 OTG companion controller
+// (ehci0/ohci0 at 0x01c1a000) instead of USB1: usb.c maps port 1 onto the
+// companion, usb_h3.c brings its PHY0 up as a host and routes it away from
+// the MUSB, and the port count must be 1. A board that wires USB1..3 leaves
+// this at 0.
+#ifndef AWBM_BOARD_USB_OTG_HOST
+#define AWBM_BOARD_USB_OTG_HOST 0
 #endif
 #endif  // AWBM_PLATFORM_h3
 

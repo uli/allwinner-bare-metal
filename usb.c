@@ -18,7 +18,21 @@ static uint8_t usb_hcd_of(uint8_t dev_addr)
   return _usbh_devices[dev_addr].core_id + 1;
 }
 
-const uint32_t usb_port_base[3] = { USB1_BASE, USB2_BASE, USB3_BASE };
+/*
+ * Module base of host port n (n = 1..AWBM_BOARD_USB_HOST_PORTS), indexed by
+ * n - 1. On an H3 board that names AWBM_BOARD_USB_OTG_HOST the first port is
+ * the USB0 OTG companion controller; the remaining slots are unused there
+ * (that board has one port) and hold the USB1..3 bases on every other board.
+ */
+const uint32_t usb_port_base[3] = {
+#if defined(AWBM_PLATFORM_h3) && AWBM_BOARD_USB_OTG_HOST
+  USB0_BASE,
+#else
+  USB1_BASE,
+#endif
+  USB2_BASE,
+  USB3_BASE,
+};
 
 /*
  * HcControl.InterruptRouting (bit 8) tags the HC as owned by "SMM" software:

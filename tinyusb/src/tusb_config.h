@@ -39,6 +39,10 @@
 #ifndef _TUSB_CONFIG_H_
 #define _TUSB_CONFIG_H_
 
+// The framework's board layer: the number of host controllers the board
+// wires up (board.h AWBM_BOARD_USB_HOST_PORTS).
+#include "board.h"
+
 #ifdef __cplusplus
  extern "C" {
 #endif
@@ -84,8 +88,9 @@
 //--------------------------------------------------------------------
 
 // Number of independent OHCI host controllers served by one tinyusb stack;
-// device addresses are unique across all of them.
-#define CFG_TUSB_HOST_CONTROLLER_COUNT 3
+// device addresses are unique across all of them. The board names how many
+// host ports it wires up (board.h).
+#define CFG_TUSB_HOST_CONTROLLER_COUNT AWBM_BOARD_USB_HOST_PORTS
 
 #define CFG_TUH_HUB                 1
 #define CFG_TUH_CDC                 0

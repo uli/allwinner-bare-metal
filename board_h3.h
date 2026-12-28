@@ -14,9 +14,8 @@
 // after the board file that a BOARD= selects. Hence the include guard of this
 // file and the #ifndef guards of the knobs below: a plain "#define" (the
 // shape of the H616 board files) would be a redefinition there, and the
-// guards are what let an H3 board file name AWBM_BOARD_NAME,
-// AWBM_BOARD_UART_BASE_ADDR, AWBM_BOARD_HAS_HDMI_AUDIO and
-// AWBM_BOARD_HAS_EMAC of its own.
+// guards are what let an H3 board file name any knob below (and the H3
+// fallbacks of board.h, e.g. AWBM_BOARD_USB_HOST_PORTS) of its own.
 //
 // Sources: Allwinner_H3_Datasheet_V1.2_clean.txt and the H3 code paths of this
 // framework (uart.c, startup.c, display.c, fs.c), which are the origin of

@@ -59,15 +59,12 @@
 #endif
 
 #if CFG_TUSB_MCU == OPT_MCU_H3
-/* One OHCI instance per host controller. The H616 port modules are not
- * uniformly spaced, so the base addresses come from a table (see usb.h);
- * controller 0 is the port wired to USB1. */
-static const uint32_t ohci_reg_base[CFG_TUSB_HOST_CONTROLLER_COUNT] = {
-  [0] = USB1_OHCI_BASE,
-  [1] = USB2_OHCI_BASE,
-  [2] = USB3_OHCI_BASE,
-};
-#define OHCI_REG(_controller)  ((ohci_registers_t *) ohci_reg_base[_controller])
+/* One OHCI instance per host controller. The OHCI register block of a host
+ * module sits at module + 0x400 on both SoCs (usb.h); the module bases come
+ * from the framework's board-aware usb_port_base table (usb.c): controller 0
+ * is host port 1, the USB0 OTG companion on a board that names
+ * AWBM_BOARD_USB_OTG_HOST. */
+#define OHCI_REG(_controller)  ((ohci_registers_t *)(usb_port_base[_controller] + 0x400))
 #else
 #define OHCI_REG(_controller)  ((ohci_registers_t *) LPC_USB_BASE)
 #endif

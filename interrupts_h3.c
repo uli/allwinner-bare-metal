@@ -5,13 +5,16 @@
 #include <stdint.h>
 
 #include "audio.h"
+#include "board.h"   // BOARD-SPECIFIC: AWBM_BOARD_USB_HOST_PORTS
 #include "display.h"
 #include "interrupts.h"
 #include "ports.h"
 #include "system.h"
+#include "usb.h"     // usb_ohci_irq[]
 #include "util.h"
 
-// tinyusb OHCI handler; the controller index selects the host port (0 = USB1).
+// tinyusb OHCI handler; the controller index selects the host port (0 = USB1,
+// or the USB0 OTG companion on a board that names AWBM_BOARD_USB_OTG_HOST).
 void hal_hcd_isr(uint8_t controller);
 
 extern uint32_t _ivt;
@@ -36,15 +39,11 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
   if (irq_pending(82))
     codec_fiq_handler();
 
-  // USB controllers
-  if (irq_pending(107))
-    hal_hcd_isr(0);
-
-  if (irq_pending(109))
-    hal_hcd_isr(1);
-
-  if (irq_pending(111))
-    hal_hcd_isr(2);
+  // USB controllers: the OHCI interrupt of every host port the board wires
+  // (usb_ohci_irq[]: 107/109/111 = OHCI1..3, 105 = the OTG companion OHCI0).
+  for (int c = 0; c < AWBM_BOARD_USB_HOST_PORTS; c++)
+    if (irq_pending(usb_ohci_irq[c]))
+      hal_hcd_isr(c);
 
   // LCD controllers 0 and 1
   // NB: Only one of these will be enabled at any time.

@@ -13,8 +13,10 @@ extern "C" {
  * Host controller module base addresses.
  *
  * H3:   USB0 (OTG) at 0x01c1a000, the three host ports at 0x01c1b000,
- *       0x01c1c000, 0x01c1d000 - a uniform 0x1000 spacing, which is why the
- *       H3 code can derive a port address as "USB0_BASE + 0x400 + n*0x1000".
+ *       0x01c1c000, 0x01c1d000 - a uniform 0x1000 spacing. On a board that
+ *       names AWBM_BOARD_USB_OTG_HOST (the M2 Zero) the first host port is
+ *       the USB0 OTG companion instead of USB1 (usb.c maps it); its OHCI
+ *       block and HCI interface sit at the same offsets as the other ports.
  * H616: the user manual (9.5.3 "USB Host Register List") puts the three host
  *       ports at 0x05200000, 0x05310000 and 0x05311000 - NOT uniformly
  *       spaced (ports 2 and 3 share one 0x10000 block), so the H3 formula
