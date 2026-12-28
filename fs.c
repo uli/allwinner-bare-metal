@@ -21,6 +21,22 @@
 FATFS Fatfs;
 FATFS EmmcFs;
 
+// FF_MULTI_PARTITION needs this table to map a logical drive to a physical
+// drive. The framework binds logical drive N to physical drive N (the same
+// split the disk_* dispatch below uses: 0,1 = SD/eMMC, 2..5 = USB host ports),
+// and pt=0 keeps FatFs' automatic partition detection, i.e. the behaviour it
+// had before FF_MULTI_PARTITION was enabled.
+#if FF_MULTI_PARTITION
+PARTITION VolToPart[] = {
+	{0, 0},		// /sd
+	{1, 0},		// /emmc
+	{2, 0},		// /usb0
+	{3, 0},		// /usb1
+	{4, 0},		// /usb2
+	{5, 0},		// /usb3
+};
+#endif
+
 // BOARD-SPECIFIC (board.h): the SD socket's card-detect pin and its
 // polarity (AWBM_BOARD_SDMMC_CD_ACTIVE_LOW); a slot without a detect switch
 // sets AWBM_BOARD_SDMMC_CD_ENABLED to 0 and then always reports a card.
