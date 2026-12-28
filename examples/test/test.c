@@ -87,6 +87,7 @@
 #include "smp.h"
 #include "fs.h"
 #include "fatfs/ff.h"
+#include "fatfs/diskio.h"
 
 #define BEEP_DURATION_MS	500
 #define BEEP_PAUSE_MS		2000
@@ -901,6 +902,53 @@ static void mmc_test(void)
 	fflush(stdout);
 }
 
+/* ----------------------------------------------------------------- FORMAT
+ *
+ * f_mkfs() and f_fdisk() are enabled (FF_USE_MKFS, FF_MULTI_PARTITION). Both
+ * need the physical drive to answer GET_SECTOR_COUNT and CTRL_SYNC; f_mkfs
+ * also asks GET_BLOCK_SIZE (it falls back to 1 if that fails). This issues
+ * those read-only ioctls on every drive that has a medium, so a card holding
+ * data is never written to.
+ */
+static void format_prereq_test(void)
+{
+	unsigned int present = 0, failed = 0;
+
+	for (BYTE pdrv = 0; pdrv < FF_VOLUMES; pdrv++) {
+		DWORD sectors = 0, blk = 0;
+		DRESULT r;
+
+		if (disk_status(pdrv) & STA_NOINIT)
+			continue;		/* no medium behind this drive */
+		present++;
+
+		r = disk_ioctl(pdrv, GET_SECTOR_COUNT, &sectors);
+		if (r != RES_OK || !sectors)
+			failed++;
+		if (disk_ioctl(pdrv, GET_BLOCK_SIZE, &blk) != RES_OK)
+			blk = 0;		/* f_mkfs tolerates this */
+		if (disk_ioctl(pdrv, CTRL_SYNC, 0) != RES_OK)
+			failed++;
+
+		printf("[%8llu ms] FORMAT: drive %d: %lu sector(s), erase block"
+		       " %lu\n", (unsigned long long)sys_get_msec(),
+		       pdrv, (unsigned long)sectors, (unsigned long)blk);
+	}
+
+	if (!present)
+		printf("[%8llu ms] FORMAT test: SKIP, no storage device"
+		       " present\n", (unsigned long long)sys_get_msec());
+	else if (failed)
+		printf("[%8llu ms] FORMAT test: FAIL, %u drive(s) did not"
+		       " answer the ioctls\n", (unsigned long long)sys_get_msec(),
+		       failed);
+	else
+		printf("[%8llu ms] FORMAT test: PASS, %u drive(s) meet the"
+		       " f_mkfs/f_fdisk prerequisites\n",
+		       (unsigned long long)sys_get_msec(), present);
+	fflush(stdout);
+}
+
 /* ---------------------------------------------------------------- drawing */
 
 /*
@@ -1195,6 +1243,9 @@ void main(void)
 
 	/* Does the SD controller see a card, and can its files be listed? */
 	mmc_test();
+
+	/* Do the drives answer the ioctls f_mkfs()/f_fdisk() need? Read-only. */
+	format_prereq_test();
 
 	/*
 	 * Beep forever; the status panel is refreshed at about 10 Hz, and
