@@ -82,6 +82,9 @@
 #define SUNXI_SD_CMD(n)		*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x018)
 #define SUNXI_SD_CMDARG(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x01c)
 #define SUNXI_SD_RESP0(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x020)
+#define SUNXI_SD_RESP1(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x024)
+#define SUNXI_SD_RESP2(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x028)
+#define SUNXI_SD_RESP3(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x02c)
 #define SUNXI_SD_RINTSTS(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x038)
 #define SUNXI_SD_STATUS(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x03c)
 #define SUNXI_SD_FIFO(n)	*(volatile uint32_t *)(SUNXI_SD_BASE(n) + 0x200)
@@ -810,15 +813,11 @@ BYTE send_cmd_data (		/* Returns command response (bit7==1:Send failed)*/
 	}
 
 	int is_write = cmd == CMD24 || cmd == CMD25;
-#ifdef AWBM_PLATFORM_h616
-	// The 136-bit R2 responses (CID, CSD, SD_STATUS) need SMHC_CMD bit7;
-	// without it the controller answers a 136-bit reply through its 48-bit
-	// response window with a CRC/timeout error, and CMD2 is on the boot
-	// path. Computed from the command as passed in: ACMD13 is 0x80+13 and
-	// once the ACMD bit is stripped below it is indistinguishable from
-	// CMD13 (SEND_STATUS, an R1 response, which must NOT get the bit).
+	// These commands return 136-bit R2 responses; without the CMD register's
+	// LONG_RESP bit7 the 48-bit window answers them with a CRC/timeout error.
+	// Computed before the ACMD bit is stripped below, so ACMD13 (0x8d) matches
+	// while the now-identical CMD13 (an R1 response) does not.
 	int is_r2 = cmd == CMD2 || cmd == CMD9 || cmd == CMD10 || cmd == ACMD13;
-#endif
 
 	if (cmd == CMD12)
 		return 0;
@@ -830,10 +829,8 @@ BYTE send_cmd_data (		/* Returns command response (bit7==1:Send failed)*/
 	}
 
 	DWORD cmdreg = 0x80000140 | cmd;	// expect response, check CRC
-#ifdef AWBM_PLATFORM_h616
 	if (is_r2)
 		cmdreg |= SUNXI_MMC_CMD_RESP_LONG;
-#endif
 
 	if (buf) {
 		if (is_write)
@@ -1236,7 +1233,22 @@ DRESULT mmc_disk_ioctl (
 			break;
 
 		case GET_SECTOR_COUNT :	/* Get number of sectors on the disk (DWORD) */
-			if (send_cmd_data(CMD9, sd_rca[sd_cur] << 16, csd, 16) == 0) {
+			// CMD9 has no data phase: the CSD arrives in the 136-bit R2
+			// response, captured in RESP3..RESP0.
+			{
+			if (send_cmd(CMD9, sd_rca[sd_cur] << 16) == 0) {
+				DWORD r3 = SUNXI_SD_RESP3(sd_cur), r2 = SUNXI_SD_RESP2(sd_cur);
+				DWORD r1 = SUNXI_SD_RESP1(sd_cur), r0 = SUNXI_SD_RESP0(sd_cur);
+				// The SMHC stores the CSD in the R2 capture left-shifted by
+				// one bit; shift right by one to recover it before unpacking.
+				DWORD q3 = (r3 >> 1) | (r2 << 31);
+				DWORD q2 = (r2 >> 1) | (r1 << 31);
+				DWORD q1 = (r1 >> 1) | (r0 << 31);
+				DWORD q0 = (r0 >> 1);
+				csd[0] = q3 >> 24; csd[1] = q3 >> 16; csd[2] = q3 >> 8; csd[3] = q3;
+				csd[4] = q2 >> 24; csd[5] = q2 >> 16; csd[6] = q2 >> 8; csd[7] = q2;
+				csd[8] = q1 >> 24; csd[9] = q1 >> 16; csd[10] = q1 >> 8; csd[11] = q1;
+				csd[12] = q0 >> 24; csd[13] = q0 >> 16; csd[14] = q0 >> 8; csd[15] = q0;
 				if ((csd[0] >> 6) == 1) {	/* SDC ver 2.00 / eMMC CSD v2 */
 					cs = csd[9] + ((WORD)csd[8] << 8) + ((DWORD)(csd[7] & 63) << 16) + 1;
 					*(DWORD*)buff = cs << 10;
@@ -1246,6 +1258,7 @@ DRESULT mmc_disk_ioctl (
 					*(DWORD*)buff = cs << (n - 9);
 				}
 				res = RES_OK;
+			}
 			}
 			break;
 
