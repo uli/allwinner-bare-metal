@@ -46,9 +46,19 @@ board.h is the board layer that selects the file: this tree has the OrangePi
 Zero2 (Allwinner H616), the framework's reference board, in board_opiz2.h (its
 built-in board of PLATFORM=h616), the X96Q TV box (Allwinner H313, the H616 BGA
 variant that bonds out the EMAC1 pads on Port A) in board_x96q.h, and board_h3.h
-as the built-in board of PLATFORM=h3 - the H3 board signals are still hard-wired
-in the H3 code paths, so that file states only the knobs the shared boot code
-reads. board_x96q.h describes the X96Q's RMII 100 MBit PHY at MDIO address 1,
+as the built-in board of PLATFORM=h3, the generic H3 board the H3 code paths
+were written against. The first H3 board file is the Banana Pi M2 Zero (Allwinner
+H2+, the sun8i-h3 family member without the GPU), in board_bananapi_m2_zero.h:
+
+  BOARD=bananapi_m2_zero PLATFORM=h3 ./configure.sh
+
+It runs its DRAM at the 408 MHz its u-boot defconfig states (the generic board
+runs 672), has no Ethernet at all (its WiFi hangs on SDIO), an active-high SD
+card-detect switch and an active-low power LED where the generic board has the
+opposite polarities, and uses its micro-USB OTG connector as its only host
+port: the framework brings the OTG controller's companion OHCI up as a host
+and routes the OTG PHY to it (AWBM_BOARD_USB_OTG_HOST). board_x96q.h describes
+the X96Q's RMII 100 MBit PHY at MDIO address 1,
 its two LEDs on PH6/PH7 (wired with opposite polarity), its HDMI-only audio (no
 analog codec), its CPU frequency and its own DDR3 parameters, which is why it
 needs a file of its own:

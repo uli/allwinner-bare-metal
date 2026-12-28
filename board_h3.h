@@ -2,12 +2,11 @@
 // board_h3.h - board description of the framework's H3 build, a generic
 // Allwinner H3 board (4x Cortex-A7, DRAM at 0x40000000).
 //
-// The H3 support predates the board-layer mechanism: the board signals stay
-// hard-wired in the H3 code paths of the drivers (the "BOARD-SPECIFIC (H3)"
-// comments in startup.c, uart.c, fs.c, display.c, ... point at them), so only
-// the knobs the shared boot code and the board-neutral code read are stated
-// here - the console UART of the early boot trace (boot.S, aarch64_shim.S,
-// startup.c), the HDMI audio and the EMAC.
+// The values below are the generic board's (the OrangePi One wiring the H3
+// code paths were written against): the console UART (uart.c, h3_spl_sys.c,
+// boot.S), the LEDs (led.h, startup.c), the SD card-detect pin (fs.c), the
+// HDMI audio and the EMAC. A board file selected with BOARD= replaces them;
+// board_bananapi_m2_zero.h is the first H3 board file.
 //
 // board.h includes this file TWICE: in the built-in-board slot of its
 // AWBM_BOARD_HEADER split and again in the fallback section, the second time
@@ -17,9 +16,10 @@
 // guards are what let an H3 board file name any knob below (and the H3
 // fallbacks of board.h, e.g. AWBM_BOARD_USB_HOST_PORTS) of its own.
 //
-// Sources: Allwinner_H3_Datasheet_V1.2_clean.txt and the H3 code paths of this
-// framework (uart.c, startup.c, display.c, fs.c), which are the origin of
-// every value below.
+// Sources: Allwinner_H3_Datasheet_V1.2_clean.txt, the OrangePi One
+// devicetree (linux-6.1.55/arch/arm/boot/dts/sun8i-h3-orangepi-one.dts) and
+// the H3 code paths of this framework, which are the origin of every value
+// below.
 // ---------------------------------------------------------------------------
 
 #ifndef __BOARD_H3_H__

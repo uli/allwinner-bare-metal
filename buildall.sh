@@ -9,7 +9,7 @@ test -z "$target" && target=test
 set -e
 
 rm -f build/images/*
-for i in h3 ; do
+for i in h3 bananapi_m2_zero ; do
 	BOARD=$i PLATFORM=h3 ./configure.sh
 	ninja $ninja_opts
 	ninja $ninja_opts examples/"$target"/"$target"
