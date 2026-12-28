@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// board_h96.h - board description of the "H96" TV box.
+// board_h96.h - board description of the "H96 Max" TV box.
 //
 // This file is a BOARD file of the framework: board.h includes it when it is
 // selected with
@@ -11,12 +11,12 @@
 // the rules for a board file and the meaning of each knob are in board.h and
 // board_opiz2.h / board_x96q.h.
 //
-// The board:  "H96" TV box, compatible = "allwinner,h616", "arm,sun50iw9p1"
+// The board:  "H96 Max" TV box, compatible = "allwinner,h616", "arm,sun50iw9p1"
 //             (model "sun50iw9"). Its SoC is the Allwinner H616, 4x Cortex-A53,
 //             with DDR3 memory and an AXP806 PMIC on the RSB bus.
 //
-// The H96 is very close to the X96Q (board_x96q.h): the same console pads, the
-// same SD-card wiring, the same EMAC1/RMII ethernet to a co-packaged AC200
+// The H96 Max is very close to the X96Q (board_x96q.h): the same console pads,
+// the same SD-card wiring, the same EMAC1/RMII ethernet to a co-packaged AC200
 // EPHY, the same two LEDs on PH6/PH7 and the same 1080p60 HDMI output. It
 // boots with an X96Q image. The differences this file records are the AXP806
 // (vs the X96Q's AXP305), the GPIO-switched VBUS of USB host port 1 (the X96Q
@@ -44,7 +44,7 @@
 #ifndef __BOARD_H96_H__
 #define __BOARD_H96_H__
 
-#define AWBM_BOARD_NAME "H96 TV box (Allwinner H616)"
+#define AWBM_BOARD_NAME "H96 Max TV box (Allwinner H616)"
 
 // ---------------------------------------------------------------------------
 // 1. Console serial port
@@ -186,10 +186,10 @@
 //    the host ports are 1..3; usbc0 is the USB-C socket in OTG / device mode
 //    and is not driven here. Only usbc1 carries a usb_drv_vbus_gpio
 //    (<0x53 0x07 0x08 ...> = PH8); usbc2 / usbc3 have the property empty, i.e.
-//    their VBUS is not switched. This is the one place the H96 differs from the
-//    X96Q, whose VBUS is not switched at all: here host port 1's VBUS has to be
-//    driven, which is the likely reason the second USB port stays dead under an
-//    X96Q image. The vendor gpio cell does not state the polarity plainly, so
+//    their VBUS is not switched. This is the one place the H96 Max differs from
+//    the X96Q, whose VBUS is not switched at all: here host port 1's VBUS has to
+//    be driven, which is the likely reason the second USB port stays dead under
+//    an X96Q image. The vendor gpio cell does not state the polarity plainly, so
 //    the active-high convention of the switched-VBUS boards (board_opiz2.h,
 //    enable-active-high on PC16) is used; PH8 is otherwise unused by this
 //    framework, so a wrong guess only leaves port 1 unpowered.
@@ -242,10 +242,10 @@
 //    DRAM base; it has to agree with the ". =" of linker_h616.ld, AWBM_BASE_ADDR
 //    in fixed_addr.h and configure.sh's AWBM_LOAD_ADDR, as does the shim
 //    address.
-//    AWBM_BOARD_DRAM_SIZE_MIN deliberately stays at the 512 MB floor: an H96 is
-//    built with 1 GB to 4 GB of DDR3, and h616_spl.c turns a probe result below
-//    this floor into a fatal error - a low floor keeps every variant bootable
-//    (the SPL detects the real size itself, section 7c).
+//    AWBM_BOARD_DRAM_SIZE_MIN deliberately stays at the 512 MB floor: an H96 Max
+//    is built with 1 GB to 4 GB of DDR3, and h616_spl.c turns a probe result
+//    below this floor into a fatal error - a low floor keeps every variant
+//    bootable (the SPL detects the real size itself, section 7c).
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_DRAM_BASE 0x40000000
 #define AWBM_BOARD_DRAM_SIZE_MIN 0x20000000
@@ -271,7 +271,7 @@
 #define AWBM_BOARD_SPL_SD_SECTOR 16
 #define AWBM_BOARD_APP_SD_BYTE 0xa000
 #define AWBM_BOARD_APP_SD_SECTOR (AWBM_BOARD_APP_SD_BYTE / 512)
-// dram_size of the vendor head, in MiB: 1 GB, a common H96 population. Not
+// dram_size of the vendor head, in MiB: 1 GB, a common H96 Max population. Not
 // read by this SoC's BROM; the SPL detects the real size itself.
 #define AWBM_BOARD_SPL_DRAM_SIZE_MIB 1024
 // Frequency the SPL runs at: u-boot's clock_init_safe() ->
@@ -295,8 +295,8 @@
 
 // ---------------------------------------------------------------------------
 // 7c. The DDR3 parameters of the SPL's DRAM bring-up (h616_dram.h documents
-//     them as board settings). The H96 carries DDR3 (the vendor dts's dram node
-//     says dram_type 3 = SUNXI_DRAM_TYPE_DDR3), and its dx_odt / dx_dri /
+//     them as board settings). The H96 Max carries DDR3 (the vendor dts's dram
+//     node says dram_type 3 = SUNXI_DRAM_TYPE_DDR3), and its dx_odt / dx_dri /
 //     ca_dri words are the X96Q's. That node's tpr0 / tpr2 / tpr6 / tpr10 /
 //     tpr11 / tpr12 words are NOT the u-boot defconfig words the framework's
 //     knobs mean - it records tpr2 / tpr6 / tpr10 as zero, and a zero TPR10
