@@ -1,3 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * The H616 first stage loader (SPL).
+ *
+ * The clock bring-up below (set_cpu_pll / setup_clocks) is adapted from
+ * u-boot's arch/arm/mach-sunxi/clock_sun50i_h6.c and the register encoders of
+ * clock_sun50i_h6.h for CONFIG_MACH_SUN50I_H616; the uImage header layout
+ * mirrors u-boot's include/image.h.
+ *
+ * (C) Copyright 2017 Icenowy Zheng
+ * (C) Copyright 2026 Ulrich Hecht
+ */
+
 // The H616 first stage loader (SPL): what the vendor BROM loads from the
 // SD-card slot and executes.
 //

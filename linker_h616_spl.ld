@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Ulrich Hecht */
+
 /* Linker script of the H616 SD-card SPL (h616_spl_head.S, h616_spl.c,
  * h616_spl_sys.c, h616_dram.c, ports.c, fatfs/mmc_sunxi.c).
  *

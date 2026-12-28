@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Ulrich Hecht
+
 #ifndef __H616_SPL_H__
 #define __H616_SPL_H__
 

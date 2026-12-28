@@ -1,3 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * The head and the entry code of the H616 SD-card SPL.
+ *
+ * The eGON head layout is struct boot_file_head of u-boot's
+ * include/sunxi_image.h; the FEL-state stash of _start and spl_return_to_fel()
+ * follow u-boot's arch/arm/cpu/armv7/sunxi/fel_utils.S. The exception vectors
+ * and their report are original.
+ *
+ * (C) Copyright 2015      Google, Inc   (fel_utils.S)
+ * (C) Copyright 2007-2011 Allwinner Technology Co., Ltd. (Tom Cubie)
+ * (C) Copyright 2026      Ulrich Hecht
+ */
+
 // The head and the entry code of the H616 SD-card SPL.
 //
 // The vendor BROM (AArch32 at EL3) loads the first

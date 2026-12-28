@@ -1,25 +1,33 @@
-// DRAM controller bring-up for the Allwinner H616, used by the SD-card SPL
-// (h616_spl.c). See h616_dram.h for the interface and the caveats.
-//
-// Port of the u-boot driver
-//   arch/arm/mach-sunxi/dram_sun50i_h616.c            (init sequence)
-//   arch/arm/mach-sunxi/dram_timings/h616_ddr3_1333.c (DDR3-1333 timings)
-//   arch/arm/mach-sunxi/dram_timings/h616_lpddr3.c    (LPDDR3 timings)
-//   arch/arm/mach-sunxi/dram_timings/h616_lpddr4_2133.c (LPDDR4-2133 timings)
-//   arch/arm/mach-sunxi/dram_dw_helpers.c             (rank/width/size detect)
-//   arch/arm/mach-sunxi/dram_helpers.c                (register waits, memtest)
-//   arch/arm/include/asm/arch-sunxi/dram_sun50i_h616.h (register layouts)
-// GPL-2.0+ (C) 2015 Hans de Goede, (C) 2017-2020 Jernej Skrabec, Icenowy
-// Zheng.
-//
-// u-boot's runtime switch on the memory type is the compile-time
-// AWBM_H616_DRAM_LPDDR3 / _LPDDR4 knobs of the board file (both 0 = DDR3);
-// the DDR4 branch is left out.
-// The register waits are bounded by an iteration count: the SPL has no
-// timer running.
-// No 64-bit runtime arithmetic: this toolchain has no AArch32 libgcc for
-// -mcpu=cortex-a53, so a 64-bit division by a variable is an undefined
-// symbol.
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * DRAM controller bring-up for the Allwinner H616 SPL (h616_spl.c); see
+ * h616_dram.h for the interface and the caveats.
+ *
+ * Port of u-boot's DesignWare uDRCC driver:
+ *   arch/arm/mach-sunxi/dram_sun50i_h616.c            (init sequence)
+ *   arch/arm/mach-sunxi/dram_timings/h616_ddr3_1333.c (DDR3-1333 timings)
+ *   arch/arm/mach-sunxi/dram_timings/h616_lpddr3.c    (LPDDR3 timings)
+ *   arch/arm/mach-sunxi/dram_timings/h616_lpddr4_2133.c (LPDDR4-2133 timings)
+ *   arch/arm/mach-sunxi/dram_dw_helpers.c             (rank/width/size detect)
+ *   arch/arm/mach-sunxi/dram_helpers.c                (register waits, memtest)
+ *   arch/arm/include/asm/arch-sunxi/dram_sun50i_h616.h (register layouts)
+ *
+ * (C) Copyright 2015      Hans de Goede
+ * (C) Copyright 2017      Icenowy Zheng
+ * (C) Copyright 2018, 2019 Arm Ltd.  (H6 DDR3/LPDDR3 timings)
+ * (C) Copyright 2020      Jernej Skrabec
+ * (C) Copyright 2025      Jernej Skrabec
+ * (C) Copyright 2026      Ulrich Hecht
+ *
+ * u-boot's runtime switch on the memory type is the compile-time
+ * AWBM_H616_DRAM_LPDDR3 / _LPDDR4 knobs of the board file (both 0 = DDR3);
+ * the DDR4 branch is left out.
+ * The register waits are bounded by an iteration count: the SPL has no
+ * timer running.
+ * No 64-bit runtime arithmetic: this toolchain has no AArch32 libgcc for
+ * -mcpu=cortex-a53, so a 64-bit division by a variable is an undefined
+ * symbol.
+ */
 
 #ifdef AWBM_PLATFORM_h616
 

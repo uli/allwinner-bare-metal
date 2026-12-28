@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Ulrich Hecht
+
 #ifndef __H616_DRAM_H__
 #define __H616_DRAM_H__
 
@@ -9,12 +12,10 @@ extern "C" {
 // DRAM init, so the first stage it loads has to program the DRAM controller
 // itself.
 //
-// Port of u-boot's dram_sun50i_h616.c, dram_dw_helpers.c, dram_helpers.c,
-// dram_timings/h616_ddr3_1333.c, dram_timings/h616_lpddr3.c,
-// dram_timings/h616_lpddr4_2133.c and
-// asm/arch-sunxi/dram_sun50i_h616.h (GPL-2.0+, (C) 2015 Hans de Goede,
-// (C) 2017-2020 Jernej Skrabec), reduced to DDR3, LPDDR3 and LPDDR4, the only
-// types the boards here carry.
+// The implementation (h616_dram.c) is a port of u-boot's DesignWare driver
+// (GPL-2.0+), reduced to DDR3, LPDDR3 and LPDDR4, the only types the boards
+// here carry; see that file's header for the sources and the copyright
+// holders.
 //
 // The DRAM controller/MBUS/PHY registers (0x047f_xxxx / 0x048x_xxxx) are
 // behind the MBUS clock and the "DRAM mod reset", which mctl_sys_init()
