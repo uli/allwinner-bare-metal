@@ -10,22 +10,14 @@
 void uart_init(int n)
 {
   if (n == 0) {
-#ifdef AWBM_PLATFORM_h3
-    // UART0: PA4 = TX, PA5 = RX, mux 2
-    set_pin_mode(PORTA, 4, 2);
-    set_pin_mode(PORTA, 5, 2);
-#elif defined(AWBM_PLATFORM_h616)
-    // BOARD-SPECIFIC (board.h): the console pins; Zero2 uart0 is PH0 = TX,
-    // PH1 = RX, mux 2.
+    // BOARD-SPECIFIC (board.h): the console pins and function select; the
+    // generic H3 board's uart0 is PA4 = TX / PA5 = RX, mux 2.
     set_pin_mode(AWBM_BOARD_UART_TX_PORT, AWBM_BOARD_UART_TX_PIN,
                  AWBM_BOARD_UART_PIN_MUX);
     set_pin_mode(AWBM_BOARD_UART_RX_PORT, AWBM_BOARD_UART_RX_PIN,
                  AWBM_BOARD_UART_PIN_MUX);
 #if AWBM_BOARD_UART_RX_PULL_UP
     set_pin_pull(AWBM_BOARD_UART_RX_PORT, AWBM_BOARD_UART_RX_PIN, PIO_PULL_UP);
-#endif
-#else
-#error unknown platform
 #endif
   }
 
@@ -45,11 +37,7 @@ void uart_init(int n)
   // Configure baud rate
   // BOARD-SPECIFIC (board.h): the divisor follows the board's UART clock,
   // which is 24 MHz on both platforms.
-#ifdef AWBM_PLATFORM_h616
   const uint32_t divisor = AWBM_BOARD_UART_DIVISOR;
-#else
-  const uint32_t divisor = 13;
-#endif
   UART_LCR(n) = (1 << 7) | 3;
   UART_DLL(n) = divisor;
   UART_LCR(n) = 3;

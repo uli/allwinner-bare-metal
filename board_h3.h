@@ -47,7 +47,7 @@
 //    application's uart_init() both need. The H3 BROM leaves the pins in their
 //    reset state, so a stage that prints has to mux them itself. UART0 is on
 //    PA4 = TX / PA5 = RX, function 2, off the 24 MHz oscillator: divisor
-//    24e6 / (16 * 115200) = 13. (uart.c hardcodes the same pins for the H3.)
+//    24e6 / (16 * 115200) = 13.
 #ifndef AWBM_BOARD_UART_BAUD
 #define AWBM_BOARD_UART_BAUD 115200
 #endif
