@@ -223,13 +223,11 @@ void startup()
 
   uart_print("Ready!\r\n");
 
-  // The SD socket's card-detect pin.  H616 PF pins come up with mux 7 "IO
-  // Disable", so the line is unreadable until it is made a pull-up input.
-#ifdef AWBM_PLATFORM_h616
+  // The SD socket's card-detect pin, readable before the first sd_detect()
+  // poll. The H616's PF pins come up with mux 7 "IO Disable", so the line
+  // is unreadable until it is made a pull-up input; the H3's come up as
+  // inputs and only need the mux.
   sd_cd_pin_init();
-#else
-  set_pin_mode(PORTF, 6, 0);  // SD CD pin, input
-#endif
   boot_progress("sd card detect pin ready");
 
   boot_progress("-> main()");

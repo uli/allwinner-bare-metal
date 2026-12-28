@@ -21,19 +21,22 @@
 FATFS Fatfs;
 FATFS EmmcFs;
 
-#ifdef AWBM_PLATFORM_h616
 // BOARD-SPECIFIC (board.h): the SD socket's card-detect pin and its
 // polarity (AWBM_BOARD_SDMMC_CD_ACTIVE_LOW); a slot without a detect switch
-// sets AWBM_BOARD_SDMMC_CD_ENABLED to 0 and then always reports a card. The
-// PF pins come up with mux 7 ("IO Disable"), so the pin has to be turned
-// into a pull-up input before it can be read at all.
+// sets AWBM_BOARD_SDMMC_CD_ENABLED to 0 and then always reports a card.
+// The H616's PF pins come up with mux 7 ("IO Disable") and float, so there
+// the pin has to be turned into a pull-up input before it can be read at
+// all; the H3's PF pins come up as inputs and keep their reset pull, so
+// the H3 path only muxes.
 void sd_cd_pin_init (void)
 {
 #if AWBM_BOARD_SDMMC_CD_ENABLED
   set_pin_mode (AWBM_BOARD_SDMMC_CD_PORT, AWBM_BOARD_SDMMC_CD_PIN,
 		0);                     // 0 = input
+#ifdef AWBM_PLATFORM_h616
   set_pin_pull (AWBM_BOARD_SDMMC_CD_PORT, AWBM_BOARD_SDMMC_CD_PIN,
 		PIO_PULL_UP);
+#endif
 #endif
 }
 
@@ -47,11 +50,6 @@ static int sd_cd_card_in (void)
   return 1;
 #endif
 }
-#else
-static void sd_cd_pin_init (void)
-{
-}
-#endif
 
 int fs_init(void)
 {
@@ -143,13 +141,9 @@ int sd_detect(void)
     cd_pin_ready = 1;
   }
 
-  // "cd_high" is the raw sense line: 1 = switch open = no card. The H616
-  // value comes from the board's detect pin and polarity (board.h).
-#ifdef AWBM_PLATFORM_h616
+  // "cd_high" is the sense line normalized to the board's polarity
+  // (board.h): 1 = no card in the slot.
   int cd_high = !sd_cd_card_in();
-#else
-  int cd_high = get_pin_data(PORTF, 6);
-#endif
 
   if (!detected && !cd_high) {
     printf("card in\n");

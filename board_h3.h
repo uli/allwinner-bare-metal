@@ -80,6 +80,26 @@
 #endif
 
 // ---------------------------------------------------------------------------
+// 3. SD card detect. The generic board's slot (mmc0, PF0..PF5 function 2)
+// has its card-detect switch on PF6, active low (the OrangePi One dts:
+// cd-gpios = <&pio 5 6 GPIO_ACTIVE_LOW>): the pin reads 0 with a card in.
+// fs.c's sd_detect() polls it through these knobs; the H3 PF pins come up
+// as inputs, so unlike the H616 no pull has to be enabled to read them.
+// ---------------------------------------------------------------------------
+#ifndef AWBM_BOARD_SDMMC_CD_ENABLED
+#define AWBM_BOARD_SDMMC_CD_ENABLED 1
+#endif
+#ifndef AWBM_BOARD_SDMMC_CD_PORT
+#define AWBM_BOARD_SDMMC_CD_PORT PORTF
+#endif
+#ifndef AWBM_BOARD_SDMMC_CD_PIN
+#define AWBM_BOARD_SDMMC_CD_PIN 6
+#endif
+#ifndef AWBM_BOARD_SDMMC_CD_ACTIVE_LOW
+#define AWBM_BOARD_SDMMC_CD_ACTIVE_LOW 1
+#endif
+
+// ---------------------------------------------------------------------------
 // 6. Display, the audio the board wires to it
 //    The shared display block gates the HDMI audio stream on this knob, so
 //    state it. Unstated HAS_* knobs read as 0 in an "#if", which is what the
