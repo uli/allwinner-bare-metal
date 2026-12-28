@@ -30,10 +30,8 @@ extern "C" {
 // AWBM_BOARD_HAS_LEDS = 0 - a board without a controllable LED - turns every
 // helper into an inline no-op, so an application can blink unconditionally.
 //
-// The H3 build has no LED knob set (board_h3.h states none; its board signals
-// are hard-wired in the H3 code paths), so this header is empty there.
-#ifdef AWBM_PLATFORM_h616
-
+// Both platforms read the knobs: board_h3.h states the generic H3 board's
+// (PL10), the H616 board files their own.
 #include "board.h"
 #include "ports.h"
 
@@ -91,8 +89,6 @@ static inline void led_mmc(int on)
 static inline void led_mmc_toggle(void) {}
 
 #endif  // AWBM_BOARD_HAS_LEDS
-
-#endif  // AWBM_PLATFORM_h616
 
 #ifdef __cplusplus
 }

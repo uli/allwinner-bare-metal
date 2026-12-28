@@ -80,6 +80,38 @@
 #endif
 
 // ---------------------------------------------------------------------------
+// 2. LEDs. The generic board's power LED is PL10 in the R_PIO bank, active
+// high (the OrangePi One dts: pwr_led { gpios = <&r_pio 0 10
+// GPIO_ACTIVE_HIGH>; }). The board has no second LED, so the logical "mmc"
+// LED maps to the same pin (board_opiz2.h section 2 for the mapping).
+// startup.c lights the status LED through led.h's helpers.
+// ---------------------------------------------------------------------------
+#ifndef AWBM_BOARD_HAS_LEDS
+#define AWBM_BOARD_HAS_LEDS 1
+#endif
+#ifndef AWBM_BOARD_LED_ACTIVE_LOW
+#define AWBM_BOARD_LED_ACTIVE_LOW 0
+#endif
+#ifndef AWBM_BOARD_LED_STATUS_PORT
+#define AWBM_BOARD_LED_STATUS_PORT PORTL
+#endif
+#ifndef AWBM_BOARD_LED_STATUS_PIN
+#define AWBM_BOARD_LED_STATUS_PIN 10
+#endif
+#ifndef AWBM_BOARD_LED_STATUS_ACTIVE_LOW
+#define AWBM_BOARD_LED_STATUS_ACTIVE_LOW AWBM_BOARD_LED_ACTIVE_LOW
+#endif
+#ifndef AWBM_BOARD_LED_MMC_PORT
+#define AWBM_BOARD_LED_MMC_PORT PORTL
+#endif
+#ifndef AWBM_BOARD_LED_MMC_PIN
+#define AWBM_BOARD_LED_MMC_PIN 10
+#endif
+#ifndef AWBM_BOARD_LED_MMC_ACTIVE_LOW
+#define AWBM_BOARD_LED_MMC_ACTIVE_LOW AWBM_BOARD_LED_ACTIVE_LOW
+#endif
+
+// ---------------------------------------------------------------------------
 // 3. SD card detect. The generic board's slot (mmc0, PF0..PF5 function 2)
 // has its card-detect switch on PF6, active low (the OrangePi One dts:
 // cd-gpios = <&pio 5 6 GPIO_ACTIVE_LOW>): the pin reads 0 with a card in.

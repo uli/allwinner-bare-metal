@@ -131,25 +131,19 @@ void startup()
 
   uart_print("Booting!\r\n");
 
-  // Board LEDs and buttons.  The H3 board signals are hard-wired (OrangePi PC
-  // / NanoPi family); the H616 reads the board file's LED knobs (led.h).
+  // Board LEDs and buttons. Both SoCs read the board file's LED knobs
+  // (led.h); led_status_setup() writes the "off" level before it drives
+  // the pin, so an active-low LED sees no lit->dark glitch. The MMC
+  // activity LED (led_mmc()) is the app's.
+  led_status_setup();
+  led_status(1);
+  boot_progress("LED on (status LED lit)");
 #ifdef AWBM_PLATFORM_h3
-  set_pin_mode(PORTL, 10, 1);  // power LED on PL10
-  set_pin_data(PORTL, 10, 1);
-
   // reset button on PL3, edge-triggered (R_PL_EINT, GIC 77 -> sys_reset())
   set_pin_mode(PORTL, 3, GPIO_MODE_EINT);
   gpio_irq_set_trigger(PORTL, 3, GPIO_EINT_NEGEDGE);
   gpio_irq_enable(PORTL, 3, 1);
   irq_enable(77);
-#endif
-#ifdef AWBM_PLATFORM_h616
-  // led_status_setup() writes the "off" level before it drives the pin, so an
-  // active-low LED sees no lit->dark glitch.  The MMC activity LED (led_mmc())
-  // is the app's.
-  led_status_setup();
-  led_status(1);
-  boot_progress("LED on (status LED lit)");
 #endif
 
   boot_progress("dma_init()");
