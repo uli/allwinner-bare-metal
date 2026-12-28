@@ -1249,15 +1249,33 @@ DRESULT mmc_disk_ioctl (
 				csd[4] = q2 >> 24; csd[5] = q2 >> 16; csd[6] = q2 >> 8; csd[7] = q2;
 				csd[8] = q1 >> 24; csd[9] = q1 >> 16; csd[10] = q1 >> 8; csd[11] = q1;
 				csd[12] = q0 >> 24; csd[13] = q0 >> 16; csd[14] = q0 >> 8; csd[15] = q0;
-				if ((csd[0] >> 6) == 1) {	/* SDC ver 2.00 / eMMC CSD v2 */
+				if ((csd[0] >> 6) >= 2) {
+					// eMMC CSD (structure 2 = system spec 4.1+, 3 = version
+					// coded in EXT_CSD). Above 2GB the CSD C_SIZE saturates
+					// at 0xFFF (JESD84-B51 7.3.12), so the EXT_CSD SEC_COUNT
+					// (7.4.52, density = SEC_COUNT x 512B) is the source of
+					// truth; a failed EXT_CSD read reports an error instead
+					// of the saturated CSD. CMD8 SEND_EXT_CSD (6.6.20): R1
+					// response, argument is stuff bits, the 512-byte EXT_CSD
+					// arrives as a data block.
+					BYTE ext_csd[512];
+					if (send_cmd_data(CMD8, 0, ext_csd, 512) == 0) {
+						// SEC_COUNT [215:212], LSB at byte 212, in 512B sectors.
+						*(DWORD*)buff = ext_csd[212] | ((DWORD)ext_csd[213] << 8) |
+							((DWORD)ext_csd[214] << 16) |
+							((DWORD)ext_csd[215] << 24);
+						res = RES_OK;
+					}
+				} else if ((csd[0] >> 6) == 1) {	/* SDC ver 2.00 */
 					cs = csd[9] + ((WORD)csd[8] << 8) + ((DWORD)(csd[7] & 63) << 16) + 1;
 					*(DWORD*)buff = cs << 10;
+					res = RES_OK;
 				} else {					/* SDC ver 1.XX or MMC */
 					n = (csd[5] & 15) + ((csd[10] & 128) >> 7) + ((csd[9] & 3) << 1) + 2;
 					cs = (csd[8] >> 6) + ((WORD)csd[7] << 2) + ((WORD)(csd[6] & 3) << 10) + 1;
 					*(DWORD*)buff = cs << (n - 9);
+					res = RES_OK;
 				}
-				res = RES_OK;
 			}
 			}
 			break;
