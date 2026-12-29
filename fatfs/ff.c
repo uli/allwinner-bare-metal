@@ -6030,9 +6030,9 @@ FRESULT f_fdisk (
 		if (p_cyl == 0) continue;
 		s_part = (DWORD)sz_cyl * b_cyl;
 		sz_part = (DWORD)sz_cyl * p_cyl;
-		if (i == 0) {	/* Exclude first track of cylinder 0 */
+		if (i == 0) {	/* 4 MiB boot area (MBR, SPL, uImage), as in the framework's SD images */
 			s_hd = 1;
-			s_part += 63; sz_part -= 63;
+			s_part += 8192; sz_part -= 8192;
 		} else {
 			s_hd = 0;
 		}
