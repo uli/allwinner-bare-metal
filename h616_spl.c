@@ -12,25 +12,35 @@
  */
 
 // The H616 first stage loader (SPL): what the vendor BROM loads from the
-// SD-card slot and executes.
+// SD-card slot or the eMMC and executes.
 //
-// Boot chain, off the card, with no U-Boot and no AArch64 anywhere:
+// Boot chain, off storage, with no U-Boot and no AArch64 anywhere:
 //
-//   BROM (AArch32 EL3)  reads 32 KiB from SD-card sector
-//                       AWBM_BOARD_SPL_SD_SECTOR into SRAM A1 at
-//                       AWBM_BOARD_SPL_LOAD_ADDR and jumps to its first
-//                       instruction, which is the branch of the "eGON.BT0"
-//                       head over into h616_spl_head.S.
+//   BROM (AArch32 EL3)  reads 32 KiB from sector AWBM_BOARD_SPL_SD_SECTOR
+//                       (byte 8 KiB) of the SD card (SMHC0) or the eMMC
+//                       (SMHC2) into SRAM A1 at AWBM_BOARD_SPL_LOAD_ADDR,
+//                       stamps the device it used into the head's boot_media
+//                       field and jumps to the image's first instruction,
+//                       the branch of the "eGON.BT0" head over into
+//                       h616_spl_head.S.
 //   h616_spl_head.S     stack, console UART, bl spl_main
-//   spl_main()          clocks -> DRAM -> SD card -> load the application ->
-//                       spl_enter_el3(), i.e. jump to it at the AArch32 EL3
-//                       the BROM left the core in, MMU and caches off. When
-//                       the SD card holds no uImage, the eMMC (mmc2) does,
-//                       at the same raw sector (AWBM_BOARD_HAS_EMMC). The
-//                       application's boot.S _reset then does the EL3 ->
-//                       Non-secure EL1 hand-off, the same one the USB FEL load
-//                       and the aarch64_shim.S hand-off of the U-Boot path end
-//                       in.
+//   spl_main()          clocks -> DRAM -> the boot device -> load the
+//                       application -> spl_enter_el3(), i.e. jump to it at
+//                       the AArch32 EL3 the BROM left the core in, MMU and
+//                       caches off. The application's boot.S _reset then
+//                       does the EL3 -> Non-secure EL1 hand-off, the same
+//                       one the USB FEL load and the aarch64_shim.S
+//                       hand-off of the U-Boot path end in.
+//
+// The application image is loaded from the BROM's boot device only - an SD
+// boot never falls back to the eMMC and an eMMC boot never falls back to the
+// SD card - and every way out that is not "start the application" is
+// spl_return_to_fel(): a SPL that came in over USB (the fel tool rewrites the
+// eGON magic, so spl_booted_from_fel() says so) does not touch the storage
+// controllers at all, and every load failure - device unreachable, no valid
+// image, read error - hands the board back to the BROM, which continues its
+// boot scan and ends in its USB FEL loop. That is how the README's
+// "sunxi-fel spl ... write ... exe" flow works.
 //
 // The BROM performs no DRAM bring-up, so DRAM init is this file's job
 // (h616_dram.c). Constraints of the whole stage: see h616_spl.h.
@@ -54,8 +64,8 @@
 
 // fatfs/mmc_sunxi.c, linked into the SPL: the SMHC controller driver. The
 // SPL calls it directly, no fatfs file system: the application image lives in
-// the raw sector rule sdimg writes it to, on the SD slot (pdrv 0) and - when
-// the slot holds no uImage - on the eMMC (pdrv 1).
+// the raw sector rule sdimg writes it to, on the SD slot (pdrv 0) or the eMMC
+// (pdrv 1), whichever the BROM booted from.
 DSTATUS mmc_disk_initialize(BYTE pdrv);
 DSTATUS mmc_disk_read(BYTE pdrv, BYTE* buff, DWORD sector, UINT count);
 // The SMHC driver's report of why its last command failed: the stage of the
@@ -140,23 +150,12 @@ static uint32_t spl_booted_from_fel(void) {
 // spl_uimage_present() sets it, spl_load_failed()'s dump reads it.
 static uint32_t spl_load_ctrl;
 
-// The end of a load that found no readable image on either device, or could
-// not read one: dump the controller that last ran and end the boot -
-// spl_fatal() on an SD boot, the BROM's FEL loop on a USB load. Never
-// returns.
-static void spl_load_failed(const char* where, uint32_t reason)
-  __attribute__((noreturn));
+// The way out that is not "start the application": warn about a watchdog the
+// BROM will not feed, let the console drain, and branch back into the BROM's
+// boot scan, which ends in its USB FEL loop. Never returns.
+static void spl_hand_back(void) __attribute__((noreturn));
 
-static void spl_load_failed(const char* where, uint32_t reason) {
-  spl_report_smhc(spl_load_ctrl);
-  if (!spl_booted_from_fel())
-    spl_fatal(where, reason);
-
-  spl_puts("[ SPL ] ");
-  spl_puts(where);
-  spl_puts(" (0x");
-  spl_puthex(reason);
-  spl_puts("), booted over USB: back to the BROM\r\n");
+static void spl_hand_back(void) {
   if (spl_wdt_is_armed())
     spl_puts("[ SPL ] watchdog alive and the BROM will not feed it: the board "
              "resets in 16 s\r\n");
@@ -165,6 +164,22 @@ static void spl_load_failed(const char* where, uint32_t reason) {
   udelay(1000);
   spl_wdt_feed();
   spl_return_to_fel();
+}
+
+// The end of a load that produced no application: dump the controller that
+// last ran, report where the load failed, and hand the board back to the BROM.
+// Never returns.
+static void spl_load_failed(const char* where, uint32_t reason)
+  __attribute__((noreturn));
+
+static void spl_load_failed(const char* where, uint32_t reason) {
+  spl_report_smhc(spl_load_ctrl);
+  spl_puts("[ SPL ] ");
+  spl_puts(where);
+  spl_puts(" (0x");
+  spl_puthex(reason);
+  spl_puts("): back to the BROM\r\n");
+  spl_hand_back();
 }
 
 // ---------------------------------------------------------------------------
@@ -415,9 +430,10 @@ static void spl_load_and_start(uint32_t pdrv, uint32_t dram_size) {
   entry = header_u32(header, 20);
 
   if (header->comp != UIMAGE_COMP_NONE)
-    spl_fatal("image is compressed (rule uimg uses -C none)", header->comp);
+    spl_load_failed("image is compressed (rule uimg uses -C none)",
+                    header->comp);
   if (size == 0 || (size & 0xf0000000u) != 0)
-    spl_fatal("image size makes no sense", size);
+    spl_load_failed("image size makes no sense", size);
   // The whole payload has to land inside the DRAM the probe found, and the
   // load address has to be word aligned for the SD driver's FIFO reads.
   if ((load & 3) != 0 || load < AWBM_BOARD_DRAM_BASE || load >= dram_top ||
@@ -429,7 +445,7 @@ static void spl_load_and_start(uint32_t pdrv, uint32_t dram_size) {
     spl_puts(", DRAM ends at 0x");
     spl_puthex(dram_top);
     spl_puts("\r\n");
-    spl_fatal("image does not fit into DRAM", load);
+    spl_load_failed("image does not fit into DRAM", load);
   }
 
   // The entry point: mkimage without -e writes entry = the -a load address
@@ -446,7 +462,7 @@ static void spl_load_and_start(uint32_t pdrv, uint32_t dram_size) {
     spl_puts(" .. 0x");
     spl_puthex(load + size);
     spl_puts("\r\n");
-    spl_fatal("image entry point makes no sense", entry);
+    spl_load_failed("image entry point makes no sense", entry);
   }
 
   spl_puts("[ SPL ] loading \"");
@@ -475,8 +491,8 @@ static void spl_load_and_start(uint32_t pdrv, uint32_t dram_size) {
       rest = size - head_bytes;
       sectors = (rest + UIMAGE_SECTOR_SIZE - 1) / UIMAGE_SECTOR_SIZE;
       if (load + head_bytes + sectors * UIMAGE_SECTOR_SIZE > dram_top)
-        spl_fatal("image (rounded to a sector) exceeds DRAM",
-                  load + head_bytes + sectors * UIMAGE_SECTOR_SIZE);
+        spl_load_failed("image (rounded to a sector) exceeds DRAM",
+                        load + head_bytes + sectors * UIMAGE_SECTOR_SIZE);
       // One MMC read of the whole payload. The card runs at 25 MHz on a 4-bit
       // bus (see fatfs/mmc_sunxi.c's SD_CLK_FAST), i.e. ~12.5 MB/s, so a
       // ~400 KB payload costs about 32 ms. Feeding the watchdog (if armed)
@@ -515,29 +531,18 @@ static void spl_load_and_start(uint32_t pdrv, uint32_t dram_size) {
   spl_enter_el3(entry);
 }
 
-static void load_and_start(uint32_t dram_size) {
-  spl_puts("[ SPL ] SD card: SMHC0, sector ");
+// The load of the BROM's boot device (pdrv 0 = the SD slot, 1 = the eMMC):
+// no image is read from the other one.
+static void load_and_start(uint32_t pdrv, uint32_t dram_size) {
+  spl_puts("[ SPL ] ");
+  spl_puts(pdrv ? "eMMC: SMHC2, sector " : "SD card: SMHC0, sector ");
   spl_putdec(AWBM_BOARD_APP_SD_SECTOR);
   spl_puts(" (byte 0x");
   spl_puthex(AWBM_BOARD_APP_SD_BYTE);
   spl_puts(")\r\n");
 
-  if (spl_uimage_present(0))
-    spl_load_and_start(0, dram_size); // never returns
-
-  // No uImage on the SD card (or no card at all): the eMMC, where the board
-  // has one, holds the image at the same raw sector the SD card uses.
-#if AWBM_BOARD_HAS_EMMC
-  spl_wdt_feed();
-  spl_puts("[ SPL ] eMMC: SMHC2, sector ");
-  spl_putdec(AWBM_BOARD_APP_SD_SECTOR);
-  spl_puts(" (byte 0x");
-  spl_puthex(AWBM_BOARD_APP_SD_BYTE);
-  spl_puts(", the SD card layout)\r\n");
-
-  if (spl_uimage_present(1))
-    spl_load_and_start(1, dram_size); // never returns
-#endif
+  if (spl_uimage_present(pdrv))
+    spl_load_and_start(pdrv, dram_size); // never returns
 
   spl_load_failed(spl_load_fail_where, spl_load_fail_reason);
 }
@@ -557,8 +562,10 @@ void spl_main(void) {
   spl_uart_init();
   // AWBM_BOARD_NAME already names the SoC (it is the board's identity, e.g.
   // "OrangePi Zero 3 (Allwinner H618)"), so the banner must not append a chip
-  // name: not every board of this family is an H616.
-  spl_puts("\r\n[ SPL ] " AWBM_BOARD_NAME ", SD-card boot, AArch32 EL3\r\n");
+  // name: not every board of this family is an H616. The boot source is
+  // stated where it is known (the USB-FEL hand-back and the boot_media stamp,
+  // below).
+  spl_puts("\r\n[ SPL ] " AWBM_BOARD_NAME ", AArch32 EL3\r\n");
 
   // A watchdog that an earlier stage armed resets the whole system (CFG
   // defaults to "to whole system", manual 3.6.6.12) and its enable bit is
@@ -605,8 +612,48 @@ void spl_main(void) {
   spl_putdec(config->rows);
   spl_puts("\r\n");
 
+  // Loaded over USB: the BROM's FEL loop is waiting; hand the board back with
+  // the DRAM live instead of touching the storage controllers.
+  if (spl_booted_from_fel()) {
+    spl_puts("[ SPL ] booted over USB: DRAM live, back to the BROM\r\n");
+    spl_hand_back();
+  }
+
+  // The BROM stamped the device it loaded this image from into the head's
+  // boot_media byte (0x28, struct boot_file_head): 0 = the SD slot, 2 = the
+  // eMMC, bit 4 set = the image sat at the BROM's high SPL offset (sector
+  // 512); 1 = NAND, 3 = SPI. u-boot's arch/arm/mach-sunxi/board.c
+  // sunxi_get_boot_source() reads the same byte. The application image is
+  // loaded from that device only.
+  uint32_t boot_media = (uint32_t)((const uint8_t*)spl_head)[0x28];
+  uint32_t pdrv;
+
+  switch (boot_media) {
+  case 0x00: // MMC0, the SD slot, low SPL offset
+  case 0x10: // MMC0, high SPL offset
+    pdrv = 0;
+    spl_puts("[ SPL ] boot source: SD card, SMHC0 (boot_media 0x");
+    spl_puthex(boot_media);
+    spl_puts(")\r\n");
+    break;
+  case 0x02: // MMC2, the eMMC, low SPL offset
+  case 0x12: // MMC2, high SPL offset
+    pdrv = 1;
+    spl_puts("[ SPL ] boot source: eMMC, SMHC2 (boot_media 0x");
+    spl_puthex(boot_media);
+    spl_puts(")\r\n");
+    break;
+  default:
+    // NAND, SPI or a value this SPL does not know: the framework has no
+    // image slot for it.
+    spl_puts("[ SPL ] boot source 0x");
+    spl_puthex(boot_media);
+    spl_puts(": not an SD or eMMC boot, back to the BROM\r\n");
+    spl_hand_back();
+  }
+
   spl_wdt_feed();
-  load_and_start(dram_size);
+  load_and_start(pdrv, dram_size);
 
   spl_fatal("load_and_start returned", 0);
 }

@@ -100,8 +100,9 @@ void udelay(uint32_t d);
 // _start of the platform's head records the core state the BROM entered with,
 // in the same fields u-boot's 32-bit SPL keeps (arch/arm/mach-sunxi/board.c
 // struct fel_stash): sp = 0 says the stash was never filled. spl_return_to_fel()
-// restores it and branches back into the BROM, the way out of an SPL that
-// sunxi-fel loaded over USB and that cannot find an SD card.
+// restores it and branches back into the BROM's boot scan, which ends in its
+// USB FEL loop: the way out of a SPL that sunxi-fel loaded over USB and of a
+// SPL that could not load the application image.
 
 struct spl_fel_state {
   uint32_t sp;
@@ -118,7 +119,8 @@ void spl_return_to_fel(void) __attribute__((noreturn));
 // (the platform's *_spl_head.S). The BROM compares its 8 magic bytes with
 // "eGON.BT0" before it executes the image, and the fel tool rewrites them when
 // it loads an SPL over USB, so a magic that is not "eGON.BT0" says the BROM
-// did not call this (it came in over USB).
+// did not call this (it came in over USB). A BROM boot also leaves its
+// boot_media stamp in the head: the device it loaded the image from.
 extern const char spl_head[];
 
 #if defined(AWBM_PLATFORM_h616)

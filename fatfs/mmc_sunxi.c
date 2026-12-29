@@ -157,9 +157,9 @@
 // programmed from the pdrv of the mmc_disk_* entry point: pdrv 0 is the SD
 // slot (SDMMC_CONTROLLER, 0), pdrv 1 the eMMC (EMMC_CONTROLLER, 2); pdrv >= 2
 // is the USB backend and never reaches here. The SPL loads the application
-// image from the SD slot and, when that holds no uImage, from the eMMC.
-// Every register access and every piece of card state below is indexed by
-// sd_cur.
+// image from the device the BROM booted from - the SD slot or the eMMC, never
+// both. Every register access and every piece of card state below is indexed
+// by sd_cur.
 static int sd_cur = 0;
 
 #define SD_MAX_CTRL	3	/* controllers 0..2 */

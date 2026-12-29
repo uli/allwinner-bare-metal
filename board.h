@@ -159,10 +159,11 @@
 // Does this board have an eMMC on mmc2? mmc_sunxi.c drives it (pdrv 1,
 // FatFs volume "emmc") when this is 1, and the SPLs load the application
 // image from it - the same raw sector the SD card image lives on - when the
-// SD card holds no uImage. Which controller carries the eMMC (mmc2 on both
-// H3 and H616) and the pin mux are properties of the SoC, not of the board:
-// the driver hardcodes them, so a board only states that its eMMC exists. A
-// board without eMMC leaves this at the fallback 0.
+// BROM booted from it; a boot from one device never loads an image from the
+// other. Which controller carries the eMMC (mmc2 on both H3 and H616) and
+// the pin mux are properties of the SoC, not of the board: the driver
+// hardcodes them, so a board only states that its eMMC exists. A board
+// without eMMC leaves this at the fallback 0.
 #ifndef AWBM_BOARD_HAS_EMMC
 #define AWBM_BOARD_HAS_EMMC 0
 #endif

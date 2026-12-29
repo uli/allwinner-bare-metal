@@ -75,7 +75,8 @@ spl_head:
   .word 0
   // 0x24 dram_size, in MiB; this SPL detects the real size itself.
   .word AWBM_BOARD_SPL_DRAM_SIZE_MIB
-  // 0x28 boot_media: written by the BROM (which device it booted from).
+  // 0x28 boot_media: written by the BROM with the device it booted from
+  // (0 = the SD slot, 2 = the eMMC, bit 4 = the high SPL offset).
   .word 0
   // 0x2c string_pool[13].
   .word 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
@@ -156,8 +157,8 @@ spl_enter_app:
   bx r0                 // entry, ARM state, in Secure SVC mode
   .size spl_enter_app, . - spl_enter_app
 
-// void spl_return_to_fel(void) - hand the board back to the BROM, the way out
-// of an SPL that sunxi-fel loaded over USB and that cannot find an SD card.
+// void spl_return_to_fel(void) - hand the board back to the BROM: the way out
+// of a SPL loaded over USB and of a SPL that could not load the application.
   .align 2
   .global spl_return_to_fel
   .type spl_return_to_fel, %function
