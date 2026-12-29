@@ -156,9 +156,10 @@
 // This driver brings up one SMHC instance at a time, selected by sd_cur and
 // programmed from the pdrv of the mmc_disk_* entry point: pdrv 0 is the SD
 // slot (SDMMC_CONTROLLER, 0), pdrv 1 the eMMC (EMMC_CONTROLLER, 2); pdrv >= 2
-// is the USB backend and never reaches here. The SPL only ever uses pdrv 0, so
-// sd_cur stays at its 0 default there. Every register access and every piece
-// of card state below is indexed by sd_cur.
+// is the USB backend and never reaches here. The SPL loads the application
+// image from the SD slot and, when that holds no uImage, from the eMMC.
+// Every register access and every piece of card state below is indexed by
+// sd_cur.
 static int sd_cur = 0;
 
 #define SD_MAX_CTRL	3	/* controllers 0..2 */
@@ -294,10 +295,10 @@ uint32_t sdmmc_wait_failure (void)
 	return sd_wait_failed;
 }
 
-// One register of the controller, for the SPL's failure report: the stage byte
+// One register of a controller, for the SPL's failure report: the stage byte
 // of sdmmc_wait_failure() names the loop that ran out, these say what the
-// controller and the card lines were doing while it ran. The SPL only ever
-// runs controller 0, so these read SMHC0 literally.
+// controller and the card lines were doing while it ran. ctrl picks the
+// instance: the SPL runs SMHC0 (the SD slot) and SMHC2 (the eMMC).
 #define SD_REG_CTRL		0
 #define SD_REG_CLKDIV		1
 #define SD_REG_CTYPE		2
@@ -306,16 +307,16 @@ uint32_t sdmmc_wait_failure (void)
 #define SD_REG_CMD		5
 #define SD_REG_HWRST		6
 
-uint32_t sdmmc_reg (uint32_t which)
+uint32_t sdmmc_reg (uint32_t which, uint32_t ctrl)
 {
 	switch (which) {
-	case SD_REG_CTRL:	return SUNXI_SD_CTRL(0);
-	case SD_REG_CLKDIV:	return SUNXI_SD_CLKDIV(0);
-	case SD_REG_CTYPE:	return SUNXI_SD_CTYPE(0);
-	case SD_REG_STATUS:	return SUNXI_SD_STATUS(0);
-	case SD_REG_RINTSTS:	return SUNXI_SD_RINTSTS(0);
-	case SD_REG_CMD:	return SUNXI_SD_CMD(0);
-	case SD_REG_HWRST:	return SUNXI_SD_HWRST(0);
+	case SD_REG_CTRL:	return SUNXI_SD_CTRL(ctrl);
+	case SD_REG_CLKDIV:	return SUNXI_SD_CLKDIV(ctrl);
+	case SD_REG_CTYPE:	return SUNXI_SD_CTYPE(ctrl);
+	case SD_REG_STATUS:	return SUNXI_SD_STATUS(ctrl);
+	case SD_REG_RINTSTS:	return SUNXI_SD_RINTSTS(ctrl);
+	case SD_REG_CMD:	return SUNXI_SD_CMD(ctrl);
+	case SD_REG_HWRST:	return SUNXI_SD_HWRST(ctrl);
 	default:		return 0;
 	}
 }
@@ -328,10 +329,12 @@ uint32_t sdmmc_reg (uint32_t which)
 #define SD_OBSERVE_OK()		(1)
 // The pre-command bus-idle loop over both STATUS bits, open-ended as the H3
 // has it; SD_BUS_IDLE_OK() folds to 1, so the "if (!SD_BUS_IDLE_OK())" of
-// send_cmd_data() is dead code there.
-#define SD_WAIT_BUS_IDLE()	while (!(SUNXI_SD_STATUS(sd_cur) & \
+// send_cmd_data() is dead code there. Bit9 (the inverted DAT0 pad) and bit10
+// (the data FSM) are both 1 = busy (datasheet 5.3.7.16): spin while either
+// is set, the way the H616 build's SD_OBSERVE() below does.
+#define SD_WAIT_BUS_IDLE()	while (SUNXI_SD_STATUS(sd_cur) & \
 				  (SUNXI_MMC_STATUS_CARD_DATA_BUSY | \
-				   SUNXI_MMC_STATUS_FSM_BUSY))) {}
+				   SUNXI_MMC_STATUS_FSM_BUSY)) {}
 #define SD_BUS_IDLE_OK()	(1)
 #define SD_BUS_STATUS()		SUNXI_SD_STATUS(sd_cur)
 #endif

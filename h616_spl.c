@@ -24,7 +24,9 @@
 //   h616_spl_head.S     stack, console UART, bl spl_main
 //   spl_main()          clocks -> DRAM -> SD card -> load the application ->
 //                       spl_enter_el3(), i.e. jump to it at the AArch32 EL3
-//                       the BROM left the core in, MMU and caches off. The
+//                       the BROM left the core in, MMU and caches off. When
+//                       the SD card holds no uImage, the eMMC (mmc2) does,
+//                       at the same raw sector (AWBM_BOARD_HAS_EMMC). The
 //                       application's boot.S _reset then does the EL3 ->
 //                       Non-secure EL1 hand-off, the same one the USB FEL load
 //                       and the aarch64_shim.S hand-off of the U-Boot path end
@@ -50,20 +52,23 @@
 
 #include <stdint.h>
 
-// fatfs/mmc_sunxi.c, linked into the SPL: the SMHC0 controller driver. The
-// SPL calls it directly, no fatfs file system (the application image lives in
-// the raw sector rule sdimg writes it to).
+// fatfs/mmc_sunxi.c, linked into the SPL: the SMHC controller driver. The
+// SPL calls it directly, no fatfs file system: the application image lives in
+// the raw sector rule sdimg writes it to, on the SD slot (pdrv 0) and - when
+// the slot holds no uImage - on the eMMC (pdrv 1).
 DSTATUS mmc_disk_initialize(BYTE pdrv);
 DSTATUS mmc_disk_read(BYTE pdrv, BYTE* buff, DWORD sector, UINT count);
 // The SMHC driver's report of why its last command failed: the stage of the
 // first controller wait that ran out plus the SMHC_RINTSTS error bits set at
-// that moment (0 = no wait ran out, i.e. the card did not answer). The three
-// SD fatals below print it: the last printed line and that number are the
-// only report a board gives.
+// that moment (0 = no wait ran out, i.e. the card did not answer). The load-
+// failure paths below print it: the last printed line and that number are the
+// only report a board gives. The report is per bring-up (init_port() clears
+// it), so after a failed attempt it names that attempt's wait.
 uint32_t sdmmc_wait_failure(void);
-// One SMHC0 register, for the report below. The indices below must match
-// fatfs/mmc_sunxi.c's SD_REG_* list; the read lives there.
-uint32_t sdmmc_reg(uint32_t which);
+// One register of one SMHC instance, for the report below; ctrl picks the
+// instance (0 = the SD slot on SMHC0, 2 = the eMMC on SMHC2). The indices
+// below must match fatfs/mmc_sunxi.c's SD_REG_* list; the read lives there.
+uint32_t sdmmc_reg(uint32_t which, uint32_t ctrl);
 #define SD_REG_CTRL 0
 #define SD_REG_CLKDIV 1
 #define SD_REG_CTYPE 2
@@ -77,8 +82,8 @@ uint32_t sdmmc_reg(uint32_t which);
 #define clrsetbits_le32(addr, clear, set)                                      \
   wr32(addr, (rd32(addr) & ~(uint32_t)(clear)) | (uint32_t)(set))
 
-// The hardware side of an SD failure: sdmmc_wait_failure() names the driver's
-// wait that ran out, this line dumps the controller registers (order = the
+// The hardware side of a load failure: sdmmc_wait_failure() names the driver's
+// wait that ran out, this line dumps one controller's registers (order = the
 // SD_REG_* indices above) so the state that produced it is visible:
 //   ctrl   bits 2..0 = DMA / FIFO / controller reset, all self-clearing: a bit
 //          still set = the controller never left reset (with bit0 the card
@@ -96,21 +101,23 @@ uint32_t sdmmc_reg(uint32_t which);
 //   cmd    the command word last loaded (bit31 CMD_LOAD still set = it never
 //          ran, bit21 = a "change clock" command)
 //   hwrst  0 = controller and card held in hardware reset
-static void spl_report_sdmmc(void) {
-  spl_puts("[ SPL ] SMHC0 ctrl clkdiv ctype status rint cmd hwrst: ");
-  spl_puthex(sdmmc_reg(SD_REG_CTRL));
+static void spl_report_smhc(uint32_t ctrl) {
+  spl_puts("[ SPL ] SMHC");
+  spl_putdec(ctrl);
+  spl_puts(" ctrl clkdiv ctype status rint cmd hwrst: ");
+  spl_puthex(sdmmc_reg(SD_REG_CTRL, ctrl));
   spl_puts(" ");
-  spl_puthex(sdmmc_reg(SD_REG_CLKDIV));
+  spl_puthex(sdmmc_reg(SD_REG_CLKDIV, ctrl));
   spl_puts(" ");
-  spl_puthex(sdmmc_reg(SD_REG_CTYPE));
+  spl_puthex(sdmmc_reg(SD_REG_CTYPE, ctrl));
   spl_puts(" ");
-  spl_puthex(sdmmc_reg(SD_REG_STATUS));
+  spl_puthex(sdmmc_reg(SD_REG_STATUS, ctrl));
   spl_puts(" ");
-  spl_puthex(sdmmc_reg(SD_REG_RINTSTS));
+  spl_puthex(sdmmc_reg(SD_REG_RINTSTS, ctrl));
   spl_puts(" ");
-  spl_puthex(sdmmc_reg(SD_REG_CMD));
+  spl_puthex(sdmmc_reg(SD_REG_CMD, ctrl));
   spl_puts(" ");
-  spl_puthex(sdmmc_reg(SD_REG_HWRST));
+  spl_puthex(sdmmc_reg(SD_REG_HWRST, ctrl));
   spl_puts("\r\n");
 }
 
@@ -129,11 +136,19 @@ static uint32_t spl_booted_from_fel(void) {
   return 0;
 }
 
-static void spl_sd_failed(const char* where, uint32_t reason)
+// The SMHC instance the load last ran: 0 = the SD slot, 2 = the eMMC.
+// spl_uimage_present() sets it, spl_load_failed()'s dump reads it.
+static uint32_t spl_load_ctrl;
+
+// The end of a load that found no readable image on either device, or could
+// not read one: dump the controller that last ran and end the boot -
+// spl_fatal() on an SD boot, the BROM's FEL loop on a USB load. Never
+// returns.
+static void spl_load_failed(const char* where, uint32_t reason)
   __attribute__((noreturn));
 
-static void spl_sd_failed(const char* where, uint32_t reason) {
-  spl_report_sdmmc();
+static void spl_load_failed(const char* where, uint32_t reason) {
+  spl_report_smhc(spl_load_ctrl);
   if (!spl_booted_from_fel())
     spl_fatal(where, reason);
 
@@ -325,27 +340,46 @@ static void setup_clocks(void) {
 // fills the destination with 32-bit FIFO reads.
 static uint8_t sHeader[UIMAGE_SECTOR_SIZE] __attribute__((aligned(4)));
 
-static void load_and_start(uint32_t dram_size) {
+// The last load failure, for the spl_load_failed() at the end of
+// load_and_start(): where it happened and the reason word.
+static const char* spl_load_fail_where;
+static uint32_t spl_load_fail_reason;
+
+// Probe pdrv (0 = the SD slot, 1 = the eMMC) for the application image: bring
+// the controller up, read the header sector and check the magic. 1 = a valid
+// uImage is there and spl_load_and_start() picks it up out of sHeader.
+// 0 = this device has no image: the reason is printed and kept for the final
+// spl_load_failed().
+static uint32_t spl_uimage_present(uint32_t pdrv) {
   struct uimage_header* header = (struct uimage_header*)sHeader;
-  const uint32_t dram_top = AWBM_BOARD_DRAM_BASE + dram_size;
   uint32_t magic;
-  uint32_t size;
-  uint32_t load;
-  uint32_t entry;
-  uint32_t sectors;
 
-  spl_puts("[ SPL ] SD card: SMHC0, sector ");
-  spl_putdec(AWBM_BOARD_APP_SD_SECTOR);
-  spl_puts(" (byte 0x");
-  spl_puthex(AWBM_BOARD_APP_SD_BYTE);
-  spl_puts(")\r\n");
+  spl_load_ctrl = pdrv ? 2 : 0; // fatfs/mmc_sunxi.c's EMMC_CONTROLLER
 
-  if (mmc_disk_initialize(0) != 0)
-    spl_sd_failed("SD card init failed (no card?)", sdmmc_wait_failure());
+  if (mmc_disk_initialize(pdrv) != 0) {
+    spl_load_fail_where =
+        pdrv ? "eMMC init failed" : "SD card init failed (no card?)";
+    spl_load_fail_reason = sdmmc_wait_failure();
+    spl_puts("[ SPL ] ");
+    spl_puts(spl_load_fail_where);
+    spl_puts(", wait 0x");
+    spl_puthex(spl_load_fail_reason);
+    spl_puts("\r\n");
+    return 0;
+  }
   spl_wdt_feed();
 
-  if (mmc_disk_read(0, sHeader, AWBM_BOARD_APP_SD_SECTOR, 1) != 0)
-    spl_sd_failed("SD card header read failed", sdmmc_wait_failure());
+  if (mmc_disk_read(pdrv, sHeader, AWBM_BOARD_APP_SD_SECTOR, 1) != 0) {
+    spl_load_fail_where =
+        pdrv ? "eMMC header read failed" : "SD card header read failed";
+    spl_load_fail_reason = sdmmc_wait_failure();
+    spl_puts("[ SPL ] ");
+    spl_puts(spl_load_fail_where);
+    spl_puts(", wait 0x");
+    spl_puthex(spl_load_fail_reason);
+    spl_puts("\r\n");
+    return 0;
+  }
 
   magic = header_u32(header, 0);
   if (magic != UIMAGE_MAGIC) {
@@ -354,8 +388,27 @@ static void load_and_start(uint32_t dram_size) {
     spl_puts(" has no uImage (magic 0x");
     spl_puthex(magic);
     spl_puts(")\r\n");
-    spl_sd_failed("bad image magic", magic);
+    spl_load_fail_where = "bad image magic";
+    spl_load_fail_reason = magic;
+    return 0;
   }
+
+  return 1;
+}
+
+// The header spl_uimage_present() found carries a valid magic: check its
+// fields, read the payload from pdrv and start the application. Never
+// returns.
+static void spl_load_and_start(uint32_t pdrv, uint32_t dram_size)
+  __attribute__((noreturn));
+
+static void spl_load_and_start(uint32_t pdrv, uint32_t dram_size) {
+  struct uimage_header* header = (struct uimage_header*)sHeader;
+  const uint32_t dram_top = AWBM_BOARD_DRAM_BASE + dram_size;
+  uint32_t size;
+  uint32_t load;
+  uint32_t entry;
+  uint32_t sectors;
 
   size = header_u32(header, 12);
   load = header_u32(header, 16);
@@ -431,9 +484,11 @@ static void load_and_start(uint32_t dram_size) {
       // against spl_wdt_guard()'s 16 s interval; a larger payload needs a read
       // loop with a feed per chunk.
       spl_wdt_feed();
-      if (mmc_disk_read(0, (BYTE*)(dest + head_bytes),
+      if (mmc_disk_read(pdrv, (BYTE*)(dest + head_bytes),
                         AWBM_BOARD_APP_SD_SECTOR + 1, sectors) != 0)
-        spl_sd_failed("SD card payload read failed", sdmmc_wait_failure());
+        spl_load_failed(pdrv ? "eMMC payload read failed"
+                             : "SD card payload read failed",
+                        sdmmc_wait_failure());
 
       spl_wdt_feed();
     }
@@ -458,6 +513,33 @@ static void load_and_start(uint32_t dram_size) {
 #endif
 
   spl_enter_el3(entry);
+}
+
+static void load_and_start(uint32_t dram_size) {
+  spl_puts("[ SPL ] SD card: SMHC0, sector ");
+  spl_putdec(AWBM_BOARD_APP_SD_SECTOR);
+  spl_puts(" (byte 0x");
+  spl_puthex(AWBM_BOARD_APP_SD_BYTE);
+  spl_puts(")\r\n");
+
+  if (spl_uimage_present(0))
+    spl_load_and_start(0, dram_size); // never returns
+
+  // No uImage on the SD card (or no card at all): the eMMC, where the board
+  // has one, holds the image at the same raw sector the SD card uses.
+#if AWBM_BOARD_HAS_EMMC
+  spl_wdt_feed();
+  spl_puts("[ SPL ] eMMC: SMHC2, sector ");
+  spl_putdec(AWBM_BOARD_APP_SD_SECTOR);
+  spl_puts(" (byte 0x");
+  spl_puthex(AWBM_BOARD_APP_SD_BYTE);
+  spl_puts(", the SD card layout)\r\n");
+
+  if (spl_uimage_present(1))
+    spl_load_and_start(1, dram_size); // never returns
+#endif
+
+  spl_load_failed(spl_load_fail_where, spl_load_fail_reason);
 }
 
 // ---------------------------------------------------------------------------
