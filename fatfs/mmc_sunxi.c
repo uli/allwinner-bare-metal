@@ -1291,13 +1291,3 @@ DRESULT mmc_disk_ioctl (
 
 	return res;
 }
-
-
-
-/*-----------------------------------------------------------------------*/
-/* This function is defined for only project compatibility               */
-
-void disk_timerproc (void)
-{
-	/* Nothing to do */
-}
