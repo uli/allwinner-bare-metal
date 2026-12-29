@@ -396,9 +396,13 @@ uint32_t sdmmc_reg (uint32_t which)
 // Acceptable card voltages
 #define MMC_VDD_32_33	0x00100000
 #define MMC_VDD_33_34	0x00200000
-// eMMC CMD1 window: offer every range the card may need, 2.7 V to 3.6 V
-// (OCR bits 15..23, Linux host.h MMC_VDD_27_28 .. MMC_VDD_35_36).
-#define EMMC_VDD_WINDOW	0x00FF8000
+// eMMC CMD1 (SEND_OP_COND) argument: the 2.7-3.6 V OCR window (bits 15..23,
+// Linux host.h MMC_VDD_27_28 .. MMC_VDD_35_36) plus bit 30, the sector-
+// addressing / high-capacity indication. JESD84-B51 6.4.2: an eMMC above 2 GB
+// goes Inactive when CMD1 arrives without bit 30, so it never leaves pre-idle;
+// Linux mmc_init_card() sends "ocr | (1 << 30)" for the same reason. The
+// voltage window itself is ignored by eMMC, the bit 30 handshake is not.
+#define EMMC_OP_COND	0x40FF8000
 
 // The SD/MMC card-clock source register:
 //   bit31  SCLK_GATING  (1 = clock on)
@@ -649,22 +653,26 @@ void init_port(void) {
 #endif
 	} else {
 		// The eMMC on mmc2 (EMMC_CONTROLLER): the SoC's Port C eMMC
-		// pads, function 3, 4-bit bus (D0..D3). DS/RST and D4..D7 are
-		// left unmuxed: this driver runs a 4-bit bus, and on some
-		// boards the D7 pad (PC16 on H616) is wired to something else
-		// (USB VBUS), so an 8-bit mux would collide.
+		// pads, function 3, 4-bit bus (D0..D3) plus the RST line. DS and
+		// D4..D7 are left unmuxed: this driver runs a 4-bit bus, and on
+		// some boards the D7 pad (PC16 on H616) is wired to something
+		// else (USB VBUS), so an 8-bit mux would collide.
+		// RST (SDC2_RST) must be muxed even on a 4-bit bus: the
+		// SMHC_HWRST pulse that returns the card to pre-idle reaches the
+		// eMMC only through that pad, and an enabled RST_n left floating
+		// resets the card at random. H616 PC1, H3 PC16 (datasheet func 3).
 #ifdef AWBM_PLATFORM_h616
-		// H616 SMHC2: PC5=CLK PC6=CMD PC10=D0 PC13=D1 PC15=D2 PC8=D3.
-		static const int emmc_pins[] = {5, 6, 10, 13, 15, 8};
-		for (int i = 0; i < 6; ++i) {
+		// H616 SMHC2: PC5=CLK PC6=CMD PC10=D0 PC13=D1 PC15=D2 PC8=D3, PC1=RST.
+		static const int emmc_pins[] = {5, 6, 10, 13, 15, 8, 1};
+		for (int i = 0; i < 7; ++i) {
 			set_pin_mode(PORTC, emmc_pins[i], 3);
 			set_pin_pull(PORTC, emmc_pins[i], PIO_PULL_UP);
 			set_pin_drive(PORTC, emmc_pins[i], 2);
 		}
 #elif defined(AWBM_PLATFORM_h3)
-		// H3 MMC2: PC5=CLK PC6=CMD PC8=D0 PC9=D1 PC10=D2 PC11=D3.
-		static const int emmc_pins[] = {5, 6, 8, 9, 10, 11};
-		for (int i = 0; i < 6; ++i) {
+		// H3 MMC2: PC5=CLK PC6=CMD PC8=D0 PC9=D1 PC10=D2 PC11=D3, PC16=RST.
+		static const int emmc_pins[] = {5, 6, 8, 9, 10, 11, 16};
+		for (int i = 0; i < 7; ++i) {
 			set_pin_mode(PORTC, emmc_pins[i], 3);
 			set_pin_pull(PORTC, emmc_pins[i], PIO_PULL_UP);
 			set_pin_drive(PORTC, emmc_pins[i], 2);
@@ -981,15 +989,15 @@ DSTATUS mmc_disk_status (
 /*-----------------------------------------------------------------------*/
 
 // eMMC identification, after sd_send_init() has run CMD0: CMD1 with the full
-// voltage window until the card is ready, then CID / RCA / select / block
-// length, then a switch to the 4-bit bus. Returns 0 on success. eMMC is
+// OCR window (EMMC_OP_COND) until the card is ready, then CID / RCA / select /
+// block length, then a switch to the 4-bit bus. Returns 0 on success. eMMC is
 // block-addressed, so the caller sets CT_MMC | CT_BLOCK.
 static int emmc_identify (void)
 {
 	UINT tmr;
 
 	for (tmr = 1000; tmr; tmr--) {		/* Wait for leaving idle state */
-		if (send_cmd(CMD1, EMMC_VDD_WINDOW) == 0 &&
+		if (send_cmd(CMD1, EMMC_OP_COND) == 0 &&
 		    (SUNXI_SD_RESP0(sd_cur) & OCR_BUSY))
 			break;
 		udelay(1000);
