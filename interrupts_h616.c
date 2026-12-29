@@ -3,14 +3,17 @@
 #include <stdint.h>
 
 #include "audio.h"
+#include "board.h"   // BOARD-SPECIFIC: AWBM_BOARD_USB_HOST_PORTS
 #include "dma.h"
 #include "display.h"
 #include "interrupts.h"
 #include "ports.h"
 #include "system.h"
+#include "usb.h"     // usb_ohci_irq[]
 #include "util.h"
 
-// tinyusb OHCI handler; the controller index selects the host port (0 = USB1).
+// tinyusb OHCI handler; the controller index selects the host port (0 = USB1,
+// or the USB0 OTG companion on a board that names AWBM_BOARD_USB_OTG_HOST).
 void hal_hcd_isr(uint8_t controller);
 
 extern uint32_t _ivt;
@@ -105,12 +108,20 @@ void __attribute__((interrupt("IRQ"))) interrupt(void)
       audio_hdmi_dma_service();  // idempotent catch-up net for the audio ring
     break;
 
-  // USB OHCI host controllers (one per port): the tinyusb handler
-  // acknowledges the source itself (HcInterruptStatus), the GICC_EOIR below
-  // is all the GIC needs.
-  case USB1_OHCI_IRQ: hal_hcd_isr(0); break;
-  case USB2_OHCI_IRQ: hal_hcd_isr(1); break;
-  case USB3_OHCI_IRQ: hal_hcd_isr(2); break;
+  // USB OHCI host controllers: usb_ohci_irq[] maps the controller index to
+  // its OHCI IRQ (port 1 is the USB0 OTG companion on a board that names
+  // AWBM_BOARD_USB_OTG_HOST). The tinyusb handler acknowledges the source
+  // itself (HcInterruptStatus), the GICC_EOIR below is all the GIC needs.
+  case USB0_OHCI_IRQ:
+  case USB1_OHCI_IRQ:
+  case USB2_OHCI_IRQ:
+  case USB3_OHCI_IRQ:
+    for (int c = 0; c < AWBM_BOARD_USB_HOST_PORTS; c++)
+      if (usb_ohci_irq[c] == vector) {
+        hal_hcd_isr(c);
+        break;
+      }
+    break;
 
   case GPIOC_IRQ: eint_port = 2; break;
   case GPIOF_IRQ: eint_port = 5; break;

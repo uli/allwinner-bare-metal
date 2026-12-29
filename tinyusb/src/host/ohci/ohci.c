@@ -707,7 +707,9 @@ static void done_queue_isr(uint8_t hostid)
 {
   ohci_data_t * const d = &ohci_data[hostid];
 
-  uint8_t max_loop = (CFG_TUSB_HOST_DEVICE_MAX+1)*(HCD_MAX_XFER+OHCI_MAX_ITD);
+  // uint16_t: with four host controllers CFG_TUSB_HOST_DEVICE_MAX is 20 and
+  // the product exceeds the 255 of a uint8_t (it truncated to 38).
+  uint16_t max_loop = (CFG_TUSB_HOST_DEVICE_MAX+1)*(HCD_MAX_XFER+OHCI_MAX_ITD);
 
   // done head is written in reversed order of completion --> need to reverse the done queue first
   ohci_td_item_t* td_head = list_reverse ( (ohci_td_item_t*) tu_align16(d->hcca.done_head) );

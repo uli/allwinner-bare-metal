@@ -39,9 +39,13 @@
 #define AUDIO_CODEC_DAC_IRQ 90
 #define HDMI_TX0_IRQ 95
 #define DE_IRQ       120
-// USB 2.0 host ports (manual 3.8.1: 60..65). usb.c enables the OHCI ones
-// only: tinyusb has no EHCI host driver for this SoC, so a high-speed
-// device does not enumerate.
+// USB 2.0 controllers (manual 3.8.1): 57..59 = the USB0 OTG companion
+// (device / EHCI / OHCI), 60..65 = HOST1..3 (EHCI / OHCI). usb.c enables the
+// OHCI ones only: tinyusb has no EHCI host driver for this SoC, so a
+// high-speed device does not enumerate. On a board that names
+// AWBM_BOARD_USB_OTG_HOST the OTG companion is host port 1 (its OHCI = 59).
+#define USB0_EHCI_IRQ 58
+#define USB0_OHCI_IRQ 59
 #define USB1_EHCI_IRQ 60
 #define USB1_OHCI_IRQ 61
 #define USB2_EHCI_IRQ 62

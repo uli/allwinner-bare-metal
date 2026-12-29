@@ -182,21 +182,29 @@
 
 // ---------------------------------------------------------------------------
 // 5. USB host ports
-//    dts: usbc1 / usbc2 / usbc3 are all "okay" with usb_host_init_state 1, so
-//    the host ports are 1..3; usbc0 is the USB-C socket in OTG / device mode
-//    and is not driven here. Only usbc1 carries a usb_drv_vbus_gpio
-//    (<0x53 0x07 0x08 ...> = PH8); usbc2 / usbc3 have the property empty, i.e.
-//    their VBUS is not switched. This is the one place the H96 Max differs from
-//    the X96Q, whose VBUS is not switched at all: here host port 1's VBUS has to
-//    be driven, which is the likely reason the second USB port stays dead under
-//    an X96Q image. The vendor gpio cell does not state the polarity plainly, so
-//    the active-high convention of the switched-VBUS boards (board_opiz2.h,
+//    dts: usbc0 / usbc1 / usbc2 / usbc3 are all "okay" with
+//    usb_host_init_state 1, so all four run as hosts under the Android image.
+//    usbc0 is the USB0 OTG companion (allwinner,sunxi-otg-manager,
+//    usb_port_type 1): it is the port the BROM uses for FEL (FEL runs only on
+//    the OTG controller) and the one the board labels its first USB port, so
+//    the framework brings it up as host port 1 (AWBM_BOARD_USB_OTG_HOST) and
+//    usb_h616.c routes PHY0 away from the MUSB. usbc1..3 are HOST1..3, host
+//    ports 2..4. Only usbc1 carries a usb_drv_vbus_gpio (<0x53 0x07 0x08 ...>
+//    = PH8); usbc0 / usbc2 / usbc3 have the property empty, i.e. their VBUS is
+//    not switched - usbc0's is the board 5 V rail, present whenever the board
+//    is powered (a device there is powered but did not enumerate before this
+//    port was driven). This is the one place the H96 Max differs from the
+//    X96Q, whose VBUS is not switched at all: here HOST1's VBUS has to be
+//    driven. The vendor gpio cell does not state the polarity plainly, so the
+//    active-high convention of the switched-VBUS boards (board_opiz2.h,
 //    enable-active-high on PC16) is used; PH8 is otherwise unused by this
-//    framework, so a wrong guess only leaves port 1 unpowered.
+//    framework, so a wrong guess only leaves HOST1 unpowered. The mainline
+//    sun50i-h313-x96q / sun50i-h616-x96-mate dts enable ohci0..3 alike.
 // ---------------------------------------------------------------------------
-#define AWBM_BOARD_USB_HOST_PORTS 3  // ports 1..3 (OHCI/EHCI controllers)
+#define AWBM_BOARD_USB_OTG_HOST 1  // host port 1 = the USB0 OTG companion
+#define AWBM_BOARD_USB_HOST_PORTS 4  // ports 1..4 (OTG + HOST1..3)
 #define AWBM_BOARD_USB_VBUS_ENABLED 1
-#define AWBM_BOARD_USB_VBUS_PORT 1
+#define AWBM_BOARD_USB_VBUS_PORT 2  // HOST1 (usbc1), the port PH8 feeds
 #define AWBM_BOARD_USB_VBUS_PIN_PORT PORTH
 #define AWBM_BOARD_USB_VBUS_PIN 8
 #define AWBM_BOARD_USB_VBUS_ACTIVE_LOW 0

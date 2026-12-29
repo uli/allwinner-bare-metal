@@ -20,18 +20,24 @@ static uint8_t usb_hcd_of(uint8_t dev_addr)
 
 /*
  * Module base of host port n (n = 1..AWBM_BOARD_USB_HOST_PORTS), indexed by
- * n - 1. On an H3 board that names AWBM_BOARD_USB_OTG_HOST the first port is
- * the USB0 OTG companion controller; the remaining slots are unused there
- * (that board has one port) and hold the USB1..3 bases on every other board.
+ * n - 1. On a board that names AWBM_BOARD_USB_OTG_HOST the first port is the
+ * USB0 OTG companion controller and the remaining slots hold the USB1..3
+ * bases (the M2 Zero uses only the first slot, the H96 Max all four); every
+ * other board has its three host ports in USB1..3 and leaves the OTG slot
+ * unused.
  */
-const uint32_t usb_port_base[3] = {
-#if defined(AWBM_PLATFORM_h3) && AWBM_BOARD_USB_OTG_HOST
+const uint32_t usb_port_base[USB_HOST_PORT_MAX] = {
+#if AWBM_BOARD_USB_OTG_HOST
   USB0_BASE,
-#else
   USB1_BASE,
-#endif
   USB2_BASE,
   USB3_BASE,
+#else
+  USB1_BASE,
+  USB2_BASE,
+  USB3_BASE,
+  USB3_BASE,	// unused: the board has three host ports
+#endif
 };
 
 /*
@@ -76,13 +82,13 @@ void usb_init() {
 
 void hcd_int_enable(uint8_t controller)
 {
-  if (controller < 3)
+  if (controller < USB_HOST_PORT_MAX)
     irq_enable(usb_ohci_irq[controller]);
 }
 
 void hcd_int_disable(uint8_t controller)
 {
-  if (controller < 3)
+  if (controller < USB_HOST_PORT_MAX)
     irq_disable(usb_ohci_irq[controller]);
 }
 

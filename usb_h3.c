@@ -20,14 +20,18 @@ bool usb_ohci_take_ownership(uint32_t module_base);
 // OHCI interrupt numbers of the host ports; the H3 drivers number their
 // sources by hand (datasheet interrupt table: 105 = the OTG companion OHCI0,
 // 107/109/111 = OHCI1..3). interrupts_h3.c dispatches them to hal_hcd_isr.
-const uint8_t usb_ohci_irq[3] = {
+const uint8_t usb_ohci_irq[USB_HOST_PORT_MAX] = {
 #if AWBM_BOARD_USB_OTG_HOST
   105,  // the USB0 OTG companion OHCI, the board's host port 1
-#else
-  107,  // USB1 OHCI
-#endif
+  107,
   109,
   111,
+#else
+  107,  // USB1 OHCI
+  109,
+  111,
+  111,	// unused: the board has three host ports
+#endif
 };
 
 // The H3's Type-A ports are hard-wired: no VBUS switch to enable. An

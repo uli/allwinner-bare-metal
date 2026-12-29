@@ -20,9 +20,11 @@ extern "C" {
  * H616: the user manual (9.5.3 "USB Host Register List") puts the three host
  *       ports at 0x05200000, 0x05310000 and 0x05311000 - NOT uniformly
  *       spaced (ports 2 and 3 share one 0x10000 block), so the H3 formula
- *       must not be used. The OTG port is 0x05100000 (PHY registers) /
- *       0x05101000 (MUSB + its EHCI/OHCI); this driver never uses it as a
- *       host, the framework has three host ports on both SoCs.
+ *       must not be used. The OTG companion is 0x05100000 (PHY control) /
+ *       0x05101000 (its EHCI/OHCI + HCI interface); on a board that names
+ *       AWBM_BOARD_USB_OTG_HOST (the H96 Max) it is host port 1 instead of
+ *       being left to the device mode, and its OHCI block and HCI interface
+ *       sit at the same offsets as the other ports.
  *
  * The layout *inside* a host module is the same on both SoCs (H616 manual
  * 9.5.3 / 9.5.6): +0x000 EHCI, +0x400 OHCI, +0x800 HCI interface (AHB burst
@@ -35,7 +37,7 @@ extern "C" {
 #define USB2_BASE 0x01C1C000
 #define USB3_BASE 0x01C1D000
 #elif defined(AWBM_PLATFORM_h616)
-#define USB0_BASE 0x05101000		// OTG controller; not used as a host
+#define USB0_BASE 0x05101000		// OTG companion; host port 1 on an OTG_HOST board
 #define USB1_BASE 0x05200000
 #define USB2_BASE 0x05310000
 #define USB3_BASE 0x05311000
@@ -102,15 +104,21 @@ extern "C" {
 #define USB3_HSIC_STATUS           *(volatile uint32_t *)(USB3_BASE + 0x804)
 #define USB3_HCI_UNK1              *(volatile uint32_t *)(USB3_BASE + 0x810)
 
+// Most host ports a board can wire up: the three HOST controllers plus the
+// USB0 OTG companion (host port 1 on a board that names
+// AWBM_BOARD_USB_OTG_HOST). Boards with three host ports leave the OTG slot
+// unused; the tables are sized for the maximum.
+#define USB_HOST_PORT_MAX 4
+
 // Module base address of each host port, indexed by port number - 1. The H3
 // modules are uniformly spaced, the H616's (0x05200000, 0x05310000,
 // 0x05311000) are not, so the H3 formula "USB0_BASE + n * 0x1000" must not
 // be used; a table serves both SoCs.
-extern const uint32_t usb_port_base[3];
+extern const uint32_t usb_port_base[USB_HOST_PORT_MAX];
 
 // OHCI interrupt number of each host port, indexed by port number - 1; the
 // platform files define it.
-extern const uint8_t usb_ohci_irq[3];
+extern const uint8_t usb_ohci_irq[USB_HOST_PORT_MAX];
 
 /*
  * Clock, reset and PHY bring-up of the host ports is SoC-specific: the H3 has

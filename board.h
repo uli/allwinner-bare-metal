@@ -190,6 +190,16 @@
 #define AWBM_BOARD_CPU_FREQ_MAX_MHZ AWBM_BOARD_SPL_CPU_FREQ_MHZ
 #endif
 #endif
+// 1 = the board's first host port is the USB0 OTG companion controller (the
+// EHCI0/OHCI0 pair at 0x05101000) instead of HOST1: usb.c maps port 1 onto
+// the companion and usb_h616.c brings PHY0 up as a host and routes it away
+// from the MUSB. Unlike on the H3, where the companion is the board's only
+// host port, an H616 board can keep HOST1..3 as well, so its port count
+// (AWBM_BOARD_USB_HOST_PORTS) runs past 1. A board that wires only HOST1..3
+// leaves this at 0.
+#ifndef AWBM_BOARD_USB_OTG_HOST
+#define AWBM_BOARD_USB_OTG_HOST 0
+#endif
 #endif  // AWBM_PLATFORM_h616
 #ifdef AWBM_PLATFORM_h3
 // The H3 values of the shared knobs - the console UART base address and
