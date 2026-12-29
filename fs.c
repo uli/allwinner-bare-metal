@@ -252,3 +252,116 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
 }
 
 #endif	// AWBM_HAS_USB_STORAGE
+
+// ---------------------------------------------------------------------------
+// fs_sys(): install a bootable system image on a device.
+//
+// dst gets the framework's SD-card layout - an MBR with a single FAT32
+// partition starting at 4 MiB, formatted - and the SPL and the uImage are
+// copied from src to the sectors they occupy there. src and dst are physical
+// drive numbers (the VolToPart mapping above: 0=SD, 1=eMMC, 2..5=USB).
+// ---------------------------------------------------------------------------
+
+static DWORD fs_sys_be32(const BYTE* p)
+{
+  return ((DWORD)p[0] << 24) | ((DWORD)p[1] << 16) | ((DWORD)p[2] << 8) | p[3];
+}
+
+// Copy count sectors from (src, src_sector) to (dst, dst_sector). The MMC
+// backend moves 1..128 sectors per request, so go in 64-sector chunks.
+static int fs_sys_copy(int src, int dst, DWORD src_sector, DWORD dst_sector, DWORD count)
+{
+  BYTE* buf = malloc(64 * 512);
+  int res = 0;
+
+  if (!buf)
+    return -1;
+  while (count) {
+    UINT chunk = count > 64 ? 64 : count;
+    if (disk_read(src, buf, src_sector, chunk) != RES_OK ||
+        disk_write(dst, buf, dst_sector, chunk) != RES_OK) {
+      res = -1;
+      break;
+    }
+    src_sector += chunk;
+    dst_sector += chunk;
+    count -= chunk;
+  }
+  free(buf);
+  return res;
+}
+
+int fs_sys(int src, int dst)
+{
+  // f_mkfs() takes a path and resolves it to a logical drive; these mirror
+  // FF_VOLUME_STRS in fatfs/ffconf.h.
+  static const char* const paths[FF_VOLUMES] = {
+    "/sd", "/emmc", "/usb0", "/usb1", "/usb2", "/usb3"
+  };
+  const DWORD szt[4] = {100, 0, 0, 0};	// one partition, maximum size
+  BYTE hdr[512];
+  BYTE saved_pd, saved_pt;
+  FRESULT fr;
+  DWORD size, sectors;
+
+  if (src < 0 || src >= FF_VOLUMES || dst < 0 || dst >= FF_VOLUMES) {
+    printf("fs_sys: drive out of range (%d -> %d)\n", src, dst);
+    return -1;
+  }
+  if (disk_initialize(src) & STA_NOINIT) {
+    printf("fs_sys: source drive %d not ready\n", src);
+    return -1;
+  }
+  if (disk_initialize(dst) & STA_NOINIT) {
+    printf("fs_sys: target drive %d not ready\n", dst);
+    return -1;
+  }
+
+  fr = f_fdisk(dst, szt, 0);
+  if (fr != FR_OK) {
+    printf("fs_sys: f_fdisk(%d) failed (%d)\n", dst, fr);
+    return -1;
+  }
+
+  // f_mkfs() reads the partition table only when the logical drive is bound to
+  // a partition, so bind logical drive dst to its partition 1 for the call and
+  // restore the binding afterwards.
+  saved_pd = VolToPart[dst].pd;
+  saved_pt = VolToPart[dst].pt;
+  VolToPart[dst].pd = (BYTE)dst;
+  VolToPart[dst].pt = 1;
+  fr = f_mkfs(paths[dst], FM_FAT32, 0, 0, 0);
+  VolToPart[dst].pd = saved_pd;
+  VolToPart[dst].pt = saved_pt;
+  if (fr != FR_OK) {
+    printf("fs_sys: f_mkfs failed (%d)\n", fr);
+    return -1;
+  }
+
+  // The SPL is the 32 KiB the BROM loads from AWBM_BOARD_SPL_SD_SECTOR.
+  if (fs_sys_copy(src, dst, AWBM_BOARD_SPL_SD_SECTOR, AWBM_BOARD_SPL_SD_SECTOR, 64)) {
+    printf("fs_sys: SPL copy failed\n");
+    return -1;
+  }
+  if (disk_read(src, hdr, AWBM_BOARD_APP_SD_SECTOR, 1) != RES_OK) {
+    printf("fs_sys: uImage header read failed\n");
+    return -1;
+  }
+  if (fs_sys_be32(hdr) != 0x27051956u) {
+    printf("fs_sys: source has no uImage\n");
+    return -1;
+  }
+  size = fs_sys_be32(hdr + 12);
+  if (size == 0 || (size & 0xf0000000u)) {
+    printf("fs_sys: uImage size makes no sense\n");
+    return -1;
+  }
+  // The image is a 64-byte header plus the payload, rounded up to a sector.
+  sectors = (64 + size + 511) / 512;
+  if (fs_sys_copy(src, dst, AWBM_BOARD_APP_SD_SECTOR, AWBM_BOARD_APP_SD_SECTOR, sectors)) {
+    printf("fs_sys: uImage copy failed\n");
+    return -1;
+  }
+
+  return 0;
+}
