@@ -40,7 +40,6 @@
 #include "ports.h"
 #include "board.h"  // BOARD-SPECIFIC: PHY address, RGMII delays, MAC address
 #include "emac_h616.h"
-#include "axp305.h"
 
 // The CCU clock and reset control of the EMAC block (manual 3.3.5.151 and
 // 3.3.5.152).
@@ -181,15 +180,6 @@
 #define AWBM_BOARD_EMAC_EPHY_I2C_ADDR 0
 #endif
 #define EMAC_EPHY_I2C_ADDR AWBM_BOARD_EMAC_EPHY_I2C_ADDR
-
-// BOARD-SPECIFIC (board.h): 1 = the EPHY's analog rail is the AXP305 PMIC's
-// ALDO1 on the R-domain RSB bus, whose enable bit is OTP-customizable and can
-// be off at power-up; the driver then turns it on before the AC300 MDIO
-// power-up. Defaults to 0, so boards that do not need it need not define it.
-#ifndef AWBM_BOARD_EMAC_EPHY_PMIC_ALDO1
-#define AWBM_BOARD_EMAC_EPHY_PMIC_ALDO1 0
-#endif
-#define EMAC_EPHY_PMIC_ALDO1 AWBM_BOARD_EMAC_EPHY_PMIC_ALDO1
 
 // Diagnostic switch (board.h): 1 = run emac_diag_ac300() before the network
 // init, which drives the EMAC1 built-in AC300 EPHY on a board whose Ethernet
@@ -1226,25 +1216,6 @@ void emac_init(void)
   ac200_enable();
   phy_probe_address(EMAC_PHY_ADDRESS);
 #else
-#if EMAC_EPHY_PMIC_ALDO1
-  // The EPHY's analog rail is the AXP305's ALDO1, which can be off at
-  // power-up (its enable bit is OTP-customizable). Turn it on before the MDIO
-  // power-up; the AC300 needs VCC stable before its power-on reset.
-  if (!axp305_init())
-    printf("emac: no AXP305 on RSB - ALDO1 left at its power-on state\n");
-  else
-  {
-    if (!axp305_aldo1_enable())
-      printf("emac: AXP305 ALDO1 enable failed\n");
-    else
-      udelay(10 * 1000);  // the AC300's POR wait after VCC
-    // Which rails the PMIC actually carries: reg 0x03 the chip id, 0x10 the
-    // DCDC/ALDO1 enable bitmap, 0x17 the ALDO1 voltage. If the EPHY's analog
-    // block stays dead below, an unpowered rail here is the reason.
-    printf("emac: axp305 id 0x%02x out_on_1 0x%02x aldo1_v 0x%02x\n",
-           axp305_read(0x03), axp305_read(0x10), axp305_read(0x17));
-  }
-#endif
   // Scan the whole bus in address order FIRST, exactly as the vendor gmac
   // driver's geth_phy_init() does: a PHY that answers in its power-on state
   // is found here before anything is written to its config device. The vendor

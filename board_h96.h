@@ -165,11 +165,6 @@
 // stays undefined (0), which selects that MDIO path rather than an AC200's I2C
 // power-up - this board has no AC200.
 #define AWBM_BOARD_EMAC_USE_INTERNAL_PHY 1
-// The EPHY's analog rail is the AXP305's ALDO1 (mainline sun50i-h616-box.dts
-// gives emac1 phy-supply = <&reg_aldo1>, 3.3 V). The PMIC sits on the R-domain
-// RSB bus (pmic@745) and ALDO1's enable bit is OTP-customizable, so it can be
-// off at power-up - the driver enables it over RSB before the MDIO sequence.
-#define AWBM_BOARD_EMAC_EPHY_PMIC_ALDO1 1
 // SYS_CFG bit 27 XMII_SEL: 0 = the SoC's internal SMI/MII routing, which is
 // what mainline leaves it at for both instances.
 #define AWBM_BOARD_EMAC_XMII_EXTERNAL 0
