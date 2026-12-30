@@ -205,6 +205,13 @@ void startup()
   boot_progress("usb_init()");
   usb_init();
 
+#if defined(AWBM_EMAC_AC300_DIAG) && AWBM_EMAC_AC300_DIAG
+  {
+    extern void emac_diag_ac300(void);
+    boot_progress("emac_diag_ac300()");
+    emac_diag_ac300();
+  }
+#endif
   // lwIP runs cooperatively (NO_SYS=1): the application brings the link up
   // with network_if_start() and polls network_task() from its main loop.
   boot_progress("network_init()");

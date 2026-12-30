@@ -10,14 +10,17 @@
 //    Port A, function select 2, PA0..PA9 - the X96Q), and
 //  - EMAC1 + the SoC's built-in 100 MBit EPHY (the AC300 of the H616/H618
 //    package, manual 6.1: "EMAC1 ... embedded with 100M EPHY"): a clause 22
-//    PHY at MDIO address 0 whose configuration registers live at 16 + that
-//    address, powered down until a power-up sequence has run over MDIO.
+//    PHY at a strapped MDIO address, powered down until a power-up sequence
+//    has run over MDIO to its system registers at 16 + the address (AC300
+//    manual 4.2, CFG_ADR = 16 + PHY_ADR; never to the address itself, where
+//    register 00h is the PHY's BMCR).
 //
 // The instance, its pads and the interface are board data (board.h), so the
 // MDIO scan only ever runs on the bus the board wires up.
 // AWBM_BOARD_EMAC_USE_INTERNAL_PHY makes the driver take the internal-PHY
-// path instead of scanning for a stranger: no scan, the internal syscon
-// config, and the EPHY's power-up sequence.
+// path instead of scanning the bus for a stranger: the internal syscon
+// config, the EPHY's power-up sequence over MDIO, and a probe of its
+// strapped address.
 //
 // This driver is written for a polling loop: interrupts are not used.
 //
@@ -37,6 +40,7 @@
 #include "ports.h"
 #include "board.h"  // BOARD-SPECIFIC: PHY address, RGMII delays, MAC address
 #include "emac_h616.h"
+#include "axp305.h"
 
 // The CCU clock and reset control of the EMAC block (manual 3.3.5.151 and
 // 3.3.5.152).
@@ -46,15 +50,19 @@
 #define EMAC0_RST BIT(16)  // 1 = de-asserted
 #define EMAC1_AHB_GATING BIT(1)
 #define EMAC0_AHB_GATING BIT(0)  // 1 = clock passes
+// Settle time after the block reset edge; the vendor gmac driver's probe
+// waits msleep(800) after asserting/deasserting RST_BUS_EMACn before it
+// touches any MAC register, so match that.
+#define EMAC_RESET_SETTLE_US (800 * 1000)
 
-// Security ID (eFuse) block; the MAC address is usually programmed into its
-// first six bytes by the board vendor.
+// Security ID (eFuse) block. On the H616/H618 the eFuse words are plain
+// direct reads at SID_BASE + 0x200 (Linux's sunxi_sid driver: value_offset
+// 0x200, size 0x100, no register readout; u-boot reads 0x03006200 the same
+// way). The PRCTL/RDKEY register readout at +0x40/+0x60 is an H3-only
+// workaround - on this SoC +0x200 is the first eFuse word, not a control
+// register, so it must never be written.
 #define SID_BASE 0x03006000
-#define SID_SDAT(n) MEM(SID_BASE + 0x100 + 4 * (n))
-#define SID_CTRL_REG MEM(SID_BASE + 0x200)
-#define SID_CTRL_START BIT(0)
-#define SID_CTRL_READ BIT(8)
-#define SID_CTRL_ADDR_SHIFT 9
+#define SID_WORD(n) MEM(SID_BASE + 0x200 + 4 * (n))
 
 // The 11 bit BUF_SIZE field of a descriptor is limited to 2047 bytes, so a
 // network MTU of 1500 bytes always fits into a single descriptor.
@@ -174,6 +182,23 @@
 #endif
 #define EMAC_EPHY_I2C_ADDR AWBM_BOARD_EMAC_EPHY_I2C_ADDR
 
+// BOARD-SPECIFIC (board.h): 1 = the EPHY's analog rail is the AXP305 PMIC's
+// ALDO1 on the R-domain RSB bus, whose enable bit is OTP-customizable and can
+// be off at power-up; the driver then turns it on before the AC300 MDIO
+// power-up. Defaults to 0, so boards that do not need it need not define it.
+#ifndef AWBM_BOARD_EMAC_EPHY_PMIC_ALDO1
+#define AWBM_BOARD_EMAC_EPHY_PMIC_ALDO1 0
+#endif
+#define EMAC_EPHY_PMIC_ALDO1 AWBM_BOARD_EMAC_EPHY_PMIC_ALDO1
+
+// Diagnostic switch (board.h): 1 = run emac_diag_ac300() before the network
+// init, which drives the EMAC1 built-in AC300 EPHY on a board whose Ethernet
+// hangs on another instance (the OrangePi Zero2), so the power-up sequence
+// can be validated on real silicon. Off by default.
+#ifndef AWBM_EMAC_AC300_DIAG
+#define AWBM_EMAC_AC300_DIAG 0
+#endif
+
 // No MDIO for the internal PHY.
 #define PHY_NO_MDIO 0xff
 
@@ -241,7 +266,7 @@ static void emac_init_pins(void)
 // syscon / clock / reset
 // -----------------------------------------------------------------------------
 
-static void emac_init_syscon(bool internal, int phy_address)
+static void emac_init_syscon(bool internal)
 {
   uint32_t clear = EMAC_XMII_SEL | EMAC_EPHY_CLK_24MHZ |
                    EMAC_PHY_SELECT | EMAC_RMII_EN | EMAC_ERXIE | EMAC_ETXIE |
@@ -258,16 +283,13 @@ static void emac_init_syscon(bool internal, int phy_address)
 
   if (internal)
   {
-    // The SoC's built-in EPHY (the AC300 on the H616/H618's EMAC1).
-    // mainline's soc_has_internal_phy path in dwmac-sun8i.c with the Armbian
-    // emac_variant_h616_internal change: PHY_SELECT (bit 15) and SHUTDOWN
-    // (bit 16) stay 0 - the Armbian patch drops H3_EPHY_SELECT for this
-    // variant - LED_POL stays 0, CLK_SEL (bit 18) forces the 24 MHz
-    // reference, and the PHY address field (bits 24:20) gets mainline's
-    // hardcoded 1, not the PHY's MDIO address. The interface bits and the
-    // delay taps follow the board's phy-mode like the external path.
+    // PHY_SELECT (bit 15) stays 0 (external): setting it to 1 stalls the
+    // MAC's internal SMI - on the Zero2's EMAC1 every MDIO read then times
+    // out (0xffff) instead of completing (0x0000). 0 is what reaches the H96's
+    // AC300 config block (cfg@16 = 0xc000). The PHY address field (bits
+    // 24:20) stays 0; the EPHY is strapped at 0.
     clear |= (0x1fU << EMAC_ETXDC_SHIFT) | (0x1fU << EMAC_ERXDC_SHIFT) |
-             EMAC_EPHY_SHUTDOWN | EMAC_LED_POL;
+             EMAC_LED_POL;
 #if EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_RMII
     set |= EMAC_RMII_EN | EMAC_ETCS_EXTERNAL_CLK;
 #elif EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_MII
@@ -277,8 +299,8 @@ static void emac_init_syscon(bool internal, int phy_address)
 #endif
     set |= ((uint32_t)EMAC_RGMII_TX_DELAY_TAPS << EMAC_ETXDC_SHIFT) |
            ((uint32_t)EMAC_RGMII_RX_DELAY_TAPS << EMAC_ERXDC_SHIFT);
-    set |= EMAC_EPHY_CLK_24MHZ |
-           ((uint32_t)phy_address << EMAC_PHY_ADDR_CFG_SHIFT);
+    // CLK_SEL=1 (24 MHz reference) and SHUTDOWN=1, as the vendor leaves them.
+    set |= EMAC_EPHY_CLK_24MHZ | EMAC_EPHY_SHUTDOWN;
   }
   else
   {
@@ -341,14 +363,37 @@ static void emac_init_syscon(bool internal, int phy_address)
 
 static void emac_enable_clocks(void)
 {
-  // 25 MHz reference: PLL_PERI0(1X) (= 24 MHz) divided by (M+1)*(P+1) = 1
-  // (manual 3.3.5.151). Both the external PHY and the internal PHY use it.
-  EPHY_25M_CLK_REG = BIT(31) | BIT(30);
-  // AHB gate and reset release for both EMAC instances - the internal PHY
-  // can only be reached through EMAC1, and enabling a clock that is not
-  // used is harmless.
-  EMAC_BGR_REG |= EMAC0_AHB_GATING | EMAC0_RST | EMAC1_AHB_GATING | EMAC1_RST;
+#if !EMAC_FALL_BACK_TO_INTERNAL_PHY
+  // 25 MHz reference output (driven out on the EPHY_25M pin, an external
+  // PHY's REF_CLK source) for an external PHY: the register's fixed /24
+  // divider on PLL_PERI0(1X), which sits at its reset value of 600 MHz
+  // (manual 3.3.5.86: "SCLK = PLL_PERI0(1X)/24 = 25M"). The built-in AC300
+  // runs off the 24 MHz crystal the syscon selects, not this output, so the
+  // internal-PHY path leaves the gate off exactly as Android and mainline
+  // do. RMW so the register's other bits keep their reset value.
+  EPHY_25M_CLK_REG |= BIT(31) | BIT(30);
+#endif
+  // AHB gate for both EMAC instances - the internal PHY can only be reached
+  // through EMAC1, and enabling a clock that is not used is harmless.
+  EMAC_BGR_REG |= EMAC0_AHB_GATING | EMAC1_AHB_GATING;
+
+#if EMAC_FALL_BACK_TO_INTERNAL_PHY
+  // Pulse the block reset (assert, hold, de-assert). The vendor gmac driver
+  // applies this edge before it touches any EMAC register; a block whose
+  // reset was only ever de-asserted sees no edge, its SMI / soft-reset logic
+  // does not come up, and MDIO stays dead (the H96 symptom). Only the built-in
+  // EPHY needs it - an external PHY board works with a plain de-assert.
+  EMAC_BGR_REG &= ~(EMAC0_RST | EMAC1_RST);
+  udelay(1000);
+  EMAC_BGR_REG |= EMAC0_RST | EMAC1_RST;
+  udelay(EMAC_RESET_SETTLE_US);
+#else
+  EMAC_BGR_REG |= EMAC0_RST | EMAC1_RST;
   udelay(10);
+#endif
+
+  printf("emac: ccu 0x970 = 0x%08lx, 0x97c = 0x%08lx\n",
+         (unsigned long)EPHY_25M_CLK_REG, (unsigned long)EMAC_BGR_REG);
 }
 
 // The manual requires that the soft reset bit reads 0 before any other
@@ -410,68 +455,262 @@ static int mdio_write(int addr, int reg, uint16_t value)
   return 0;
 }
 
-#if EMAC_FALL_BACK_TO_INTERNAL_PHY && !EMAC_EPHY_I2C_ADDR
-// The SID eFuse word at byte offset `off`, read the way Linux's sunxi_sid
-// driver reads this SoC: PRCTL at +0x40 takes the word offset and starts the
-// read (lock 0xAC, op 0x2), RDKEY at +0x60 delivers it. -1 on timeout.
+// Skip the bus idle value 0xffff, 0x0000, and the EPHY's powered-down id
+// 0xc0000000 (AC300_ID) - a power-up handle, not a PHY (vendor gmac scan).
+static bool phy_id_ok(int id1)
+{
+  return id1 > 0 && id1 != 0xffff && id1 != 0xc000;
+}
+
+#if (EMAC_FALL_BACK_TO_INTERNAL_PHY && !EMAC_EPHY_I2C_ADDR) || AWBM_EMAC_AC300_DIAG
+// The SID eFuse word at byte offset `off` - a direct read at SID_BASE +
+// 0x200 + off, the way Linux's sunxi_sid driver reads the H616/H618 (its
+// value_offset is 0x200 and it has no register readout; the PRCTL protocol
+// belongs to the H3). The ephy calibration cell (ephy-calibration@2c) is
+// the low 16 bits here; bit 8 marks an AC300 (Armbian's SUNXI_AC300_KEY).
 static int sid_efuse_read(uint32_t off)
 {
-  MEM(SID_BASE + 0x40) = (off & 0x1ff) << 16 | (0xac << 8) | BIT(1);
-
-  for (int retry = 0; retry < 1000; retry++)
-  {
-    udelay(100);
-    if (!(MEM(SID_BASE + 0x40) & BIT(1)))
-    {
-      int val = (int)MEM(SID_BASE + 0x60);
-      MEM(SID_BASE + 0x40) = 0;
-      return val;
-    }
-  }
-  return -1;
+  return (int)MEM(SID_BASE + 0x200 + off);
 }
 
 // The AC300 EPHY starts powered down (its config register 06 carries
-// SHUTDOWN); this is the power-up sequence of the Armbian ac300-phy driver,
-// written to the PHY's configuration registers at MDIO address 16 + the
-// PHY's address. The dts's optional 2 MHz PWM clock (PWM5 on PA12, the
-// PHY's CLKIN) is not generated - the Linux driver treats it as optional,
-// and the PHY's own reference is the 24 MHz the syscon selects.
-static void ac300_enable(void)
+// SHUTDOWN); this is the Armbian ac300-phy power-up sequence, written to the
+// system registers at 16 + the PHY's MDIO address (AC300 manual 4.2,
+// CFG_ADR = 16 + PHY_ADR). The AC300's CLKIN comes from the SoC; the retry
+// rungs in emac_init() bring up the EPHY_25M and PWM5 clocks the Zero2W's
+// working AC300 is fed.
+static void ac300_power_up(int target, uint32_t caldata)
 {
-  const int cfg = 16 + EMAC_PHY_ADDRESS;
-  uint32_t caldata = 0;
   uint16_t val;
 
-  // The bandgap calibration word: the SID eFuse word at byte offset 0x2c,
-  // low 16 bits. A read that fails leaves caldata 0, which makes the
-  // sequence fall back to the AC300's default calibration - the same
-  // fallback the Linux driver takes when its nvmem read fails.
-  int w = sid_efuse_read(0x2c);
-  if (w != -1)
-    caldata = (uint32_t)w & 0xffff;
-
   val = 0x1f00 | (2 << 6) | BIT(1) | BIT(0);  // reset release, 24 MHz ref
-  mdio_write(cfg, 0x00, val);
+  mdio_write(target, 0x00, val);
   udelay(10 * 1000);
   val |= BIT(4) | BIT(2) | BIT(5);  // EPHY / CLKIN / eFuse register gating
-  mdio_write(cfg, 0x00, val);
+  mdio_write(target, 0x00, val);
   udelay(10 * 1000);
   val = caldata ? (uint16_t)(caldata & 0x1f3f) : 0x1084;
   val |= BIT(7);  // bandgap enable
-  mdio_write(cfg, 0x01, val);
+  mdio_write(target, 0x01, val);
   udelay(10 * 1000);
   val = 0xa800 | BIT(4) | BIT(0) | BIT(3);  // CLKIN pad, MII and LED IO
-  mdio_write(cfg, 0x05, val);
+  mdio_write(target, 0x05, val);
   udelay(10 * 1000);
   val = BIT(1);  // LED polarity, low active
 #if EMAC_PHY_MODE == AWBM_BOARD_EMAC_PHY_MODE_RMII
   val |= BIT(11);  // the PHY's own RMII select
 #endif
   val |= (uint16_t)((0x0f & (0x03 + caldata)) << 12);
-  mdio_write(cfg, 0x06, val);  // SHUTDOWN (bit 0) stays 0: powered up
+  mdio_write(target, 0x06, val);  // SHUTDOWN (bit 0) stays 0: powered up
   udelay(100 * 1000);
 }
+
+// The vendor (Android sunxi-ephy.c) power-up shape, but with EPHY_CLK_SEL =
+// 24 MHz (reg00 0x1fb7), not the vendor's 25 MHz (0x1f37). The AC300's CLKIN
+// is the SoC's 24 MHz crystal: the H616 manual's EPHY_25M (CCU 0x970) is only
+// the 25 MHz OUTPUT on the PI16 pin for an external PHY, and the register's
+// reset default (0x1f80) plus the field-proven Armbian ac300-phy driver both
+// select 24 MHz. A 25 MHz select against a 24 MHz CLKIN mis-scales the 125 MHz
+// 100BASE-TX PLL, so the link only ever resolves to 10 MBit. reg01 keeps the
+// 0x1084 bandgap reset default (Android never writes it); the armbian rung's
+// caldata-derived reg01 must not survive into a power cycle.
+static void ac300_power_up_vendor(int target)
+{
+  mdio_write(target, 0x00, 0x1f83);
+  udelay(10 * 1000);
+  mdio_write(target, 0x00, 0x1fb7);  // 24 MHz CLKIN, all clock gating on
+  mdio_write(target, 0x01, 0x1084);  // bandgap: the reset default, re-asserted
+  mdio_write(target, 0x05, 0xa81f);
+  mdio_write(target, 0x06, 0x02);
+  udelay(1000 * 1000);  // the vendor's msleep(1000)
+}
+
+// The config device's system registers 00h-07h. The reg00 readback is the
+// litmus for whether the power-up writes landed at all: 0x1f80 is the reset
+// default (nothing landed), 0x1f37 / 0x1fb7 mean the writes are in.
+static void ac300_dump_cfg(int addr)
+{
+  // 00h-07h are the system registers the power-up writes; 10h/11h are the
+  // AC300's own SID_EPHY / SID_BG eFuse readout (read-only), the litmus for
+  // whether the EPHY's analog block is alive at all.
+  printf("emac: cfg@%d regs 00-11:", addr);
+  for (int reg = 0; reg <= 0x11; reg++)
+    printf(" %04x", mdio_read(addr, reg) & 0xffff);
+  printf("\n");
+}
+
+// Trigger the AC300's OWN eFuse readout and dump the SID parameters. The
+// eFuse feeds the EPHY transceiver and the bandgap calibration. reg08 bit1
+// starts a READ and self-clears when done (bit0 would PROGRAM the one-time
+// eFuse - it is never set here); bits 15:8 carry the 0xac operation key
+// (AC300 manual 4.2.8). regs 09h/0ah have fixed reset defaults (0xbb05 /
+// 0x7e03) and 10h/11h hold the per-chip EPHY / BG parameters, so a readout
+// that comes back all-zero means the EPHY's analog/eFuse block is not
+// powered at all - the decisive test for "config block alive, PHY core
+// dead".
+static void ac300_efuse_read(int cfg)
+{
+  // The manual 4.2.1: before reading the eFuse, release CHIP_RESET (bit 0),
+  // then release EFUSE_REG_CLK_GATING (bit 5); without the register clock the
+  // SID registers read 0 no matter whether the block is powered.
+  uint16_t sys = (uint16_t)(mdio_read(cfg, 0x00) & 0xffff);
+  mdio_write(cfg, 0x00, (uint16_t)(sys | BIT(0) | BIT(5)));
+  udelay(100);
+  mdio_write(cfg, 0x08, (uint16_t)(0xac00 | BIT(1)));
+  udelay(50 * 1000);  // let the readout finish; the bit self-clears
+  printf("emac: cfg@%d efuse: reg08=%04x reg09=%04x reg0a=%04x "
+         "sid_ephy=%04x sid_bg=%04x\n",
+         cfg, mdio_read(cfg, 0x08) & 0xffff, mdio_read(cfg, 0x09) & 0xffff,
+         mdio_read(cfg, 0x0a) & 0xffff, mdio_read(cfg, 0x10) & 0xffff,
+         mdio_read(cfg, 0x11) & 0xffff);
+}
+
+// The AC300 manual 2.2.1 power-on order: clkin, then de-assert ephy_shutdown
+// (wait 10 ms), then release ephy_rst. The vendor and Armbian sequences
+// release the resets first and clear SHUTDOWN last; this is the manual's
+// literal order, tried only after both of those failed.
+static void ac300_power_up_manual_order(int cfg)
+{
+  mdio_write(cfg, 0x06, 0x02);    // de-assert SHUTDOWN first (manual order)
+  udelay(10 * 1000);              // the manual's 10 ms
+  mdio_write(cfg, 0x00, 0x1f83);  // release CHIP_RESET + EPHY_RESET_INVALID
+  udelay(100);                    // the manual's 12 us, rounded up
+  mdio_write(cfg, 0x00, 0x1fb7);  // + CLKIN / EPHY / eFuse register clocks
+  udelay(10 * 1000);
+  mdio_write(cfg, 0x05, 0xa819);  // SYS_IO: CLKIN pad, MII and LED IO
+  udelay(100 * 1000);
+}
+
+// Raw MDIO bus state: the PHY ID register (reg 2) of every address, so a
+// dead bus (all ffff), an empty bus (all 0000) and devices that answer can
+// be told apart at a glance.
+static void ac300_dump_bus(void)
+{
+  for (int half = 0; half < 2; half++)
+  {
+    printf("emac: MDIO id1 %2d-%2d:", half * 16, half * 16 + 15);
+    for (int addr = half * 16; addr < half * 16 + 16; addr++)
+      printf(" %04x", mdio_read(addr, MII_PHYID1) & 0xffff);
+    printf("\n");
+  }
+}
+
+#if EMAC_FALL_BACK_TO_INTERNAL_PHY && !EMAC_EPHY_I2C_ADDR
+// The Zero2W's working AC300 is fed two SoC clocks before its PHY driver
+// enables it (the device tree's "ephy" and "pwm" clocks): the CCU's EPHY_25M
+// output and a 2 MHz PWM5 square wave on PA12. The H96's AC300 config block
+// answers but its PHY core and eFuse/SID block stay dead - exactly what a
+// missing CLKIN looks like - so these bring the clocks up as a retry.
+#define PWM5_BASE 0x0300A000
+#define PWM5_BGR_REG MEM(CCU_BASE + 0x07AC)  // manual 3.3.5.69: 16 reset, 0 gating
+
+static void ac300_clock_ephy(void)
+{
+  EPHY_25M_CLK_REG |= BIT(31) | BIT(30);  // SCLK_GATING + PLL_PERI0_GATING
+  udelay(1000);
+  printf("emac: ac300: EPHY_25M on, 0x970 = 0x%08lx\n",
+         (unsigned long)EPHY_25M_CLK_REG);
+}
+
+static void ac300_clock_pwm5(void)
+{
+  // PA12 to PWM5 function 2; the bypass bit (PCCR45 bit 6, odd channel) routes
+  // the output internally. OSC24M / 12 = 2 MHz at 50% duty.
+  set_pin_mode(PORTA, 12, 2);
+  PWM5_BGR_REG = 0x10001;
+  MEM(PWM5_BASE + 0x028) = 0x50;        // PCCR45: OSC24M, gating, bypass, /1
+  MEM(PWM5_BASE + 0x100) = 0x00;        // PCR5: prescale 0
+  MEM(PWM5_BASE + 0x104) = 0x000b0006;  // PPR5: period 12 cycles, active 6
+  MEM(PWM5_BASE + 0x040) = 0x20;        // PER: enable channel 5
+  udelay(1000);
+  printf("emac: ac300: PWM5 on, pccr45 = 0x%04lx ppr5 = 0x%08lx per = 0x%04lx\n",
+         (unsigned long)(MEM(PWM5_BASE + 0x028) & 0xffff),
+         (unsigned long)MEM(PWM5_BASE + 0x104),
+         (unsigned long)(MEM(PWM5_BASE + 0x040) & 0xffff));
+}
+
+// A clean power-on with the clocks already present: force the AC300 back into
+// shutdown, then run the vendor power-up again so it re-latches CLKIN.
+static void ac300_power_cycle_vendor(int cfg)
+{
+  mdio_write(cfg, 0x06, 0x01);  // SHUTDOWN = 1
+  udelay(10 * 1000);
+  ac300_power_up_vendor(cfg);
+}
+
+// The board's own Android gmac driver's ephy_config_init (vendor sunxi-ephy.c),
+// the configuration proven to link this EPHY once it is powered up: the
+// PHYAFE trims set the analog TX/RX path that the power-up leaves at its reset
+// defaults, and reg01 returns to the 0x1084 bandgap default Android runs with
+// (the armbian rung's caldata-derived value is not a marked AC300 calibration).
+static void ac300_config_init(int phy, int cfg)
+{
+  int value;
+
+  mdio_write(phy, 0x1f, 0x0100);  // page 1
+  mdio_write(phy, 0x12, 0x4824);  // disable APS
+  mdio_write(phy, 0x1f, 0x0200);  // page 2
+  mdio_write(phy, 0x18, 0x0000);  // PHYAFE TRX optimization
+  mdio_write(phy, 0x1f, 0x0600);  // page 6
+  mdio_write(phy, 0x14, 0x708b);  // PHYAFE TX optimization
+  mdio_write(phy, 0x13, 0xf000);  // PHYAFE RX optimization
+  mdio_write(phy, 0x15, 0x1530);
+  mdio_write(phy, 0x1f, 0x0800);  // page 8
+  mdio_write(phy, 0x18, 0x00bc);  // PHYAFE TRX optimization
+
+  mdio_write(phy, 0x1f, 0x0100);  // disable Intelligent-EEE: page 1
+  value = mdio_read(phy, 0x17);
+  if (value >= 0)
+    mdio_write(phy, 0x17, value & ~(1 << 3));
+  mdio_write(phy, 0x1f, 0x0000);  // page 0
+
+  mdio_write(phy, 0x0d, 0x07);  // disable 802.3az EEE: MMD access through
+  mdio_write(phy, 0x0e, 0x3c);  // regs 0x0d (control) / 0x0e (data)
+  mdio_write(phy, 0x0d, (1 << 14) | 0x07);
+  value = mdio_read(phy, 0x0e);
+  if (value < 0)
+    value = 0;
+  value &= ~(1 << 1);
+  mdio_write(phy, 0x0d, 0x07);
+  mdio_write(phy, 0x0e, 0x3c);
+  mdio_write(phy, 0x0d, (1 << 14) | 0x07);
+  mdio_write(phy, 0x0e, value);
+  mdio_write(phy, 0x1f, 0x0200);  // page 2
+  mdio_write(phy, 0x18, 0x0000);
+  mdio_write(phy, 0x1f, 0x0000);  // page 0
+
+  mdio_write(phy, 0x04, 0x0de1);
+  mdio_write(phy, 0x06, 0x0860);
+  mdio_write(phy, 0x07, 0x2001);
+  mdio_write(phy, 25, 0x0800);
+
+  mdio_write(cfg, 0x01, 0x1084);  // bandgap: the reset default Android runs with
+  mdio_write(cfg, 0x06, 0x0802);  // RMII
+}
+
+static bool ac300_enable(int addr)
+{
+  // The bandgap calibration word: the SID eFuse word at byte offset 0x2c,
+  // low 16 bits. An erased word (0xffffffff) or a failed read leaves
+  // caldata 0, which makes the sequence fall back to the AC300's default
+  // calibration - the same fallback the Linux driver takes when its nvmem
+  // read fails.
+  int w = sid_efuse_read(0x2c);
+  uint32_t caldata = ((uint32_t)w != 0xffffffff) ? ((uint32_t)w & 0xffff) : 0;
+
+  // Only the system registers at 16 + addr are written (AC300 manual 4.2).
+  // They must NOT also go to addr: there register 00h is the PHY's BMCR, and
+  // the power-up values would set PWDN + ISOLATE, powering the PHY down and
+  // stopping the RMII reference clock the MAC soft reset waits for - the
+  // reset would then time out. 16 + addr is a legal MDIO address only for
+  // addr < 16.
+  if (addr < 16)
+    ac300_power_up(16 + addr, caldata);
+
+  // A clause 22 PHY answers its ID registers once it is out of shutdown.
+  return phy_id_ok(mdio_read(addr, MII_PHYID1));
+}
+#endif
 #endif
 
 #if EMAC_FALL_BACK_TO_INTERNAL_PHY && EMAC_EPHY_I2C_ADDR
@@ -670,7 +909,7 @@ static void phy_init(void)
 static bool phy_probe_address(int addr)
 {
   int id1 = mdio_read(addr, MII_PHYID1);
-  if (id1 <= 0 || id1 == 0xffff)
+  if (!phy_id_ok(id1))
     return false;
   int id2 = mdio_read(addr, MII_PHYID2);
   phy_addr = addr;
@@ -832,16 +1071,10 @@ static void emac_update_link(void)
 
 static int sid_read_word(int index)
 {
-  SID_CTRL_REG = SID_CTRL_START | SID_CTRL_READ |
-                 ((index & 0x1f) << SID_CTRL_ADDR_SHIFT);
-
-  for (int retry = 0; retry < 10000; retry++)
-  {
-    udelay(10);
-    if (!(SID_CTRL_REG & SID_CTRL_START))
-      return (int)SID_SDAT(index);
-  }
-  return -1;
+  // Direct read at SID_BASE + 0x200 + 4 * index (Linux's H616/H618 sunxi_sid
+  // protocol). The old +0x200 "control" write hit the first eFuse word -
+  // never write to a one-time-programmed block.
+  return (int)SID_WORD(index);
 }
 
 // The MAC address is taken from the EMAC's address registers first, which a
@@ -880,9 +1113,8 @@ int32_t hardware_get_mac_address(uint8_t *mac_address)
 
   int w0 = sid_read_word(0);
   int w1 = sid_read_word(1);
-  // sid_read_word() returns -1 on timeout, so the "> 0" guards keep the
-  // comparisons in the signed domain and the erased-word test compares as
-  // unsigned (0xffffffff fits in neither domain silently).
+  // An erased eFuse word reads 0xffffffff, i.e. -1 as an int, so the
+  // "> 0" guards reject it (and 0) and the MAC fallback below runs.
   if (w0 > 0 && w1 > 0 && (uint32_t)w0 != 0xffffffffu && (uint32_t)w1 != 0xffffffffu)
   {
     mac_address[0] = w0 >> 24;
@@ -983,21 +1215,176 @@ void emac_init(void)
 
 #if EMAC_FALL_BACK_TO_INTERNAL_PHY
   // The board's PHY is the SoC's built-in EPHY: there is no stranger on the
-  // MDIO bus to scan for. Configure the internal interface, reset the MAC,
-  // then power the EPHY up (over MDIO, or over I2C for the AC200) before
-  // addressing it as a PHY.
+  // MDIO bus to scan for. Configure the internal interface, then power the
+  // EPHY up and reset the MAC.
   phy_is_internal = true;
-  emac_init_syscon(true, 1);
+  emac_init_syscon(true);
+#if EMAC_EPHY_I2C_ADDR
+  // The AC200 is powered over I2C, not MDIO; reset the MAC first.
   emac_soft_reset();
   EMAC_REG(0x04) = (8 << EMAC_BURST_LEN_SHIFT);
-#if EMAC_EPHY_I2C_ADDR
   ac200_enable();
-#else
-  ac300_enable();
-#endif
   phy_probe_address(EMAC_PHY_ADDRESS);
 #else
-  emac_init_syscon(false, EMAC_PHY_ADDRESS >= 0 ? EMAC_PHY_ADDRESS : 5);
+#if EMAC_EPHY_PMIC_ALDO1
+  // The EPHY's analog rail is the AXP305's ALDO1, which can be off at
+  // power-up (its enable bit is OTP-customizable). Turn it on before the MDIO
+  // power-up; the AC300 needs VCC stable before its power-on reset.
+  if (!axp305_init())
+    printf("emac: no AXP305 on RSB - ALDO1 left at its power-on state\n");
+  else
+  {
+    if (!axp305_aldo1_enable())
+      printf("emac: AXP305 ALDO1 enable failed\n");
+    else
+      udelay(10 * 1000);  // the AC300's POR wait after VCC
+    // Which rails the PMIC actually carries: reg 0x03 the chip id, 0x10 the
+    // DCDC/ALDO1 enable bitmap, 0x17 the ALDO1 voltage. If the EPHY's analog
+    // block stays dead below, an unpowered rail here is the reason.
+    printf("emac: axp305 id 0x%02x out_on_1 0x%02x aldo1_v 0x%02x\n",
+           axp305_read(0x03), axp305_read(0x10), axp305_read(0x17));
+  }
+#endif
+  // Scan the whole bus in address order FIRST, exactly as the vendor gmac
+  // driver's geth_phy_init() does: a PHY that answers in its power-on state
+  // is found here before anything is written to its config device. The vendor
+  // only reaches the config device at 16 after 0..15 came up empty, so an
+  // alive-by-default PHY is bound at its strapped address and its config
+  // power-up never runs - a power-up written first could only disturb a PHY
+  // that was already up.
+  int w = sid_efuse_read(0x2c);
+  uint32_t caldata = ((uint32_t)w != 0xffffffff) ? ((uint32_t)w & 0xffff) : 0;
+  printf("emac: internal PHY: sid caldata 0x%04lx, scanning MDIO 0..31\n",
+         (unsigned long)caldata);
+  for (int addr = 0; addr < 32 && phy_addr == PHY_NO_MDIO; addr++)
+    phy_probe_address(addr);
+
+  // The config device (16 + PHY_ADR, the one answering 0xc000 in reg 2,
+  // AC300 manual 4.2) carries the power-up and the RMII switch; locate it
+  // whether or not the scan above already found a PHY.
+  int cfg = PHY_NO_MDIO;
+  for (int a = 16; a < 32; a++)
+    if (mdio_read(a, MII_PHYID1) == 0xc000)
+    {
+      cfg = a;
+      break;
+    }
+
+  if (phy_addr != PHY_NO_MDIO)
+  {
+    // Alive in its power-on state: the vendor binds it here and its
+    // config_init only adds the RMII switch (cfg reg 06h = 0x0802), no
+    // power-up runs.
+    if (16 + phy_addr < 32)
+      mdio_write(16 + phy_addr, 0x06, 0x0802);
+  }
+  else if (cfg != PHY_NO_MDIO)
+  {
+    printf("emac: internal PHY: config device at MDIO %d (PHY address %d)\n",
+           cfg, cfg - 16);
+    // The Zero2W's working AC300 is fed two SoC clocks before its PHY driver
+    // runs (the device tree's "ephy" = EPHY_25M and "pwm" = a 2 MHz PWM5);
+    // on the H96 the EPHY's analog/eFuse block stays dead until they are
+    // present, so bring them up first and power-cycle below with them on.
+    ac300_clock_ephy();
+    ac300_clock_pwm5();
+    // The reset default before any power-up write (reg00 = 0x1f80).
+    ac300_dump_cfg(cfg);
+    // The decisive analog-power litmus: trigger the AC300's own eFuse
+    // readout. All-zero SID registers mean its analog/eFuse block is
+    // unpowered (a rail or the DLDO is off).
+    ac300_efuse_read(cfg);
+    // Power-cycle the EPHY so it re-latches CLKIN with the clocks present
+    // (the proven bring-up); the power-up selects the 24 MHz CLKIN.
+    ac300_power_cycle_vendor(cfg);
+    for (int addr = 0; addr < 32 && phy_addr == PHY_NO_MDIO; addr++)
+      phy_probe_address(addr);
+    if (phy_addr == PHY_NO_MDIO)
+    {
+      // Diagnostics, then the Armbian sequence with the eFuse caldata: the
+      // reg00 readback shows whether the power-up writes landed at all.
+      printf("emac: internal PHY: no PHY after the vendor power-up; "
+             "armbian retry\n");
+      ac300_dump_cfg(cfg);
+      ac300_power_up(cfg, caldata);
+      udelay(500 * 1000);
+      ac300_dump_cfg(cfg);
+      for (int addr = 0; addr < 32 && phy_addr == PHY_NO_MDIO; addr++)
+        phy_probe_address(addr);
+    }
+    if (phy_addr == PHY_NO_MDIO)
+    {
+      // Last resort: the AC300 manual's literal power-on order (shutdown
+      // released before the reset), then the eFuse readout again.
+      printf("emac: internal PHY: no PHY after the armbian power-up; "
+             "manual-order retry\n");
+      ac300_power_up_manual_order(cfg);
+      ac300_efuse_read(cfg);
+      for (int addr = 0; addr < 32 && phy_addr == PHY_NO_MDIO; addr++)
+        phy_probe_address(addr);
+    }
+    if (phy_addr == PHY_NO_MDIO)
+    {
+      printf("emac: internal PHY: no PHY; retry with the mainline sequence\n");
+      ac300_power_up(cfg, caldata);
+      for (int addr = 0; addr < 32 && phy_addr == PHY_NO_MDIO; addr++)
+        phy_probe_address(addr);
+    }
+    if (phy_addr == PHY_NO_MDIO)
+    {
+      // The syscon's SHUTDOWN bit powers the EPHY domain up when clear
+      // (manual 3.5.4.2); the vendor keeps it set. Try it clear with the
+      // clocks running.
+      printf("emac: internal PHY: no PHY; retry with syscon SHUTDOWN=0\n");
+      EMAC_SYSCON_REG &= ~EMAC_EPHY_SHUTDOWN;
+      udelay(10 * 1000);
+      printf("emac: syscon 0x%x = 0x%08lx\n", EMAC_SYSCON_OFFSET,
+             (unsigned long)EMAC_SYSCON_REG);
+      ac300_power_up(cfg, caldata);
+      for (int addr = 0; addr < 32 && phy_addr == PHY_NO_MDIO; addr++)
+        phy_probe_address(addr);
+    }
+    if (phy_addr != PHY_NO_MDIO)
+      mdio_write(cfg, 0x06, 0x0802);  // the vendor's RMII switch
+  }
+  else
+  {
+    // No config device answered: the blind per-candidate power-up sweep.
+    int cand[34];
+    int n = 0;
+    cand[n++] = EMAC_PHY_ADDRESS;
+    if (EMAC_PHY_ADDRESS != 0)
+      cand[n++] = 0;
+    for (int addr = 1; addr < 32; addr++)
+      if (addr != EMAC_PHY_ADDRESS)
+        cand[n++] = addr;
+    for (int i = 0; i < n && phy_addr == PHY_NO_MDIO; i++)
+      if (ac300_enable(cand[i]))
+        phy_probe_address(cand[i]);
+  }
+  if (phy_addr == PHY_NO_MDIO)
+  {
+    // What the MDIO bus returns: ffffffff = no transaction (the MAC's SMI is
+    // not up), 0000 = nothing at the address, 00000044 = a live EPHY.
+    // cfg@16 is the litmus test for the SMI reaching the on-die EPHY at all:
+    // the config device at 16 + PHY_ADR answers 0000c000 there (SYS_BIAS1)
+    // even powered down, so a nonzero cfg@16 with id[] empty means the SMI is
+    // fine but the power-up did not bring the PHY up.
+    printf("emac: no internal PHY; MDIO id[0..3] = %08lx %08lx %08lx %08lx, cfg@16 = %08lx\n",
+           (unsigned long)mdio_read(0, MII_PHYID1),
+           (unsigned long)mdio_read(1, MII_PHYID1),
+           (unsigned long)mdio_read(2, MII_PHYID1),
+           (unsigned long)mdio_read(3, MII_PHYID1),
+           (unsigned long)mdio_read(16, MII_PHYID1));
+    ac300_dump_bus();
+    if (cfg != PHY_NO_MDIO)
+      ac300_dump_cfg(cfg);
+  }
+  emac_soft_reset();
+  EMAC_REG(0x04) = (8 << EMAC_BURST_LEN_SHIFT);
+#endif
+#else
+  emac_init_syscon(false);
   emac_soft_reset();
 
   // Set burst length to 8 (matching Linux driver)
@@ -1011,6 +1398,16 @@ void emac_init(void)
 #endif
 
   phy_init();
+
+#if EMAC_FALL_BACK_TO_INTERNAL_PHY && !EMAC_EPHY_I2C_ADDR
+  if (phy_is_internal && phy_addr != PHY_NO_MDIO)
+  {
+    // The power-up only brought the EPHY's digital side up; complete the
+    // analog path, then restart autonegotiation on the configured trims.
+    ac300_config_init(phy_addr, 16 + phy_addr);
+    mdio_write(phy_addr, MII_BMCR, MII_BMCR_AUTOEN | MII_BMCR_ANRESTART);
+  }
+#endif
 
   uint8_t mac[6];
   hardware_get_mac_address(mac);
@@ -1202,3 +1599,100 @@ bool emac_get_link_state(void)
   return link_up;
 }
 
+
+#if AWBM_EMAC_AC300_DIAG
+// Standalone diagnostic for the EMAC1 built-in AC300 EPHY, run before the
+// network init on a board whose Ethernet hangs on another instance (the
+// OrangePi Zero2). It powers the EPHY up exactly the way emac_init()'s
+// internal-PHY path does and prints every step, so the sequence and the
+// eFuse / analog-domain state can be read off real silicon. It leaves
+// emac_base as it found it and does not touch EMAC0.
+void emac_diag_ac300(void)
+{
+  printf("emac: AC300 diag: start, EMAC1 0x%08lx\n", (unsigned long)EMAC1_BASE);
+  uint32_t saved_base = emac_base;
+  emac_base = EMAC1_BASE;
+
+  // EMAC1's AHB gate and block reset only.
+  EMAC_BGR_REG |= EMAC1_AHB_GATING;
+  EMAC_BGR_REG &= ~EMAC1_RST;
+  udelay(1000);
+  EMAC_BGR_REG |= EMAC1_RST;
+  udelay(EMAC_RESET_SETTLE_US);
+  printf("emac: AC300 diag: ccu 0x97c = 0x%08lx\n", (unsigned long)EMAC_BGR_REG);
+
+  // Internal SMI, PHY_SELECT=0, RMII, 24 MHz reference, PHY address 0,
+  // SHUTDOWN = 1: the value that reaches the AC300 config block.
+  EMAC_EPHY_CLK_REG1 = 0x00053fe1;
+  printf("emac: AC300 diag: syscon 0x34 = 0x%08lx\n",
+         (unsigned long)EMAC_EPHY_CLK_REG1);
+
+  int w = sid_efuse_read(0x2c);
+  uint32_t caldata = ((uint32_t)w != 0xffffffff) ? ((uint32_t)w & 0xffff) : 0;
+  printf("emac: AC300 diag: sid caldata 0x%04lx\n", (unsigned long)caldata);
+
+  // A PHY alive in its power-on state is found before anything is written.
+  for (int addr = 0; addr < 32 && phy_addr == PHY_NO_MDIO; addr++)
+    phy_probe_address(addr);
+
+  int cfg = PHY_NO_MDIO;
+  for (int a = 16; a < 32; a++)
+    if (mdio_read(a, MII_PHYID1) == 0xc000)
+    {
+      cfg = a;
+      break;
+    }
+  printf("emac: AC300 diag: cfg@%d, PHY at %d after the initial scan\n", cfg,
+         phy_addr);
+
+  if (phy_addr != PHY_NO_MDIO)
+  {
+    printf("emac: AC300 diag: PHY alive before any power-up\n");
+  }
+  else if (cfg != PHY_NO_MDIO)
+  {
+    // The decisive analog-power litmus before any power-up.
+    ac300_efuse_read(cfg);
+    ac300_power_up_vendor(cfg);
+    for (int addr = 0; addr < 32 && phy_addr == PHY_NO_MDIO; addr++)
+      phy_probe_address(addr);
+    if (phy_addr == PHY_NO_MDIO)
+    {
+      printf("emac: AC300 diag: no PHY after vendor; armbian retry\n");
+      ac300_dump_cfg(cfg);
+      ac300_power_up(cfg, caldata);
+      udelay(500 * 1000);
+      ac300_dump_cfg(cfg);
+      for (int addr = 0; addr < 32 && phy_addr == PHY_NO_MDIO; addr++)
+        phy_probe_address(addr);
+    }
+    if (phy_addr == PHY_NO_MDIO)
+    {
+      printf("emac: AC300 diag: no PHY after armbian; manual order\n");
+      ac300_power_up_manual_order(cfg);
+      ac300_efuse_read(cfg);
+      for (int addr = 0; addr < 32 && phy_addr == PHY_NO_MDIO; addr++)
+        phy_probe_address(addr);
+    }
+    if (phy_addr != PHY_NO_MDIO)
+      mdio_write(cfg, 0x06, 0x0802);  // the vendor's RMII switch
+  }
+
+  if (phy_addr != PHY_NO_MDIO)
+  {
+    printf("emac: AC300 diag: PHY up, id %08lx, bmcr %04x, bmsr %04x\n",
+           (unsigned long)phy_id, mdio_read(phy_addr, MII_BMCR) & 0xffff,
+           mdio_read(phy_addr, MII_BMSR) & 0xffff);
+    emac_soft_reset();  // completes only when the RMII reference clock runs
+  }
+  else
+  {
+    printf("emac: AC300 diag: NO PHY\n");
+    ac300_dump_bus();
+    if (cfg != PHY_NO_MDIO)
+      ac300_dump_cfg(cfg);
+  }
+
+  emac_base = saved_base;
+}
+#endif

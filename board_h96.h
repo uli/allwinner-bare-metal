@@ -13,16 +13,15 @@
 //
 // The board:  "H96 Max" TV box, compatible = "allwinner,h616", "arm,sun50iw9p1"
 //             (model "sun50iw9"). Its SoC is the Allwinner H616, 4x Cortex-A53,
-//             with DDR3 memory and an AXP806 PMIC on the RSB bus.
+//             with DDR3 memory and an AXP305 PMIC on the RSB bus.
 //
 // The H96 Max is very close to the X96Q (board_x96q.h): the same console pads,
-// the same SD-card wiring, the same EMAC1/RMII ethernet to a co-packaged AC200
-// EPHY, the same two LEDs on PH6/PH7 and the same 1080p60 HDMI output. It
-// boots with an X96Q image. The differences this file records are the AXP806
-// (vs the X96Q's AXP305), the GPIO-switched VBUS of USB host port 1 (the X96Q
-// leaves VBUS unswitched), the analog codec the dts enables, and the DRAM /
-// CPU-frequency knobs, which are the X96Q's because this board was verified to
-// boot with an X96Q image.
+// the same SD-card wiring, the same EMAC1/RMII ethernet, the same two LEDs on
+// PH6/PH7 and the same 1080p60 HDMI output. It boots with an X96Q image. The
+// differences this file records are the GPIO-switched VBUS of USB host port 1
+// (the X96Q leaves VBUS unswitched), the analog codec the dts enables, and the
+// DRAM / CPU-frequency knobs, which are the X96Q's because this board was
+// verified to boot with an X96Q image.
 //
 // Sources of every value in this file:
 //   docs/h96.dts and docs/h96_fs.dts - the decoded device tree of the Android
@@ -35,10 +34,9 @@
 //   H616_User_Manual_V1.0_cleaned.txt - the SoC side of every knob.
 //
 // Not supported by this framework, so not described: the WiFi/BT module on
-// mmc1 (wlan_regon PG18, wlan_hostwake PG15, bt_rst PG19), the AXP806 PMIC on
-// the RSB bus, the GPU, i2c3 (the AC200's bus is used by the ethernet driver
-// only), the IR receiver and the GPIO keys. The eMMC on mmc2 is supported
-// (section 3).
+// mmc1 (wlan_regon PG18, wlan_hostwake PG15, bt_rst PG19), the GPU, i2c3,
+// the IR receiver and the GPIO keys. The AXP305 PMIC is used only for the
+// EPHY rail (section 4). The eMMC on mmc2 is supported (section 3).
 // ---------------------------------------------------------------------------
 
 #ifndef __BOARD_H96_H__
@@ -118,14 +116,20 @@
 #define AWBM_BOARD_HAS_EMMC 1
 
 // ---------------------------------------------------------------------------
-// 4. Ethernet: EMAC1 with the X-Powers AC200's internal 100 MBit EPHY
+// 4. Ethernet: EMAC1 and the SoC's built-in 100 MBit EPHY (the AC300)
 //    dts: eth@05030000 (gmac1) is "okay" with phy-mode "rmii", tx-delay 7 and
 //    rx-delay 31; its gmac1@0 pin group is PA0..PA9 at function select 2,
-//    drive 40 mA. The ac200 node puts the AC200 at I2C address 0x10 on twi3.
-//    On the H616 these Port A pads are not bonded out but are the internal
-//    RMII / MDIO link to the co-packaged AC200, whose EPHY presents as a
-//    clause-22 PHY at MDIO address 1 and is powered up over I2C (board_x96q.h
-//    section 4 documents the whole sequence). Identical to the X96Q; gmac0
+//    drive 40 mA. The vendor dts names a co-packaged AC200 at I2C 0x10 on
+//    twi3, but the board has neither that chip nor an external PHY: the H616
+//    manual (6.1) hangs an EPHY inside EMAC1 ("embedded with 100M EPHY, no
+//    external pins"), and that on-die EPHY is the AC300. It presents as a
+//    clause-22 PHY on EMAC1's internal SMI bus and is powered up over MDIO by
+//    the driver's internal-PHY path (board_opiz2w.h section 4 documents the
+//    sequence). The PHY address is ambiguous - the vendor and the mainline
+//    H616 TV-box dts say 1, but the board's own Android log shows the EPHY
+//    answering 0x00441400 at MDIO address 0 - so the driver tries the board
+//    address and 0 first, then scans the whole MDIO bus like the Android
+//    gmac driver. gmac0
 //    (eth@05020000, RGMII on Port I) is disabled on this board.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_EMAC_INSTANCE 1
@@ -138,8 +142,9 @@
 // 40 mA of the gmac1@0 group = level 3 of the Pn_DRV0 fields (board_opiz2.h
 // section 4 for the encoding).
 #define AWBM_BOARD_EMAC_PIN_DRIVE 3
-// The AC200's EPHY generates its own reference clock; the SoC supplies none,
-// so no reference-clock output pin is muxed. (PA10 is the AC200's I2C3 SCK.)
+// The on-die EPHY needs no 25 MHz reference output pin: it hangs off EMAC1's
+// internal SMI, not off a pad, and the CCU's EPHY_25M clock the driver enables
+// in emac_enable_clocks() feeds it. (PA10 / PA11 are the dts's i2c3 pads.)
 #define AWBM_BOARD_EMAC_SUPPLY_25MHZ 0
 #define AWBM_BOARD_EMAC_REF_CLK_PIN_PORT PORTA
 #define AWBM_BOARD_EMAC_REF_CLK_PIN 10
@@ -155,13 +160,16 @@
 // Manual 3.5.4.2, EMAC_EPHY_CLK_REG0 bits 4/3; reset value 0.
 #define AWBM_BOARD_EMAC_INVERT_TX_CLOCK 0
 #define AWBM_BOARD_EMAC_INVERT_RX_CLOCK 0
-// The PHY is the co-packaged AC200's EPHY: take the driver's internal-PHY path
-// (no MDIO scan) and power the EPHY up over I2C (EMAC_EPHY_I2C_ADDR).
+// The PHY is the SoC's built-in AC300 EPHY: take the driver's internal-PHY
+// path (no MDIO scan) and power it up over MDIO. AWBM_BOARD_EMAC_EPHY_I2C_ADDR
+// stays undefined (0), which selects that MDIO path rather than an AC200's I2C
+// power-up - this board has no AC200.
 #define AWBM_BOARD_EMAC_USE_INTERNAL_PHY 1
-// The AC200 that hosts the EPHY sits at this I2C address on TWI3 (the dts's
-// ac200 node: tv_twi_id 3, tv_twi_addr 0x10). A nonzero address selects the
-// AC200's I2C power-up in emac_h616.c.
-#define AWBM_BOARD_EMAC_EPHY_I2C_ADDR 0x10
+// The EPHY's analog rail is the AXP305's ALDO1 (mainline sun50i-h616-box.dts
+// gives emac1 phy-supply = <&reg_aldo1>, 3.3 V). The PMIC sits on the R-domain
+// RSB bus (pmic@745) and ALDO1's enable bit is OTP-customizable, so it can be
+// off at power-up - the driver enables it over RSB before the MDIO sequence.
+#define AWBM_BOARD_EMAC_EPHY_PMIC_ALDO1 1
 // SYS_CFG bit 27 XMII_SEL: 0 = the SoC's internal SMI/MII routing, which is
 // what mainline leaves it at for both instances.
 #define AWBM_BOARD_EMAC_XMII_EXTERNAL 0
