@@ -26,7 +26,7 @@
 //
 // The EMAC block is clocked from the AHB bus clock (manual 6.1); the 25 MHz
 // reference for an external PHY is the CCU's EPHY_25M clock (PLL_PERI0(1X)
-// / 24, PLL_PERI0 = 24 MHz from the oscillator).
+// / 24; PLL_PERI0 sits at its reset value of 600 MHz).
 
 #include <assert.h>
 #include <stdbool.h>

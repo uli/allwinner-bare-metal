@@ -35,8 +35,8 @@
 //
 // Not supported by this framework, so not described: the WiFi/BT module on
 // mmc1 (wlan_regon PG18, wlan_hostwake PG15, bt_rst PG19), the GPU, i2c3,
-// the IR receiver and the GPIO keys. The AXP305 PMIC is used only for the
-// EPHY rail (section 4). The eMMC on mmc2 is supported (section 3).
+// the IR receiver and the GPIO keys. The AXP305 PMIC is left to the boot
+// loader and hardware. The eMMC on mmc2 is supported (section 3).
 // ---------------------------------------------------------------------------
 
 #ifndef __BOARD_H96_H__
@@ -143,8 +143,9 @@
 // section 4 for the encoding).
 #define AWBM_BOARD_EMAC_PIN_DRIVE 3
 // The on-die EPHY needs no 25 MHz reference output pin: it hangs off EMAC1's
-// internal SMI, not off a pad, and the CCU's EPHY_25M clock the driver enables
-// in emac_enable_clocks() feeds it. (PA10 / PA11 are the dts's i2c3 pads.)
+// internal SMI, not off a pad. The AC300's clocks (EPHY_25M and PWM5) are
+// brought up by the driver's internal-PHY config-device branch. (PA10 / PA11
+// are the dts's i2c3 pads.)
 #define AWBM_BOARD_EMAC_SUPPLY_25MHZ 0
 #define AWBM_BOARD_EMAC_REF_CLK_PIN_PORT PORTA
 #define AWBM_BOARD_EMAC_REF_CLK_PIN 10
@@ -293,13 +294,13 @@
 // sys_set_cpu_multiplier() clamps to (the board.h fallback of
 // AWBM_BOARD_CPU_FREQ_MAX_MHZ).
 //
-// The CPU rail of this board is a DCDC of the AXP806, and no boot loader of
-// this framework and no part of this SPL drives that PMIC, so the rail stays
-// where it powers up. The board was verified to boot an X96Q image, which runs
-// at 600 MHz, so this board states the same conservative 600 MHz point that
-// board_x96q.h / board_x96-mate.h / board_opiz2w.h / board_opiz3.h use for an
-// unprogrammed rail. A board with a measured vdd-cpu of >= 900 mV can raise
-// this to 1008.
+// The CPU rail of this board is a DCDC of the AXP305 PMIC, and no boot loader
+// of this framework and no part of this SPL drives that PMIC, so the rail
+// stays where it powers up. The board was verified to boot an X96Q image,
+// which runs at 600 MHz, so this board states the same conservative 600 MHz
+// point that board_x96q.h / board_x96-mate.h / board_opiz2w.h / board_opiz3.h
+// use for an unprogrammed rail. A board with a measured vdd-cpu of >= 900 mV
+// can raise this to 1008.
 #define AWBM_BOARD_APP_CPU_FREQ_MHZ 600
 // 1 = the SPL prints its progress on the console UART of section 1.
 #define AWBM_BOARD_SPL_DEBUG 1
