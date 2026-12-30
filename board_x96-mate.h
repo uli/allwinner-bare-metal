@@ -114,28 +114,20 @@
 #define AWBM_BOARD_WIFI_POWER_PIN 18  // WL_REG_ON, active high
 
 // ---------------------------------------------------------------------------
-// 4. Ethernet: EMAC1 with the X-Powers AC200's internal 100 MBit EPHY
+// 4. Ethernet: EMAC1 with an external 100 MBit RMII PHY
 //    dts: aliases { ethernet0 = &emac1; }
 //         &emac1 { pinctrl-0 = <&rmii_pins>; phy-mode = "rmii";
 //                  phy-handle = <&rmii_phy>; phy-supply = <&reg_aldo1>;
 //                  allwinner,rx-delay-ps = <3100>;
 //                  allwinner,tx-delay-ps = <700>; }
 //         &mdio1 { rmii_phy: ethernet-phy@1 { reg = <1>; }; }
-//    The rmii_pins group is PA0..PA9 at function select 2 (drive 40 mA); on
-//    the H616 these pads are not bonded out but are the internal RMII / MDIO
-//    link to the co-packaged AC200 (pinctrl-sun50i-h616.c: PA0..PA12 are the
-//    "internal connection to the AC200 part"). The EPHY is the AC200's, not an
-//    external chip: it presents as a clause-22 PHY (id 0x00441400) at MDIO
-//    address 1, which is why the dts binds it with the generic
-//    ethernet-phy-ieee802.3-c22 binding. phy-supply = reg_aldo1 only powers
-//    the AC200.
+//    The rmii_pins group is PA0..PA9 at function select 2 (drive 40 mA). The
+//    dts binds the PHY with the generic ethernet-phy-ieee802.3-c22 binding
+//    (the PHY chip is not identified), phy-supply = reg_aldo1 powers it.
 //
-//    The EPHY starts powered down: the boot loader has to start the AC200's
-//    PWM5 reference clock (PA12) and then power the EPHY up over I2C at 0x10
-//    (PA10 / PA11 = i2c3). emac_h616.c does this when
-//    AWBM_BOARD_EMAC_EPHY_I2C_ADDR is set. The delay taps follow the dts
-//    (mainline's dwmac-sun8i.c writes them for every phy-mode); the EPHY is
-//    reached through the driver's internal-PHY path, no MDIO scan.
+//    The delay taps follow the dts (mainline's dwmac-sun8i.c writes them for
+//    every phy-mode); the PHY is reached through the driver's external-PHY
+//    path with an MDIO scan.
 // ---------------------------------------------------------------------------
 #define AWBM_BOARD_EMAC_INSTANCE 1
 #define AWBM_BOARD_EMAC_PHY_ADDRESS 1  // reg = <1> in &mdio1
@@ -167,13 +159,8 @@
 // Manual 3.5.4.2, EMAC_EPHY_CLK_REG0 bits 4/3; reset value 0.
 #define AWBM_BOARD_EMAC_INVERT_TX_CLOCK 0
 #define AWBM_BOARD_EMAC_INVERT_RX_CLOCK 0
-// The PHY is the co-packaged AC200's EPHY: take the driver's internal-PHY
-// path (no MDIO scan) and power the EPHY up over I2C (EMAC_EPHY_I2C_ADDR).
-#define AWBM_BOARD_EMAC_USE_INTERNAL_PHY 1
-// The AC200 that hosts the EPHY sits at this I2C address on TWI3 (the kernel's
-// ac200 MFD is mfd@10). A nonzero address selects the AC200's I2C power-up in
-// emac_h616.c; 0 would select the MDIO power-up of the H616's on-die AC300.
-#define AWBM_BOARD_EMAC_EPHY_I2C_ADDR 0x10
+// External PHY on the EMAC1 RMII pads: the driver does an MDIO scan.
+#define AWBM_BOARD_EMAC_USE_INTERNAL_PHY 0
 // SYS_CFG bit 27 XMII_SEL: 0 = the SoC's internal SMI/MII routing, which is
 // what mainline leaves it at for both instances.
 #define AWBM_BOARD_EMAC_XMII_EXTERNAL 0
