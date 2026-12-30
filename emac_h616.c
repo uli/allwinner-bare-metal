@@ -41,6 +41,17 @@
 #include "board.h"  // BOARD-SPECIFIC: PHY address, RGMII delays, MAC address
 #include "emac_h616.h"
 
+// Debug output flag. Set to 1 in board.h or via -DAWBM_EMAC_DEBUG=1 to enable
+// verbose trace output (register readbacks, PHY scan dumps, power-up narration).
+#ifndef AWBM_EMAC_DEBUG
+#define AWBM_EMAC_DEBUG 0
+#endif
+#if AWBM_EMAC_DEBUG
+#define EMAC_DBG(...) printf(__VA_ARGS__)
+#else
+#define EMAC_DBG(...) ((void)0)
+#endif
+
 // The CCU clock and reset control of the EMAC block (manual 3.3.5.151 and
 // 3.3.5.152).
 #define EPHY_25M_CLK_REG MEM(CCU_BASE + 0x0970)  // 31 SCLK_GATING, 30 PLL_PERI0_GATING
@@ -346,9 +357,8 @@ static void emac_init_syscon(bool internal)
   // BOARD-SPECIFIC (board.h): EMAC_INSTANCE picks the register - EMAC0 uses
   // SYS_CFG + 0x30, EMAC1 + 0x34 (mainline's "syscon = <&syscon 1>").
   EMAC_SYSCON_REG = (EMAC_SYSCON_REG & ~clear) | set;
-  // Debug printout of the syscon register's new value.
-  printf("emac: syscon 0x%x = 0x%08lx\n", EMAC_SYSCON_OFFSET,
-         (unsigned long)EMAC_SYSCON_REG);
+  EMAC_DBG("emac: syscon 0x%x = 0x%08lx\n", EMAC_SYSCON_OFFSET,
+           (unsigned long)EMAC_SYSCON_REG);
 }
 
 static void emac_enable_clocks(void)
@@ -382,8 +392,8 @@ static void emac_enable_clocks(void)
   udelay(10);
 #endif
 
-  printf("emac: ccu 0x970 = 0x%08lx, 0x97c = 0x%08lx\n",
-         (unsigned long)EPHY_25M_CLK_REG, (unsigned long)EMAC_BGR_REG);
+  EMAC_DBG("emac: ccu 0x970 = 0x%08lx, 0x97c = 0x%08lx\n",
+           (unsigned long)EPHY_25M_CLK_REG, (unsigned long)EMAC_BGR_REG);
 }
 
 // The manual requires that the soft reset bit reads 0 before any other
@@ -520,13 +530,14 @@ static void ac300_power_up_vendor(int target)
 // default (nothing landed), 0x1f37 / 0x1fb7 mean the writes are in.
 static void ac300_dump_cfg(int addr)
 {
+  (void)addr;  // suppress unused-parameter warning when debug is off
   // 00h-07h are the system registers the power-up writes; 10h/11h are the
   // AC300's own SID_EPHY / SID_BG eFuse readout (read-only), the litmus for
   // whether the EPHY's analog block is alive at all.
-  printf("emac: cfg@%d regs 00-11:", addr);
+  EMAC_DBG("emac: cfg@%d regs 00-11:", addr);
   for (int reg = 0; reg <= 0x11; reg++)
-    printf(" %04x", mdio_read(addr, reg) & 0xffff);
-  printf("\n");
+    EMAC_DBG(" %04x", mdio_read(addr, reg) & 0xffff);
+  EMAC_DBG("\n");
 }
 
 // Trigger the AC300's OWN eFuse readout and dump the SID parameters. The
@@ -548,11 +559,11 @@ static void ac300_efuse_read(int cfg)
   udelay(100);
   mdio_write(cfg, 0x08, (uint16_t)(0xac00 | BIT(1)));
   udelay(50 * 1000);  // let the readout finish; the bit self-clears
-  printf("emac: cfg@%d efuse: reg08=%04x reg09=%04x reg0a=%04x "
-         "sid_ephy=%04x sid_bg=%04x\n",
-         cfg, mdio_read(cfg, 0x08) & 0xffff, mdio_read(cfg, 0x09) & 0xffff,
-         mdio_read(cfg, 0x0a) & 0xffff, mdio_read(cfg, 0x10) & 0xffff,
-         mdio_read(cfg, 0x11) & 0xffff);
+  EMAC_DBG("emac: cfg@%d efuse: reg08=%04x reg09=%04x reg0a=%04x "
+           "sid_ephy=%04x sid_bg=%04x\n",
+           cfg, mdio_read(cfg, 0x08) & 0xffff, mdio_read(cfg, 0x09) & 0xffff,
+           mdio_read(cfg, 0x0a) & 0xffff, mdio_read(cfg, 0x10) & 0xffff,
+           mdio_read(cfg, 0x11) & 0xffff);
 }
 
 // The AC300 manual 2.2.1 power-on order: clkin, then de-assert ephy_shutdown
@@ -578,10 +589,10 @@ static void ac300_dump_bus(void)
 {
   for (int half = 0; half < 2; half++)
   {
-    printf("emac: MDIO id1 %2d-%2d:", half * 16, half * 16 + 15);
+    EMAC_DBG("emac: MDIO id1 %2d-%2d:", half * 16, half * 16 + 15);
     for (int addr = half * 16; addr < half * 16 + 16; addr++)
-      printf(" %04x", mdio_read(addr, MII_PHYID1) & 0xffff);
-    printf("\n");
+      EMAC_DBG(" %04x", mdio_read(addr, MII_PHYID1) & 0xffff);
+    EMAC_DBG("\n");
   }
 }
 
@@ -598,8 +609,8 @@ static void ac300_clock_ephy(void)
 {
   EPHY_25M_CLK_REG |= BIT(31) | BIT(30);  // SCLK_GATING + PLL_PERI0_GATING
   udelay(1000);
-  printf("emac: ac300: EPHY_25M on, 0x970 = 0x%08lx\n",
-         (unsigned long)EPHY_25M_CLK_REG);
+  EMAC_DBG("emac: ac300: EPHY_25M on, 0x970 = 0x%08lx\n",
+           (unsigned long)EPHY_25M_CLK_REG);
 }
 
 static void ac300_clock_pwm5(void)
@@ -613,10 +624,10 @@ static void ac300_clock_pwm5(void)
   MEM(PWM5_BASE + 0x104) = 0x000b0006;  // PPR5: period 12 cycles, active 6
   MEM(PWM5_BASE + 0x040) = 0x20;        // PER: enable channel 5
   udelay(1000);
-  printf("emac: ac300: PWM5 on, pccr45 = 0x%04lx ppr5 = 0x%08lx per = 0x%04lx\n",
-         (unsigned long)(MEM(PWM5_BASE + 0x028) & 0xffff),
-         (unsigned long)MEM(PWM5_BASE + 0x104),
-         (unsigned long)(MEM(PWM5_BASE + 0x040) & 0xffff));
+  EMAC_DBG("emac: ac300: PWM5 on, pccr45 = 0x%04lx ppr5 = 0x%08lx per = 0x%04lx\n",
+           (unsigned long)(MEM(PWM5_BASE + 0x028) & 0xffff),
+           (unsigned long)MEM(PWM5_BASE + 0x104),
+           (unsigned long)(MEM(PWM5_BASE + 0x040) & 0xffff));
 }
 
 // A clean power-on with the clocks already present: force the AC300 back into
@@ -824,8 +835,8 @@ static void ac200_enable(void)
   ok &= ac200_write(0x00, (ephy >> 8) & 0xff, ephy & 0xff);  // EPHY_CTL
   udelay(100 * 1000);  // let the EPHY come up
 
-  printf("emac: AC200 EPHY power-up: %s (EPHY_CTL 0x%lx)\n",
-         ok ? "ack" : "no ACK", (unsigned long)ephy);
+  EMAC_DBG("emac: AC200 EPHY power-up: %s (EPHY_CTL 0x%lx)\n",
+           ok ? "ack" : "no ACK", (unsigned long)ephy);
 }
 #endif
 
@@ -871,8 +882,8 @@ static void phy_set_rgmii_delays(void)
 #endif
   mdio_write(phy_addr, MII_RTL821x_PAGE_SELECT, 0);
 
-  printf("emac: PHY RGMII delay cells: TX %s, RX %s\n",
-         EMAC_PHY_DELAY_TX ? "on" : "off", EMAC_PHY_DELAY_RX ? "on" : "off");
+  EMAC_DBG("emac: PHY RGMII delay cells: TX %s, RX %s\n",
+           EMAC_PHY_DELAY_TX ? "on" : "off", EMAC_PHY_DELAY_RX ? "on" : "off");
 }
 
 static void phy_init(void)
@@ -904,10 +915,8 @@ static bool phy_probe_address(int addr)
   int id2 = mdio_read(addr, MII_PHYID2);
   phy_addr = addr;
   phy_id = ((uint32_t)id1 << 16) | (uint32_t)(id2 & 0xffff);
-  // uint32_t is "unsigned long" in this newlib, so the printf length
-  // modifier has to be "l" (this is a -Wall -Wextra build).
-  printf("emac: PHY at MDIO address %d, id %08lx\n", addr,
-         (unsigned long)phy_id);
+  EMAC_DBG("emac: PHY at MDIO address %d, id %08lx\n", addr,
+           (unsigned long)phy_id);
   return true;
 }
 
@@ -1030,8 +1039,8 @@ static void emac_update_link(void)
 
   if (speed != link_speed || duplex != link_duplex)
   {
-    printf("emac: link up at %d MBit %s duplex\n", speed,
-        duplex ? "full" : "half");
+    EMAC_DBG("emac: link up at %d MBit %s duplex\n", speed,
+             duplex ? "full" : "half");
     link_speed = speed;
     link_duplex = duplex;
 
@@ -1120,8 +1129,8 @@ int32_t hardware_get_mac_address(uint8_t *mac_address)
 
   // Nothing programmed: use a locally administered address that survives
   // reboots.
-  printf("emac: no MAC address in the EMAC registers or the SID, using a "
-         "locally administered address\n");
+  EMAC_DBG("emac: no MAC address in the EMAC registers or the SID, using a "
+           "locally administered address\n");
   int w6 = sid_read_word(6);
   int w7 = sid_read_word(7);
   uint32_t seed = (uint32_t)(w6 ^ w7 ^ 0x5c35cafe);
@@ -1225,8 +1234,8 @@ void emac_init(void)
   // that was already up.
   int w = sid_efuse_read(0x2c);
   uint32_t caldata = ((uint32_t)w != 0xffffffff) ? ((uint32_t)w & 0xffff) : 0;
-  printf("emac: internal PHY: sid caldata 0x%04lx, scanning MDIO 0..31\n",
-         (unsigned long)caldata);
+  EMAC_DBG("emac: internal PHY: sid caldata 0x%04lx, scanning MDIO 0..31\n",
+           (unsigned long)caldata);
   for (int addr = 0; addr < 32 && phy_addr == PHY_NO_MDIO; addr++)
     phy_probe_address(addr);
 
@@ -1251,8 +1260,8 @@ void emac_init(void)
   }
   else if (cfg != PHY_NO_MDIO)
   {
-    printf("emac: internal PHY: config device at MDIO %d (PHY address %d)\n",
-           cfg, cfg - 16);
+    EMAC_DBG("emac: internal PHY: config device at MDIO %d (PHY address %d)\n",
+             cfg, cfg - 16);
     // The Zero2W's working AC300 is fed two SoC clocks before its PHY driver
     // runs (the device tree's "ephy" = EPHY_25M and "pwm" = a 2 MHz PWM5);
     // on the H96 the EPHY's analog/eFuse block stays dead until they are
@@ -1274,8 +1283,8 @@ void emac_init(void)
     {
       // Diagnostics, then the Armbian sequence with the eFuse caldata: the
       // reg00 readback shows whether the power-up writes landed at all.
-      printf("emac: internal PHY: no PHY after the vendor power-up; "
-             "armbian retry\n");
+      EMAC_DBG("emac: internal PHY: no PHY after the vendor power-up; "
+               "armbian retry\n");
       ac300_dump_cfg(cfg);
       ac300_power_up(cfg, caldata);
       udelay(500 * 1000);
@@ -1287,8 +1296,8 @@ void emac_init(void)
     {
       // Last resort: the AC300 manual's literal power-on order (shutdown
       // released before the reset), then the eFuse readout again.
-      printf("emac: internal PHY: no PHY after the armbian power-up; "
-             "manual-order retry\n");
+      EMAC_DBG("emac: internal PHY: no PHY after the armbian power-up; "
+               "manual-order retry\n");
       ac300_power_up_manual_order(cfg);
       ac300_efuse_read(cfg);
       for (int addr = 0; addr < 32 && phy_addr == PHY_NO_MDIO; addr++)
@@ -1296,7 +1305,7 @@ void emac_init(void)
     }
     if (phy_addr == PHY_NO_MDIO)
     {
-      printf("emac: internal PHY: no PHY; retry with the mainline sequence\n");
+      EMAC_DBG("emac: internal PHY: no PHY; retry with the mainline sequence\n");
       ac300_power_up(cfg, caldata);
       for (int addr = 0; addr < 32 && phy_addr == PHY_NO_MDIO; addr++)
         phy_probe_address(addr);
@@ -1306,11 +1315,11 @@ void emac_init(void)
       // The syscon's SHUTDOWN bit powers the EPHY domain up when clear
       // (manual 3.5.4.2); the vendor keeps it set. Try it clear with the
       // clocks running.
-      printf("emac: internal PHY: no PHY; retry with syscon SHUTDOWN=0\n");
+      EMAC_DBG("emac: internal PHY: no PHY; retry with syscon SHUTDOWN=0\n");
       EMAC_SYSCON_REG &= ~EMAC_EPHY_SHUTDOWN;
       udelay(10 * 1000);
-      printf("emac: syscon 0x%x = 0x%08lx\n", EMAC_SYSCON_OFFSET,
-             (unsigned long)EMAC_SYSCON_REG);
+      EMAC_DBG("emac: syscon 0x%x = 0x%08lx\n", EMAC_SYSCON_OFFSET,
+               (unsigned long)EMAC_SYSCON_REG);
       ac300_power_up(cfg, caldata);
       for (int addr = 0; addr < 32 && phy_addr == PHY_NO_MDIO; addr++)
         phy_probe_address(addr);
@@ -1341,12 +1350,12 @@ void emac_init(void)
     // the config device at 16 + PHY_ADR answers 0000c000 there (SYS_BIAS1)
     // even powered down, so a nonzero cfg@16 with id[] empty means the SMI is
     // fine but the power-up did not bring the PHY up.
-    printf("emac: no internal PHY; MDIO id[0..3] = %08lx %08lx %08lx %08lx, cfg@16 = %08lx\n",
-           (unsigned long)mdio_read(0, MII_PHYID1),
-           (unsigned long)mdio_read(1, MII_PHYID1),
-           (unsigned long)mdio_read(2, MII_PHYID1),
-           (unsigned long)mdio_read(3, MII_PHYID1),
-           (unsigned long)mdio_read(16, MII_PHYID1));
+    EMAC_DBG("emac: no internal PHY; MDIO id[0..3] = %08lx %08lx %08lx %08lx, cfg@16 = %08lx\n",
+             (unsigned long)mdio_read(0, MII_PHYID1),
+             (unsigned long)mdio_read(1, MII_PHYID1),
+             (unsigned long)mdio_read(2, MII_PHYID1),
+             (unsigned long)mdio_read(3, MII_PHYID1),
+             (unsigned long)mdio_read(16, MII_PHYID1));
     ac300_dump_bus();
     if (cfg != PHY_NO_MDIO)
       ac300_dump_cfg(cfg);
@@ -1383,9 +1392,9 @@ void emac_init(void)
   uint8_t mac[6];
   hardware_get_mac_address(mac);
   emac_set_mac_address(mac);
-  printf("emac: MAC %02x:%02x:%02x:%02x:%02x:%02x, %s PHY\n", mac[0], mac[1],
-      mac[2], mac[3], mac[4], mac[5],
-      phy_is_internal ? "internal" : "external");
+  EMAC_DBG("emac: MAC %02x:%02x:%02x:%02x:%02x:%02x, %s PHY\n", mac[0], mac[1],
+           mac[2], mac[3], mac[4], mac[5],
+           phy_is_internal ? "internal" : "external");
 
   emac_init_rings();
 
@@ -1437,7 +1446,7 @@ void emac_start(bool start)
     if (!link_up)
       printf("emac: no link after 5 s (cable connected? PHY powered?)\n");
     else
-      printf("emac: auto-negotiation complete, link stable\n");
+      EMAC_DBG("emac: auto-negotiation complete, link stable\n");
   }
   else
   {
